@@ -259,7 +259,7 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
 		"WRAPPER_LISTEN=" + net.JoinHostPort(ip, "8080"), "WRAPPER_CLAUDE_BIN=" + k.claude,
 		"WRAPPER_WORKDIR=" + filepath.Join(dir, "work"), "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "config"),
-		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
+		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
 		"WRAPPER_EXIT_GRACE=2s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr

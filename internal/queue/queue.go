@@ -53,7 +53,7 @@ const (
 type Lane string
 
 const (
-	LaneRegular   Lane = "regular"
+	LaneRegular   Lane = "next"
 	LaneInterrupt Lane = "interrupt"
 )
 

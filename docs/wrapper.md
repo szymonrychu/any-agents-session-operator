@@ -8,11 +8,14 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `PUT /v1/transcript?claude_session_id=<uuid>` | upload a transcript to resume, before start |
 | `GET /v1/transcript` | the current transcript (JSONL), id in `X-Claude-Session-Id` |
 | `POST /v1/start` `{"resume"}` | boot claude, once; `resume` may be empty. It types nothing |
-| `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `regular` or `interrupt` |
+| `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `next` or `interrupt` |
 | `GET /v1/messages/{id}` | the state of a message |
 | `POST /v1/interrupt` | stop the running turn |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
 | `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
+
+`WRAPPER_PROTOCOL` must be `3`, the protocol of this wrapper, or the process does not start. Every
+answer names it as `X-Aaso-Protocol`, and the operator gives up a run whose wrapper names another.
 
 `WRAPPER_RUN_ID` names the run of the pod. It is returned as `X-Aaso-Run` on every answer, and a
 request with another `X-Aaso-Run` is refused with 421 `wrong_run`: pod addresses are reused.

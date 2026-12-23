@@ -49,6 +49,8 @@ type Input struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// PullSecret, when set, is added to the image pull secrets of every session pod.
+	PullSecret string
 	// Gateway serves the MCP servers; a run without any needs none.
 	Gateway Gateway
 }

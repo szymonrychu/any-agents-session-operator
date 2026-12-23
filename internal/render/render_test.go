@@ -572,7 +572,21 @@ func TestRunIdentity(t *testing.T) {
 	in := goldenInput()
 	in.Session.UID, in.Run = "u-1", 3
 	spec := mustRender(t, in).Job.Spec.Template.Spec
-	same(t, "env", env(spec.Containers[0], "WRAPPER_RUN_ID"), map[string]string{"WRAPPER_RUN_ID": "u-1/3"})
+	same(t, "env", env(spec.Containers[0], "WRAPPER_RUN_ID", "WRAPPER_PROTOCOL"),
+		map[string]string{"WRAPPER_RUN_ID": "u-1/3", "WRAPPER_PROTOCOL": "3"})
+}
+
+func TestThePullSecretIsAddedOnce(t *testing.T) {
+	in := goldenInput()
+	own := []corev1.LocalObjectReference{{Name: "registry-credentials"}}
+	for secret, want := range map[string][]corev1.LocalObjectReference{
+		"":                     own,
+		"registry-credentials": own,
+		"operator-pull":        {own[0], {Name: "operator-pull"}},
+	} {
+		in.PullSecret = secret
+		same(t, secret, mustRender(t, in).Job.Spec.Template.Spec.ImagePullSecrets, want)
+	}
 }
 
 func TestRunNames(t *testing.T) {

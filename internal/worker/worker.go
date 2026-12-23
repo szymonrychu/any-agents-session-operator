@@ -49,6 +49,7 @@ type Options struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	SessionPullSecret string
 	Gateway           render.Gateway
 
 	// Namespaces the manager is limited to; empty means all.
@@ -116,6 +117,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		OperatorNamespace: o.OperatorNamespace,
 		OperatorLabels:    o.OperatorLabels,
 		ProxyImage:        o.ProxyImage,
+		SessionPullSecret: o.SessionPullSecret,
 		Gateway:           o.Gateway,
 		StartTimeout:      o.StartTimeout,
 		Workers:           o.SessionWorkers,

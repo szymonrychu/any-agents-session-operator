@@ -19,10 +19,14 @@ import (
 	"time"
 )
 
+// Protocol of the API between the operator and the wrapper image; both must speak the same.
+const Protocol = "3"
+
 const (
-	defaultPort   = 8080
-	sessionHeader = "X-Claude-Session-Id"
-	runHeader     = "X-Aaso-Run"
+	defaultPort    = 8080
+	sessionHeader  = "X-Claude-Session-Id"
+	runHeader      = "X-Aaso-Run"
+	protocolHeader = "X-Aaso-Protocol"
 )
 
 // Bounds on what a pod answers: the agent shares the wrapper's uid and could take its port.
@@ -107,7 +111,7 @@ type State struct {
 	TranscriptBytes int64 `json:"transcript_bytes"`
 }
 
-// Message for a session; Lane is regular (default) or interrupt.
+// Message for a session; Lane is next (default) or interrupt.
 type Message struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
@@ -187,6 +191,10 @@ func (c *Client) do(ctx context.Context, method string, to Target, path string, 
 	if res.StatusCode == http.StatusMisdirectedRequest || res.Header.Get(runHeader) != to.RunID {
 		_ = res.Body.Close()
 		return nil, ErrWrongRun
+	}
+	if got := res.Header.Get(protocolHeader); got != Protocol {
+		_ = res.Body.Close()
+		return nil, violation("wrapper protocol %q, operator %q: set Agent spec.harness.image to the image of the operator's release", got, Protocol)
 	}
 	if res.StatusCode >= 300 {
 		defer func() { _ = res.Body.Close() }()
@@ -280,6 +288,11 @@ func (c *Client) Message(ctx context.Context, to Target, id string) (MessageStat
 // Interrupt stops the running turn.
 func (c *Client) Interrupt(ctx context.Context, to Target) error {
 	return c.call(ctx, http.MethodPost, to, "/v1/interrupt", nil, nil)
+}
+
+// Saved tells the wrapper that every event up to seq is in the archive.
+func (c *Client) Saved(ctx context.Context, to Target, seq uint64) error {
+	return c.call(ctx, http.MethodPost, to, "/v1/saved", map[string]uint64{"seq": seq}, nil)
 }
 
 // download is a transcript body with its limits.
