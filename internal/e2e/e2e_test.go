@@ -455,7 +455,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	}
 	var res *http.Response
 	eventually(t, "the event stream", func() bool {
-		res, err = call(http.MethodGet, path+"/events", "")
+		res, err = call(http.MethodGet, "/v1/events?namespace="+ns+"&session="+session, "")
 		if err == nil && res.StatusCode != http.StatusOK {
 			_ = res.Body.Close()
 			return false

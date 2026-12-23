@@ -166,6 +166,10 @@ func data(n int64) json.RawMessage {
 }
 
 func (m *memory) add(k archive.SessionKey, run int, from, to int64) {
+	m.put(k, run, from, to, data)
+}
+
+func (m *memory) put(k archive.SessionKey, run int, from, to int64, data func(int64) json.RawMessage) {
 	var events []archive.Event
 	for n := from; n <= to; n++ {
 		events = append(events, archive.Event{Seq: n, Data: data(n)})
@@ -185,6 +189,7 @@ type pod struct {
 	dead        bool
 	busy        bool
 	violate     bool // answer the events with a seq that is past
+	data        func(int64) json.RawMessage
 	asked       int
 	run         string // the run id the wrapper was started with
 	changed     chan struct{}
@@ -251,7 +256,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			next = floor
 		}
 		for ; next <= last; next++ {
-			_, _ = fmt.Fprintf(w, "id: %d\nevent: agent.message\ndata: %s\n\n", next, data(next))
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: agent.message\ndata: %s\n\n", next, p.data(next))
 		}
 		w.(http.Flusher).Flush()
 		select {
@@ -263,6 +268,8 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const adminToken = "admin-token"
+
+const eventsURL = "/v1/events?namespace=team&session=s-a"
 
 var marker = strconv.FormatInt(archive.RunCompleteSeq, 10)
 
@@ -331,7 +338,7 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) pod(ip string, floor, last int64) *pod {
-	p := &pod{floor: floor, last: last, run: "uid-a/1", changed: make(chan struct{})}
+	p := &pod{floor: floor, last: last, data: data, run: "uid-a/1", changed: make(chan struct{})}
 	p.srv = httptest.NewServer(p)
 	h.t.Cleanup(func() {
 		p.srv.CloseClientConnections()
@@ -403,7 +410,7 @@ func (h *harness) follow(query, lastEventID string) *sse {
 	h.t.Helper()
 	ctx, cancel := context.WithCancel(h.t.Context())
 	h.t.Cleanup(cancel)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url+"/v1/sessions/team/s-a/events"+query, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url+eventsURL+query, nil)
 	check(h.t, err)
 	req.Header.Set("Authorization", "Bearer pool-a")
 	if lastEventID != "" {

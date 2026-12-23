@@ -54,7 +54,7 @@ func TestPoolTokenStaysInItsPool(t *testing.T) {
 		{"GET", s, nil},
 		{"DELETE", s, nil},
 		{"GET", s + "/messages", nil},
-		{"GET", s + "/events", nil},
+		{"GET", eventsURL, nil},
 		{"GET", s + "/transcript", nil},
 		{"POST", s + "/interrupt", nil},
 		{"POST", s + "/stop", nil},
@@ -73,6 +73,14 @@ func TestPoolTokenStaysInItsPool(t *testing.T) {
 			there, gone := h.want(404, token, "POST", messagesURL, pair[0]), h.want(404, token, "POST", messagesURL, pair[1])
 			if !reflect.DeepEqual(there, gone) {
 				t.Fatalf("%s tells %v from %v: %v, %v", token, pair[0], pair[1], there, gone)
+			}
+		}
+	}
+	for _, token := range []string{"pool-b", "nobody"} {
+		there := h.want(404, token, "GET", eventsURL, nil)
+		for _, gone := range []string{"namespace=team&session=none", "namespace=none&session=s-a"} {
+			if got := h.want(404, token, "GET", "/v1/events?"+gone, nil); !reflect.DeepEqual(there, got) {
+				t.Fatalf("%s tells %s apart: %v, %v", token, gone, there, got)
 			}
 		}
 	}

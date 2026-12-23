@@ -17,12 +17,12 @@ its pool, items and Sessions only; everything else answers 404. There are no que
 | `GET /v1/sessions?ns=&pool=&phase=` | `sessions`. |
 | `GET /v1/sessions/{ns}/{name}` | `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
 | `GET /v1/sessions/{ns}/{name}/messages` | `messages` with `state` (`pending`, `delivered`, `unconfirmed`), `turnId` and, when a message was closed without running, `reason`. |
-| `GET /v1/sessions/{ns}/{name}/events` | Server-sent events, see below. |
+| `GET /v1/events?namespace=&session=` | Server-sent events of a Session, see below. |
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |
 | `POST /v1/sessions/{ns}/{name}/interrupt` | 409 when no turn runs. |
 | `POST /v1/sessions/{ns}/{name}/stop` | 202, sets `spec.stop`. |
 | `DELETE /v1/sessions/{ns}/{name}` | 202, deletes the Session and, through its finalizer, its data. |
-| `GET /healthz`, `/readyz`, `/metrics` | No token. |
+| `GET /healthz`, `/readyz` | No token. |
 
 ## Messages
 
@@ -60,13 +60,78 @@ and there no method or path rule applies.
 
 ## Events
 
-Each event has the id `<run>.<seq>`, its type as `event:` and the JSON of the wrapper as
-`data:`. The stream starts with the history and follows the Session, also into later runs.
-Resume with `Last-Event-ID` or `?after=<run>.<seq>`; `?follow=false` ends after what exists
-now. An event `gap` means the events up to its id are lost. `run.complete` closes a run (its
-seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats.
-A client that stops reading is disconnected.
+`GET /v1/events?namespace=<ns>&session=<name>[&after=<run>.<seq>][&follow=false][&agent=main]`
+
+Each event has the id `<run>.<seq>`, its type as `event:` and one JSON object as `data:`. The
+stream starts with the history and follows the Session, also into later runs. Resume with
+`Last-Event-ID` or `after`; the header wins. `follow=false` ends after what exists now.
+`agent=main` leaves out every event of a subagent (those with `agent_id`); they leave no gap,
+and a stream resumed by id neither misses nor repeats one. Another value of `agent` is 400.
+
+An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
+run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
+heartbeats. A client that stops reading is disconnected.
+
+One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
+(an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
+
+Every object has `type`, `id` and `run`, set by the API; a pod cannot choose them. Events of
+the pod and of the operator also have `time` (RFC 3339, UTC), those of the pod `seq`. Further
+fields are there only when they say something:
+
+| `type` | Fields |
+|---|---|
+| `run.ready` | `claude_session_id` |
+| `run.boot_failed` | `reason` |
+| `run.closing` | `reason` |
+| `run.ended` | `reason`, `exit_code` (see [wrapper.md](wrapper.md)) |
+| `run.continued` | `reason`, `restarts`, `limit` |
+| `run.complete` | none: all of the run is in the archive |
+| `session.started`, `session.changed` | `claude_session_id` (changed: for example after `/clear`) |
+| `session.dead` | `reason` |
+| `session.trimmed` | `reason`, `bytes` cut off an uploaded transcript, `claude_session_id` |
+| `session.compacted` | `text`, the summary that replaced the conversation |
+| `hook.finished` | `phase` (`start`, `resume`, `stop`), `hook`, `text`, `is_error`, `reason`, `duration_ms` |
+| `turn.started` | `turn_id`, `source` (`user`, `self`), `text` for a slash command only |
+| `turn.completed` | `turn_id`, `text` (the answer), `duration_ms` |
+| `turn.failed` | `turn_id`, `reason`, `duration_ms` |
+| `turn.interrupted` | `turn_id`, `duration_ms` |
+| `message.confirmed` | `message_id`, `turn_id` |
+| `message.delivered` | `message_id`, `turn_id`, `new_turn` |
+| `message.dropped` | `message_id`, `turn_id`, `reason` |
+| `message.queued` | `message_id`, `turn_id`, `text` |
+| `user.message` | `text`, `source` (`user`, `stop`, `agent`: the prompt of a subagent, `system`: notifications and notes), `turn_id` |
+| `agent.message` | `text`, `model`, `turn_id` |
+| `agent.thinking` | `text`, `turn_id` |
+| `agent.tool_use` | `tool_use_id`, `name`, `input`, `turn_id` |
+| `agent.tool_result` | `tool_use_id`, `name`, `text`, `is_error`, `turn_id` |
+| `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `turn_id` |
+| `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth` |
+| `gap` | `seq`, the last one lost |
+
+A record of the main agent outside a turn has no `turn_id`.
+
+### The tree of agents
+
+Every event of a subagent has `agent_id`; one without it belongs to the main agent.
+`parent_tool_use_id` is the `tool_use_id` of the `agent.tool_use` that started the subagent,
+and `parent_agent_id` the subagent that made that call (absent: the main agent). A subagent
+that is woken again starts and stops again: expect several `subagent.started` and
+`subagent.finished` for one `agent_id`. Events of different agents are in no fixed order, so
+a child can show before the call that started it.
+
+### What is cut or missing
+
+- An event is at most 768 KiB: the end of `text` is cut, a too large `input` becomes a string
+  with the start of its JSON, and `truncated` with `bytes`, the full size, say so.
+- A failed command keeps about 10,000 characters: Claude Code stores no more.
+- `agent.thinking` is a summary of the thinking, and is there only when the model thinks.
+- A run that sends more than 2 GiB loses its later `agent.*`, `user.*` and `subagent.*`
+  events, which show as a `gap`.
+- The files of subagents are saved at the end of a run only; a killed pod loses them. Their
+  events up to then are in the log.
+- The log is a record of what Claude wrote, not proof against an agent that edits its own
+  files.
 
 ## What runs once
 
@@ -146,7 +211,7 @@ done
 
 # 404 until the Session object is there.
 until curl -sf -o /dev/null -H "$AUTH" "$API/v1/sessions/team/$session"; do sleep 2; done
-curl -N -H "$AUTH" "$API/v1/sessions/team/$session/events"
+curl -N -H "$AUTH" "$API/v1/events?namespace=team&session=$session"
 ```
 
 The answer of a turn is the `text` of its `turn.completed` event.
