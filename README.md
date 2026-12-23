@@ -285,6 +285,32 @@ service account tokens are refused, and so are environment variables that overri
 or the CA of the operator. An egress rule injects a credential over `http` only towards a
 Service of the cluster.
 
+## Metrics
+
+The controller serves the business metrics on port 8081 at `/metrics`. Only the leader answers
+with them, and it asks the database at most every 10 seconds. The counters are kept in PostgreSQL,
+so a restart loses and doubles nothing. With the chart, `metrics.serviceMonitor.enabled` has
+Prometheus scrape them.
+
+`pool` and `agent` are `namespace/name`; a session without a pool has the pool `none`.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `aaso_queue_items` | gauge | `pool`, `state` (`queued`, `claimed`) | Items in the queue |
+| `aaso_queue_oldest_wait_seconds` | gauge | `pool` | How long the oldest item waits for its first start |
+| `aaso_queue_wait_seconds` | histogram | `pool`, `kind` (`new`, `resume`) | Wait until the first start |
+| `aaso_sessions` | gauge | `pool`, `phase` | Sessions that exist |
+| `aaso_runs_total` | counter | `pool`, `agent`, `reason` | Ended runs: `idle`, `stopped`, `claude_died`, `boot_failed`, `never_started`, `interrupted`, `aborted`, `lost` |
+| `aaso_oldest_turn_seconds` | gauge | `pool`, `agent` | How long the oldest running turn takes; absent without one |
+| `aaso_turns_total` | counter | `pool`, `agent`, `result` (`completed`, `failed`, `interrupted`) | Ended turns of the main agent |
+| `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
+| `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
+| `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
+
+The pod reports what is counted, so the labels are bounded: `model` has at most 16 Claude models
+per agent, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and
+anything else is `other`.
+
 ## Operator start
 
 `operator controller` and `operator api` serve `/healthz` while PostgreSQL is not reachable and

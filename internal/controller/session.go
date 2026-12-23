@@ -164,6 +164,12 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 		if err := r.Dispatcher.Released(ctx, ref(s, s.Status.Run)); err != nil {
 			return ctrl.Result{}, err
 		}
+		// Before the cleanup forgets the run.
+		if r.Follower != nil {
+			if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 	if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run)); err != nil {
 		return ctrl.Result{}, err
@@ -362,6 +368,8 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	// A run is Running once claude was ready; the wrapper may still say that it never was.
 	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
 	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
+	// Before the switch: it turns a run that never was ready into a failed one.
+	reason := endReason(s, phase, report.Code, ready)
 	switch {
 	case s.Spec.Stop:
 	case ready:
@@ -402,7 +410,33 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	}
 	s.Status.Phase, s.Status.Message, s.Status.PodIP = phase, message, ""
 	s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+	if r.Follower != nil {
+		if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), reason); err != nil {
+			return err
+		}
+	}
 	return r.save(ctx, s)
+}
+
+// endReason is why a run ended, as the metrics count it.
+func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready bool) string {
+	switch {
+	case s.Spec.Stop:
+		return "stopped"
+	case meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
+		return "aborted"
+	case code == wrapperclient.ExitBootFailed:
+		return "boot_failed"
+	case !ready:
+		return "never_started"
+	case phase != v1alpha1.PhaseFailed:
+		return "idle"
+	case code == wrapperclient.ExitClaudeDied:
+		return "claude_died"
+	case code == wrapperclient.ExitInterrupted:
+		return "interrupted"
+	}
+	return "lost"
 }
 
 // exitCode of the wrapper as the pod of the current run shows it, -1 when it does not.

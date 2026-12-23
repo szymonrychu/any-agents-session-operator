@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +144,7 @@ func (f *follower) draining(ref controller.SessionRef) bool {
 	return run != nil && run.draining
 }
 
-// chunk is the events of one run that are not archived yet.
+// chunk is the events of one run that are not archived or not counted yet.
 type chunk struct {
 	f      *follower
 	ref    controller.SessionRef
@@ -157,10 +156,13 @@ type chunk struct {
 	claude string
 	timer  *time.Timer
 	// next found no room before the stream ended.
-	next *archive.Event
+	next     *archive.Event
+	nextKind events.Type
+	tally    *tally
 }
 
-// flush archives the events in order; on failure they stay for the next try.
+// flush archives the events in order and then counts them; on failure what is left stays for
+// the next try.
 func (c *chunk) flush() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -168,21 +170,32 @@ func (c *chunk) flush() bool {
 		c.timer.Stop()
 		c.timer = nil
 	}
-	if len(c.events) == 0 {
-		return true
-	}
 	ctx, cancel := context.WithTimeout(c.f.ctx, saveTimeout)
 	defer cancel()
-	if err := c.f.Archive.AppendEvents(ctx, key(c.ref), int(c.ref.Run), c.events); err != nil {
-		slog.Error("archiving events failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
-		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
+	if len(c.events) > 0 {
+		if err := c.f.Archive.AppendEvents(ctx, key(c.ref), int(c.ref.Run), c.events); err != nil {
+			slog.Error("archiving events failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
+			c.retry()
+			return false
+		}
+		c.events, c.size = nil, 0
+		if err := c.f.touch(ctx, c.ref, c.claude); err != nil {
+			slog.Warn("updating the Session failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
+		}
+	}
+	if err := c.tally.count(ctx, c.f.Queue); err != nil {
+		slog.Error("counting events failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
+		c.retry()
 		return false
 	}
-	c.events, c.size = nil, 0
-	if err := c.f.touch(ctx, c.ref, c.claude); err != nil {
-		slog.Warn("updating the Session failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
-	}
 	return true
+}
+
+// retry flushes again after a while; c.mu is held.
+func (c *chunk) retry() {
+	if c.timer == nil {
+		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
+	}
 }
 
 func (c *chunk) full() bool {
@@ -194,16 +207,19 @@ func (c *chunk) takes(e archive.Event) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := len(c.events)
-	return n == 0 || !c.full() && e.Seq == c.events[n-1].Seq+1
+	if n == 0 {
+		return !c.tally.dropped
+	}
+	return !c.full() && e.Seq == c.events[n-1].Seq+1
 }
 
 // add puts e in the chunk. While a chunk that takes no more cannot be stored it waits, so the
 // stream of this pod stops and its ring fills. When ctx ends first, e is kept as next.
-func (c *chunk) add(ctx context.Context, e archive.Event) bool {
+func (c *chunk) add(ctx context.Context, kind events.Type, e archive.Event) bool {
 	for !c.takes(e) && !c.flush() {
 		select {
 		case <-ctx.Done():
-			c.next = &e
+			c.next, c.nextKind = &e, kind
 			return false
 		case <-time.After(reconnect):
 		}
@@ -212,10 +228,9 @@ func (c *chunk) add(ctx context.Context, e archive.Event) bool {
 	c.events = append(c.events, e)
 	c.size += len(e.Data)
 	c.total += int64(len(e.Data))
+	c.tally.fold(e.Seq, kind, e.Data)
 	full := c.full()
-	if c.timer == nil {
-		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
-	}
+	c.retry()
 	c.mu.Unlock()
 	if full {
 		c.flush()
@@ -228,6 +243,18 @@ func (c *chunk) add(ctx context.Context, e archive.Event) bool {
 func (c *chunk) drops(kind string) bool {
 	return c.total >= maxRunBytes && (strings.HasPrefix(kind, "agent.") ||
 		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent."))
+}
+
+// drop counts an event that is left out of the archive.
+func (c *chunk) drop(seq int64, kind events.Type, data json.RawMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.tally.samples)
+	c.tally.fold(seq, kind, data)
+	if len(c.tally.samples) > n {
+		c.tally.dropped = true
+		c.retry()
+	}
 }
 
 // lastSeq is the last archived event of the run, following goes on after it, the bytes of the
@@ -279,15 +306,27 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			return true
 		}
 	}
-	last, size, ended, err := f.lastSeq(ctx, ref)
-	for err != nil {
+	var (
+		last  uint64
+		size  int64
+		ended bool
+		t     *tally
+	)
+	for {
+		var err error
+		if last, size, ended, err = f.lastSeq(ctx, ref); err == nil {
+			t, err = f.tallyOf(ctx, ref, int64(last), true)
+		}
+		if err == nil {
+			break
+		}
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		if !wait() {
 			return
 		}
-		last, size, ended, err = f.lastSeq(ctx, ref)
 	}
-	c := &chunk{f: f, ref: ref, total: size}
+	c := &chunk{f: f, ref: ref, total: size, tally: t}
+	c.flush() // what a crash left uncounted
 	history := &history{f: f, ref: ref, to: to, stale: last > 0}
 	defer history.drop()
 	saving, stopSaving := context.WithCancel(ctx)
@@ -298,13 +337,13 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	}()
 	// settle brings what the pod has into the archive, the event e with it, and says whether all
 	// of it got there.
-	settle := func(e *archive.Event) bool {
+	settle := func(kind events.Type, e *archive.Event) bool {
 		// Fetched before anything waits on the archive: the pod may soon be gone.
 		history.mu.Lock()
 		fetched := history.fetch(ctx)
 		history.note(fetched)
 		history.mu.Unlock()
-		added := e == nil || c.add(ctx, *e)
+		added := e == nil || c.add(ctx, kind, *e)
 		flushed := c.flush()
 		history.mu.Lock()
 		defer history.mu.Unlock()
@@ -326,7 +365,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	// An operator that restarted may have archived the end without telling the pod.
 	if ended {
 		history.changed()
-		release(last, settle(nil))
+		release(last, settle("", nil))
 	}
 	handle := func(e wrapperclient.Event) error {
 		var data struct {
@@ -365,22 +404,23 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			c.mu.Unlock()
 		}
 		if c.drops(e.Type) {
+			c.drop(int64(seq), events.Type(e.Type), e.Data)
 			return nil
 		}
 		event := archive.Event{Run: int(ref.Run), Seq: int64(seq), Data: e.Data}
 		switch events.Type(e.Type) {
 		case events.TurnStarted:
 			history.changed()
-			c.add(ctx, event)
+			c.add(ctx, events.TurnStarted, event)
 		case events.RunEnded:
 			// Claude may have written on while it ended, turn or none.
 			history.changed()
 			ended = true
-			release(seq, settle(&event))
+			release(seq, settle(events.RunEnded, &event))
 		case events.RunClosing, events.TurnCompleted, events.TurnFailed, events.TurnInterrupted:
-			settle(&event)
+			settle(events.Type(e.Type), &event)
 		default:
-			c.add(ctx, event)
+			c.add(ctx, events.Type(e.Type), event)
 		}
 		if c.next != nil {
 			return ctx.Err() // no more: saveEnd stores what is in hand
@@ -416,7 +456,7 @@ func (f *follower) saveEnd(c *chunk) {
 				return
 			}
 			c.next = nil
-			c.add(f.ctx, *next)
+			c.add(f.ctx, c.nextKind, *next)
 		} else if f.ctx.Err() != nil {
 			return
 		} else {
@@ -650,60 +690,6 @@ func (f *follower) condition(ctx context.Context, ref controller.SessionRef, cha
 		}
 		return f.client.Status().Patch(ctx, &s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	})
-}
-
-// Report reads the events of a run.
-func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (controller.RunReport, error) {
-	out := controller.RunReport{Code: -1}
-	turns, exiting := false, false
-	for e, err := range f.Archive.Events(ctx, key(ref), archive.Cursor{Run: int(ref.Run)}) {
-		if err != nil {
-			return out, err
-		}
-		if e.Run != int(ref.Run) || e.Seq == archive.RunCompleteSeq || e.Seq == archive.OperatorSeq {
-			continue
-		}
-		var data struct {
-			Type     events.Type
-			Reason   string
-			ExitCode *int `json:"exit_code"`
-		}
-		if err := json.Unmarshal(e.Data, &data); err != nil {
-			return out, err
-		}
-		out.Seen = true
-		switch data.Type {
-		case events.TurnStarted:
-			// After run.closing it is the handover, which leaves open what was open.
-			turns, out.Open = true, out.Open || !exiting
-		case events.RunClosing:
-			exiting = true
-		case events.TurnCompleted:
-			// The handover of a closing run is no work done: it does not reset the restarts.
-			turns, out.Completed, out.Open = true, out.Completed || !exiting, false
-		case events.TurnInterrupted:
-			turns, out.Open = true, false
-		case events.TurnFailed:
-			// The wrapper fails the turn it cuts itself; claude is then not there for another.
-			turns = true
-			if !exiting {
-				out.Open = data.Reason == "session_stopped" || data.Reason == "claude_exited"
-			}
-		case events.RunEnded:
-			if data.ExitCode != nil {
-				out.Code = *data.ExitCode
-			}
-		}
-	}
-	// Nothing of a turn was heard, though the pod was given something to do.
-	if !turns {
-		messages, err := f.Queue.Messages(ctx, queueRef(ref))
-		if err != nil {
-			return out, err
-		}
-		out.Open = slices.ContainsFunc(messages, func(m queue.Message) bool { return m.SentRun == ref.Run && m.Reason == "" })
-	}
-	return out, nil
 }
 
 // Recover settles the messages that went to a run which ended: those the saved transcript
