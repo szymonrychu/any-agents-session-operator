@@ -11,7 +11,10 @@ image:
 # in the release Secret in the cluster.
 
 # The .dockerconfigjson of a private registry, as JSON text; secretFrom needs the key
-# ".dockerconfigjson". The chart's pods and the CNPG Cluster use it. Leave empty for none.
+# ".dockerconfigjson". The chart's pods, the CNPG Cluster and every session pod use it. With value
+# the chart makes it in the release namespace and in each of namespaces; with secretFrom a Secret
+# of that name must already be in the release namespace and in every one of namespaces. Leave
+# empty for none.
 imagePullSecret:
   value: ""
   secretFrom: {name: "", value: ""}
@@ -86,7 +89,8 @@ controller:
   extraArgs: []
   resources:
     requests: {cpu: 25m, memory: 64Mi}
-    limits: {memory: 256Mi}
+    # About 25 MiB per running session.
+    limits: {memory: 512Mi}
 
 api:
   replicas: 2
@@ -94,7 +98,8 @@ api:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 48Mi}
-    limits: {memory: 256Mi}
+    # About 25 MiB per running session.
+    limits: {memory: 512Mi}
 
 # The gateway between the sessions and the MCP servers.
 mcpGateway:

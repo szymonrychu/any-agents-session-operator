@@ -23,6 +23,10 @@ checksum annotation; the salt is in its own Secret). Tokens are read on use and 
 A referenced Secret cannot be tracked: after changing one the pods read only at start, restart the
 Deployments.
 
+`imagePullSecret` also reaches session pods: the controller adds it to each of them. With `value`
+the chart makes it in the release namespace and in each of `namespaces`; with `secretFrom` a
+Secret of that name must be in all of those.
+
 Helm keeps plain values in the release Secret in the cluster: whoever may read Secrets of the
 release namespace reads them.
 

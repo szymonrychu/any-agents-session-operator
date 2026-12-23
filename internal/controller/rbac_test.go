@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -17,24 +18,16 @@ import (
 // others it would open every token there. The MCP gateway has to read them, so its roles may
 // only be bound to it.
 func TestTheControllerCannotReadSecrets(t *testing.T) {
-	chart, err := exec.Command("helm", "template", "r", "../../charts/any-agents-session-operator",
-		"--set", "namespaces={one,two}", "--set", "serviceNamespaces={other}", "--set", "image.repository=i",
-		"--set", "adminToken.value=x", "--set", "mcpGatewayKey.value=0123456789abcdef0123456789abcdef",
+	chart := renderChart(t,
+		"--set", "namespaces={one,two}", "--set", "serviceNamespaces={other}",
 		"--set", "cnpg.enabled=true", "--set", "objectBucket.enabled=true",
-		"--set", "objectBucket.storageClassName=c").Output()
-	if err != nil {
-		var failed *exec.ExitError
-		if errors.As(err, &failed) {
-			t.Fatalf("helm: %s", failed.Stderr)
-		}
-		t.Fatalf("this test needs helm: %v", err)
-	}
+		"--set", "objectBucket.storageClassName=c")
 	generated, err := os.ReadFile("../../config/rbac/role.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	checked := 0
-	for _, manifest := range []string{string(chart), string(generated)} {
+	for _, manifest := range []string{chart, string(generated)} {
 		documents := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 		for {
 			// Holds a Role and a RoleBinding alike.
@@ -74,5 +67,62 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 	// Two namespaces, the services of a third, the leader election and the generated ones.
 	if checked < 6 {
 		t.Errorf("only %d roles checked", checked)
+	}
+}
+
+func renderChart(t *testing.T, args ...string) string {
+	t.Helper()
+	chart, err := exec.Command("helm", append([]string{"template", "r", "../../charts/any-agents-session-operator",
+		"--set", "image.repository=i", "--set", "adminToken.value=x",
+		"--set", "mcpGatewayKey.value=0123456789abcdef0123456789abcdef"}, args...)...).Output()
+	if err != nil {
+		var failed *exec.ExitError
+		if errors.As(err, &failed) {
+			t.Fatalf("helm: %s", failed.Stderr)
+		}
+		t.Fatalf("this test needs helm: %v", err)
+	}
+	return string(chart)
+}
+
+// The private registry may hold the proxy and wrapper images, so every session pod needs the
+// pull Secret without its Agent naming it.
+func TestThePullSecretReachesSessionPods(t *testing.T) {
+	for name, form := range map[string]struct {
+		set, secret string
+		made        []string
+	}{
+		"value":      {"imagePullSecret.value=x", "r-any-agents-session-operator-pull", []string{"one", "two"}},
+		"secretFrom": {"imagePullSecret.secretFrom.name=regcred,imagePullSecret.secretFrom.value=.dockerconfigjson", "regcred", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The release namespace is one of the session namespaces.
+			chart := renderChart(t, "--namespace", "one", "--set", "namespaces={one,two}",
+				"--set", "s3.endpoint=http://s:1", "--set", "s3.bucket=b", "--set", "cnpg.enabled=true",
+				"--set", "s3.accessKey.value=a", "--set", "s3.secretKey.value=b", "--set", form.set)
+			var made []string
+			documents := yaml.NewYAMLOrJSONDecoder(strings.NewReader(chart), 4096)
+			for {
+				var secret corev1.Secret
+				if err := documents.Decode(&secret); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if secret.Kind == "Secret" && secret.Type == corev1.SecretTypeDockerConfigJson {
+					if secret.Name != form.secret {
+						t.Errorf("made %s, want %s", secret.Name, form.secret)
+					}
+					made = append(made, secret.Namespace)
+				}
+			}
+			slices.Sort(made)
+			if !slices.Equal(made, form.made) {
+				t.Errorf("made the Secret in %v, want %v", made, form.made)
+			}
+			if flag := "- --session-pull-secret=" + form.secret + "\n"; strings.Count(chart, flag) != 1 {
+				t.Errorf("the controller lacks %q", flag)
+			}
+		})
 	}
 }
