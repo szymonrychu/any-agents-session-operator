@@ -20,8 +20,9 @@ kind: Agent
 metadata:
   name: quickstart-mcp
 spec:
-  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
-  env:
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+  envs:
     - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
   mcpServerRefs:
     - name: my-tools

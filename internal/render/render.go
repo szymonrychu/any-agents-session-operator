@@ -127,8 +127,12 @@ func Run(in Input) (Objects, error) {
 	name := RunName(in.Session.Name, in.Session.UID, in.Run)
 	out.ProxyConfig = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixProxyConfig), Data: map[string]string{"iron.yaml": proxy}}
 	files := map[string]string{fileSettings: settings, fileMCP: mcp}
-	for file, text := range scriptFiles(in.Agent.Spec.Scripts) {
-		files[file] = text
+	for _, l := range hookLists(in.Agent.Spec) {
+		for i, h := range l.hooks {
+			if h.ConfigMapRef == nil {
+				files[hookFile(l.phase, i, h)] = h.Shell
+			}
+		}
 	}
 	out.AgentConfig = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixAgentConfig), Data: files}
 	out.CACert = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixCACert), Data: map[string]string{"ca.crt": string(certPEM)}}

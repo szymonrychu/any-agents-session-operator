@@ -11,7 +11,7 @@ This project is not made, endorsed or supported by Anthropic.
 
 | Kind | What it says |
 |---|---|
-| `Agent` | what a session pod looks like: image, resources, environment, Claude settings; its MCP servers and egress |
+| `Agent` | what a session pod looks like: image, resources, environment, containers, hooks, Claude settings; its MCP servers and egress |
 | `AgentMcpServer` | an MCP server, its login and extra headers |
 | `AgentMcpServerToolOverride` | another name or description for one tool of a server |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
@@ -190,7 +190,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -227,7 +227,58 @@ Each session pod runs a wrapper that drives Claude Code and serves it to the ope
 
 ## Agents
 
-An Agent cannot change how its pod is isolated. Its `pod.annotations` must start with
+An `Agent` describes its session pod with the names a Pod uses:
+
+```yaml
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: builder}
+spec:
+  harness:                      # the agent container; image is required
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+    resources: {requests: {cpu: "1", memory: 2Gi}}
+    # securityContext: {...}
+  envs:
+    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+  volumes: [{name: cache, emptyDir: {}}]
+  volumeMounts: [{name: cache, mountPath: /cache}]
+  proxy:                        # the sidecar: image, resources, securityContext, envs, volumeMounts
+    resources: {limits: {memory: 512Mi}}
+  initContainers:
+    - {name: fetch, image: busybox, command: ["true"]}
+  sidecarContainers:
+    - {name: redis, image: redis, ports: [{containerPort: 6379}]}
+  startHooks:
+    - {name: clone, shell: "git clone https://example.com/project.git ."}
+  resumeHooks:
+    - name: update
+      configMapRef: {name: my-hooks, key: update.sh}
+  stopHooks:
+    - {name: push, shell: "git push"}
+  stopMessage: Commit your work and write a short handover.
+  terminationGracePeriodSeconds: 300
+```
+
+Also read as in a Pod: `securityContext`, `nodeSelector`, `tolerations`, `affinity`,
+`topologySpreadConstraints`, `imagePullSecrets`, `priorityClassName`, `serviceAccountName`,
+`schedulerName`, `runtimeClassName`, `labels` and `annotations`.
+
+- **Proxy.** `proxy.image` wins over the operator's `--proxy-image`. Own `envs` and
+  `volumeMounts` are added. Its user, group, capabilities and privilege escalation are the
+  operator's, and a mount may not cover its configuration, CA or tokens.
+- **Own containers.** `initContainers` and `sidecarContainers` are copied into the pod without
+  any check, after the proxy and in that order; sidecars get `restartPolicy: Always`. They are
+  as trusted as whoever writes the `Agent`: they can read the pod's tokens, use its network and
+  reach the wrapper API. The operator sets nothing for them, so they must set `HTTPS_PROXY`
+  (`http://127.0.0.1:3128`) and the CA (`ca.crt` of the volume `ca-cert`) themselves.
+- **Hooks.** At most 16 per list and 512 KiB of `shell` per Agent; each has exactly one of
+  `shell` and `configMapRef`, and runs in list order. A `shell` without a shebang runs with
+  `/bin/sh`.
+- **Stopping.** `stopMessage` (at most 16 KiB, no slash command) is typed to Claude when the
+  pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
+  180, at least 30). On a hard kill or the loss of the node, nothing runs.
+
+An Agent cannot change how its agent container is isolated. Its `annotations` must start with
 `prometheus.io/`, `checksum/`, `cluster-autoscaler.kubernetes.io/` or `karpenter.sh/`
 (others select AppArmor and seccomp profiles, extra networks or injected sidecars), projected
 service account tokens are refused, and so are environment variables that override the proxy

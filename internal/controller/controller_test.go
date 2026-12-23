@@ -165,7 +165,7 @@ func newWorld(t *testing.T) *world {
 	must(t, k8s.Create(context.Background(), ns))
 	w := &world{t: t, ns: ns.Name, slots: &slots{}, saved: transcripts{}, pod: &pod{}}
 	w.restart(k8s)
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Image: "img:1"}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
 	return w
 }
 
@@ -351,7 +351,7 @@ func TestAgentChangeAppliesToTheNextRun(t *testing.T) {
 	w.reconcile("s")
 	agent := &v1alpha1.Agent{}
 	must(t, w.get("a", agent))
-	agent.Spec.Image = "img:2"
+	agent.Spec.Harness.Image = "img:2"
 	must(t, k8s.Update(context.Background(), agent))
 	w.reconcile("s")
 	image := func(job string) string {
@@ -526,17 +526,28 @@ func TestDeletedSessionReleasesItsSlot(t *testing.T) {
 	}
 }
 
+// The port list of a Container has a key with a default, which a CRD has to carry.
+func TestASidecarWithPortsIsAccepted(t *testing.T) {
+	w := newWorld(t)
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("sidecar"), Spec: v1alpha1.AgentSpec{
+		Harness:           v1alpha1.Harness{Image: "img:1"},
+		SidecarContainers: []corev1.Container{{Name: "db", Image: "db:1", Ports: []corev1.ContainerPort{{ContainerPort: 5432}}}},
+		StartHooks:        []v1alpha1.Hook{{Name: "clone", Shell: "true"}},
+		ResumeHooks:       []v1alpha1.Hook{{Name: "pull", ConfigMapRef: &v1alpha1.ConfigMapKeyRef{Name: "hooks", Key: "pull.sh"}}},
+	}})
+}
+
 func TestRefusedAgentFailsTheRunAndReleases(t *testing.T) {
 	w := newWorld(t)
 	agent := &v1alpha1.Agent{}
 	must(t, w.get("a", agent))
-	agent.Spec.Pod.HostNetwork = true
+	agent.Spec.Volumes = []corev1.Volume{{Name: "h", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 	must(t, k8s.Update(context.Background(), agent))
 	w.newSession("s")
 	w.slots.grant("s-1")
 	w.reconcile("s")
 	got := w.session("s").Status
-	if got.Phase != v1alpha1.PhaseFailed || !strings.Contains(got.Message, "pod.hostNetwork") || len(w.jobs()) != 0 {
+	if got.Phase != v1alpha1.PhaseFailed || !strings.Contains(got.Message, "volumes[0].hostPath") || len(w.jobs()) != 0 {
 		t.Errorf("%+v", got)
 	}
 	if !slices.Equal(w.slots.released, []string{"s-1"}) {

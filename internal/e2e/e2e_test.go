@@ -410,8 +410,8 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	defer server.Close()
 
 	check(t, k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: ns},
-		Spec: v1alpha1.AgentSpec{Image: "img:1", IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
-			Env: []v1alpha1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
+		Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
+			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
 		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1,
 			AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "pool-token", Key: "token"}}}))
