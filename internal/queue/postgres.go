@@ -248,6 +248,9 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 		if i.Session.Name == "" {
 			i.Session = SessionRef{Namespace: i.Pool.Namespace, Name: q.name(i)}
 		}
+		if err := countFirstWait(ctx, tx, i); err != nil {
+			return err
+		}
 		i.State = StateClaimed
 		err = tx.QueryRow(ctx, `UPDATE items SET state = 'claimed', session_ns = $2, session_name = $3, claimed_at = now()
 			WHERE id = $1 RETURNING claimed_at`, i.ID, i.Session.Namespace, i.Session.Name).Scan(&i.ClaimedAt)
@@ -443,6 +446,10 @@ func (q *Postgres) Forget(ctx context.Context, s SessionRef) error {
 		if _, err := tx.Exec(ctx, `UPDATE items SET state = CASE WHEN state = 'queued' THEN 'removed' ELSE 'done' END,
 			session_ns = '', session_name = '', prompt = '', labels = NULL, finished_at = now()
 			WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
+			return err
+		}
+		// The counters of its runs stay.
+		if _, err := tx.Exec(ctx, `DELETE FROM runs WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM messages WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name)

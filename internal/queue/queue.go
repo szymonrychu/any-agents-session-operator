@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 )
 
 var (
@@ -148,6 +150,12 @@ type Queue interface {
 	MarkDelivered(ctx context.Context, messageID uuid.UUID, turnID string) error
 	Unread(ctx context.Context, s SessionRef) (int, error)
 	Forget(ctx context.Context, s SessionRef) error
+	// The counters of the business metrics; Forget leaves them.
+	RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error)
+	CountEvents(ctx context.Context, run metrics.Run, upTo int64, s metrics.RunState, samples []metrics.Sample) error
+	EndRun(ctx context.Context, run metrics.Run, reason string) error
+	Totals(ctx context.Context) ([]metrics.Sample, error)
+	Gauges(ctx context.Context) (metrics.Gauges, error)
 	// Wait signals when something may have become claimable and closes when ctx ends.
 	// Signals can be lost or spurious, so callers still poll slowly.
 	Wait(ctx context.Context) <-chan struct{}
