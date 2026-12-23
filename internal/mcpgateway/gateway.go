@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/semaphore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -61,7 +62,10 @@ type Gateway struct {
 	key               []byte
 	serviceNamespaces map[string]bool
 	logins            *logins
-	client            *http.Client
+	// budget is shared by all messages in the works; wait is how long one waits for it.
+	budget *semaphore.Weighted
+	wait   time.Duration
+	client *http.Client
 	// closing ends the streams a client keeps open for ever.
 	closing   chan struct{}
 	closeOnce sync.Once
@@ -74,6 +78,7 @@ type Gateway struct {
 func New(o Options) *Gateway {
 	g := &Gateway{
 		kube: o.Client, direct: o.Direct, key: o.Key, closing: make(chan struct{}),
+		budget: semaphore.NewWeighted(memoryBudget), wait: budgetWait,
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aaso_mcp_gateway_requests_total", Help: "Requests of session pods.",
 		}, []string{"method", "result"}),
@@ -95,6 +100,8 @@ func New(o Options) *Gateway {
 	g.logins = newLogins(o.Direct, g.client.Transport, g.serviceNamespaces, g.closing)
 	return g
 }
+
+func (g *Gateway) share() *share { return &share{of: g.budget, wait: g.wait} }
 
 // Close ends the GET streams and the retries, so a shutdown does not wait for them.
 func (g *Gateway) Close() { g.closeOnce.Do(func() { close(g.closing) }) }
@@ -297,7 +304,16 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 		g.refuse(w, r, "", http.StatusUnsupportedMediaType, nil, codeRequest, "no Content-Encoding")
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	memory := g.share()
+	defer memory.release()
+	data, err := memory.read(r.Context(), http.MaxBytesReader(w, r.Body, maxRequest))
+	if err == nil {
+		err = memory.decoding(r.Context(), data)
+	}
+	if errors.Is(err, errBusy) {
+		g.refuse(w, r, "", http.StatusServiceUnavailable, nil, codeInternal, err.Error())
+		return
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		if _, large := errors.AsType[*http.MaxBytesError](err); large {
@@ -372,6 +388,8 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 		g.refuse(w, r, m.method, http.StatusBadRequest, m.id, codeParse, err.Error())
 		return
 	}
+	// Nothing is held while the server is waited for.
+	memory.release()
 	g.forward(r.Context(), w, r, c, x)
 }
 
@@ -469,10 +487,16 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) // unknown types are handled below
 	if good && mediaType == "text/event-stream" {
-		result = g.stream(w, resp, x, listing, current)
+		result = g.stream(ctx, w, resp, x, listing, current)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	memory := g.share()
+	defer memory.release()
+	data, err := memory.read(ctx, io.LimitReader(resp.Body, maxAnswer+1))
+	if errors.Is(err, errBusy) {
+		fail(http.StatusServiceUnavailable, errBusy.Error())
+		return
+	}
 	if err != nil || len(data) > maxAnswer {
 		fail(http.StatusBadGateway, errAnswer.Error())
 		return
@@ -483,12 +507,20 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	var body []byte
 	if mediaType == "application/json" {
+		if err := memory.decoding(ctx, data); err != nil {
+			fail(http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		m, err := filterAnswer(data, listing && good, current)
 		if err == nil {
 			if result == "ok" {
 				result = outcome(m)
 			}
 			body, err = encode(m)
+		}
+		if errors.Is(err, errTooMany) && good {
+			fail(http.StatusBadGateway, errTooMany.Error())
+			return
 		}
 		if err != nil && good {
 			fail(http.StatusBadGateway, errAnswer.Error())
@@ -498,6 +530,7 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 		fail(http.StatusBadGateway, errAnswer.Error())
 		return
 	}
+	memory.release()
 	// An error status keeps its meaning, such as 404 for a session the server no longer has.
 	if body != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -517,7 +550,7 @@ func outcome(m map[string]any) string {
 }
 
 // stream relays an event stream, flushing each event.
-func (g *Gateway) stream(w http.ResponseWriter, resp *http.Response, x exchange, listing bool, current func() (policy, error)) string {
+func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, resp *http.Response, x exchange, listing bool, current func() (policy, error)) string {
 	out := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -531,6 +564,8 @@ func (g *Gateway) stream(w http.ResponseWriter, resp *http.Response, x exchange,
 		return out.Flush()
 	}
 	result := "ok"
+	memory := g.share()
+	defer memory.release()
 	if err := send(""); err != nil {
 		return "failed"
 	}
@@ -541,7 +576,15 @@ func (g *Gateway) stream(w http.ResponseWriter, resp *http.Response, x exchange,
 		if e.name != "" && e.name != "message" {
 			return nil
 		}
-		m, err := filterAnswer([]byte(e.data), false, current)
+		raw := []byte(e.data)
+		var m map[string]any
+		err := memory.take(ctx, 2*len(raw))
+		if err == nil {
+			err = memory.decoding(ctx, raw)
+		}
+		if err == nil {
+			m, err = filterAnswer(raw, false, current)
+		}
 		// Only the answer to the tools/list itself must hold a list: requests and notifications
 		// of the server come first on the same stream.
 		if err == nil && listing && m["method"] == nil {
@@ -555,13 +598,19 @@ func (g *Gateway) stream(w http.ResponseWriter, resp *http.Response, x exchange,
 		if err == nil {
 			data, err = encode(m)
 		}
+		memory.release()
 		if err != nil {
 			slog.Warn("event dropped", "err", err)
-			if !listing {
+			// A request whose answer may be the message that is left out gets an error.
+			why := errAnswer
+			if errors.Is(err, errBusy) || errors.Is(err, errTooMany) {
+				why = err
+			}
+			if !listing && (x.id == nil || why == errAnswer) {
 				return nil
 			}
 			result = "failed"
-			e.data = string(errorMessage(x.id, codeInternal, errAnswer.Error()))
+			e.data = string(errorMessage(x.id, codeInternal, why.Error()))
 			if err := send(e.text()); err != nil {
 				return err
 			}

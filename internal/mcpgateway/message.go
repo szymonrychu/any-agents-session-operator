@@ -47,6 +47,9 @@ const (
 // decode reads one JSON object. Duplicate keys, invalid UTF-8 and lone surrogates are refused, and
 // numbers keep their text.
 func decode(data []byte) (map[string]any, error) {
+	if countItems(data) > maxItems {
+		return nil, errTooMany
+	}
 	if !jsontext.Value(data).IsValid() {
 		return nil, errMessage
 	}

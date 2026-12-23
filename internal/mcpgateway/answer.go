@@ -11,7 +11,7 @@ import (
 )
 
 // maxAnswer bounds one answer or one event of a server.
-const maxAnswer = 16 << 20
+const maxAnswer = 8 << 20
 
 var errAnswer = errors.New("the answer of the MCP server cannot be read")
 
@@ -21,6 +21,9 @@ var errAnswer = errors.New("the answer of the MCP server cannot be read")
 // be the answer to a tools/list.
 func filterAnswer(data []byte, listing bool, current func() (policy, error)) (map[string]any, error) {
 	body, err := decode(data)
+	if errors.Is(err, errTooMany) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errAnswer
 	}

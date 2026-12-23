@@ -106,7 +106,8 @@ mcpGateway:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
-    limits: {memory: 256Mi}
+    # A copy reads and decodes up to 384Mi of messages at a time.
+    limits: {memory: 1Gi}
 
 extraEnv: []
 nodeSelector: {}

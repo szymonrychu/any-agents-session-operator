@@ -505,7 +505,9 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, fmt.Errorf("the server answers %d", resp.StatusCode)
 	}
-	m, err := answerTo(resp, strconv.Itoa(c.id))
+	memory := c.g.share()
+	defer memory.release()
+	m, err := answerTo(ctx, memory, resp, strconv.Itoa(c.id))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -522,7 +524,7 @@ func (c *mcpClient) call(ctx context.Context, method string, params map[string]a
 }
 
 // answerTo finds the answer to the request id, in a JSON body or in an event stream.
-func answerTo(resp *http.Response, id string) (map[string]any, error) {
+func answerTo(ctx context.Context, memory *share, resp *http.Response, id string) (map[string]any, error) {
 	is := func(m map[string]any) bool {
 		_, request := m["method"]
 		return !request && fmt.Sprint(m["id"]) == id
@@ -530,18 +532,36 @@ func answerTo(resp *http.Response, id string) (map[string]any, error) {
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) // anything else is refused below
 	switch mediaType {
 	case "application/json":
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+		data, err := memory.read(ctx, io.LimitReader(resp.Body, maxAnswer+1))
+		if err == nil {
+			err = memory.decoding(ctx, data)
+		}
+		if errors.Is(err, errBusy) {
+			return nil, errBusy
+		}
 		if err != nil || len(data) > maxAnswer {
 			return nil, errAnswer
 		}
-		if m, err := decode(data); err == nil && is(m) {
+		m, err := decode(data)
+		if errors.Is(err, errTooMany) {
+			return nil, errTooMany
+		}
+		if err == nil && is(m) {
 			return m, nil
 		}
 	case "text/event-stream":
 		var out map[string]any
 		done := errors.New("found")
 		err := readEvents(resp.Body, func(e event) error {
-			if m, err := decode([]byte(e.data)); err == nil && is(m) {
+			raw := []byte(e.data)
+			defer memory.release()
+			if err := memory.take(ctx, 2*len(raw)); err != nil {
+				return err
+			}
+			if err := memory.decoding(ctx, raw); err != nil {
+				return err
+			}
+			if m, err := decode(raw); err == nil && is(m) {
 				out = m
 				return done
 			}
