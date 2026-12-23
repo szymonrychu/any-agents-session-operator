@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -15,6 +16,8 @@ const (
 	// MinValueLen is the shortest exact value that is redacted, so a short value of a name that
 	// merely looks secret cannot mask common text.
 	MinValueLen = 8
+	// MaxText is the longest text kept of one record or tool output.
+	MaxText = 768 << 10
 )
 
 var (
@@ -78,6 +81,19 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// Cut shortens text to MaxText at a rune boundary and says whether it did. Redact first: a cut
+// secret is not recognised.
+func Cut(text string) (string, bool) {
+	if len(text) <= MaxText {
+		return text, false
+	}
+	n := MaxText
+	for n > MaxText-utf8.UTFMax && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n], true
 }
 
 // Redact returns text with secrets masked.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
+	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
 
 func turnOf(match string, noStop bool, ignoreEsc int, steps ...string) string {
@@ -280,5 +281,20 @@ func TestStopFailsRunningTurnAndStopsClaude(t *testing.T) {
 	case <-h.sess.Done():
 	default:
 		t.Fatal("Done must be closed")
+	}
+}
+
+func TestAMetaRecordStartsAndConfirmsNothing(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	line := `{"type":"user","isMeta":true,"message":{"content":"x\n\n<!-- aaso message: msg-meta -->"}}`
+	h.sess.onTranscript(transcript.ParseLine([]byte(line), nil))
+	// Events arrive in order: once this one is here, one for the meta record would be too.
+	h.sess.onTranscript(transcript.ParseLine([]byte(`{"type":"user","message":{"content":"<!-- aaso message: msg-real -->"}}`), nil))
+	h.wait("marker", ofType(EventMarkerRead))
+	for _, e := range h.events.snapshot() {
+		if e.MessageID == "msg-meta" || e.Type == EventTurnStarted {
+			t.Fatalf("events: %v", h.events.types())
+		}
 	}
 }
