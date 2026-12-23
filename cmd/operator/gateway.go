@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -13,6 +12,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"regexp"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,14 +35,31 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 )
 
+// unsolicited is the start of the line of net/http, after the time the log package writes. The
+// lines of slog have their level there, so what a peer or an agent says cannot hide one.
+var unsolicited = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d Unsolicited response received on idle HTTP channel`)
+
 // quietPeers drops the line net/http logs with the bytes a peer sent on an idle connection.
 type quietPeers struct{ to io.Writer }
 
 func (q quietPeers) Write(line []byte) (int, error) {
-	if bytes.Contains(line, []byte("on idle HTTP channel")) {
+	if unsolicited.Match(line) {
 		return len(line), nil
 	}
 	return q.to.Write(line)
+}
+
+// limitMemory keeps the collector below the memory limit of the container, given in bytes.
+func limitMemory(bytes string) error {
+	if bytes == "" || os.Getenv("GOMEMLIMIT") != "" {
+		return nil
+	}
+	limit, err := strconv.ParseInt(bytes, 10, 64)
+	if err != nil || limit <= 0 {
+		return fmt.Errorf("MEMORY_LIMIT: want a number of bytes, got %q", bytes)
+	}
+	debug.SetMemoryLimit(limit / 10 * 9)
+	return nil
 }
 
 // gatewayServer serves the session pods on every replica.
@@ -108,6 +127,9 @@ func runGateway(args []string) error {
 		return errors.New("POD_NAMESPACE is not set")
 	}
 	log.SetOutput(quietPeers{os.Stderr})
+	if err := limitMemory(os.Getenv("MEMORY_LIMIT")); err != nil {
+		return err
+	}
 	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {

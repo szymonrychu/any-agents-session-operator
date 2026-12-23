@@ -249,7 +249,7 @@ spec:
             {{- if $gateway }}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: GOMEMLIMIT
+            - name: MEMORY_LIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory}}
             {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
             {{- with $v.extraEnv }}

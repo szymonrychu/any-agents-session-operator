@@ -106,7 +106,7 @@ mcpGateway:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
-    # A copy reads and decodes up to 384Mi of messages at a time.
+    # A copy holds up to 352Mi of messages in the works and collects garbage from 90% of this on.
     limits: {memory: 1Gi}
 
 extraEnv: []
