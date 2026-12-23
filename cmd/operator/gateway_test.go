@@ -4,14 +4,22 @@ import (
 	"bytes"
 	"log"
 	"log/slog"
-	"os"
 	"testing"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/logs"
 )
 
 func TestQuietPeers(t *testing.T) {
 	var out bytes.Buffer
-	log.SetOutput(quietPeers{&out})
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	previous := slog.Default()
+	writer, flags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	logs.Setup(&out, "test")
+	log.SetOutput(quietPeers{log.Writer()})
 	log.Printf("Unsolicited response received on idle HTTP channel starting with %q", "a secret")
 	if out.Len() != 0 {
 		t.Errorf("logged %s", &out)

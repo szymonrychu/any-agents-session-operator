@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -35,9 +34,9 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 )
 
-// unsolicited is the start of the line of net/http, after the time the log package writes. The
-// lines of slog have their level there, so what a peer or an agent says cannot hide one.
-var unsolicited = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d Unsolicited response received on idle HTTP channel`)
+// unsolicited is the start of the line of net/http. Only lines of the standard logger pass
+// quietPeers, so what a peer or an agent says cannot hide a line of slog.
+var unsolicited = regexp.MustCompile(`^Unsolicited response received on idle HTTP channel`)
 
 // quietPeers drops the line net/http logs with the bytes a peer sent on an idle connection.
 type quietPeers struct{ to io.Writer }
@@ -108,6 +107,7 @@ func (s *gatewayServer) ready(*http.Request) error {
 
 func runGateway(args []string) error {
 	flags := flag.NewFlagSet("mcp-gateway", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", ":8080", "MCP listener of the session pods")
 	metricsAddress := flags.String("metrics-address", ":8081", "metrics listener")
 	health := flags.String("health-address", ":8082", "health listener")
@@ -126,11 +126,10 @@ func runGateway(args []string) error {
 	if namespace == "" && *leader {
 		return errors.New("POD_NAMESPACE is not set")
 	}
-	log.SetOutput(quietPeers{os.Stderr})
+	log.SetOutput(quietPeers{log.Writer()})
 	if err := limitMemory(os.Getenv("MEMORY_LIMIT")); err != nil {
 		return err
 	}
-	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		return err

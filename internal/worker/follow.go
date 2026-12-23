@@ -165,13 +165,13 @@ func (c *chunk) flush() bool {
 	ctx, cancel := context.WithTimeout(c.f.ctx, saveTimeout)
 	defer cancel()
 	if err := c.f.Archive.AppendEvents(ctx, key(c.ref), int(c.ref.Run), c.events); err != nil {
-		slog.Error("archiving events failed", "session", c.ref.Name, "err", err)
+		slog.Error("archiving events failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
 		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
 		return false
 	}
 	c.events = nil
 	if err := c.f.touch(ctx, c.ref, c.claude); err != nil {
-		slog.Warn("updating the Session failed", "session", c.ref.Name, "err", err)
+		slog.Warn("updating the Session failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
 	}
 	return true
 }
@@ -215,7 +215,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	}
 	last, err := f.lastSeq(ctx, ref)
 	for err != nil {
-		slog.Error("reading the event log failed", "session", ref.Name, "err", err)
+		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		if !wait() {
 			return
 		}
@@ -258,7 +258,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			err = f.interrupted(ctx, ref, to, data.TurnID)
 		}
 		if err != nil {
-			slog.Warn("handling an event failed", "session", ref.Name, "type", e.Type, "err", err)
+			slog.Warn("handling an event failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "type", e.Type, "err", err)
 			return err
 		}
 		last = seq
@@ -460,7 +460,7 @@ func (h *history) store(ctx context.Context) error {
 // note logs a try that failed; the next turn or the end of the run makes up for it.
 func (h *history) note(err error) {
 	if err != nil {
-		slog.Warn("saving the transcript failed", "session", h.ref.Name, "err", err)
+		slog.Warn("saving the transcript failed", "namespace", h.ref.Namespace, "session", h.ref.Name, "run", h.ref.Run, "err", err)
 	}
 }
 
@@ -489,7 +489,7 @@ func (h *history) saveEnd() {
 	}
 	err := h.store(ctx)
 	for err != nil {
-		slog.Error("saving the transcript failed", "session", h.ref.Name, "err", err)
+		slog.Error("saving the transcript failed", "namespace", h.ref.Namespace, "session", h.ref.Name, "run", h.ref.Run, "err", err)
 		h.mark(ctx, false)
 		if !pause() {
 			return
@@ -511,13 +511,13 @@ func (h *history) mark(ctx context.Context, saved bool) {
 		})
 	})
 	if err != nil {
-		slog.Warn("updating the Session failed", "session", h.ref.Name, "err", err)
+		slog.Warn("updating the Session failed", "namespace", h.ref.Namespace, "session", h.ref.Name, "run", h.ref.Run, "err", err)
 	}
 }
 
 // abort ends a run whose pod answers as no wrapper does: asking again is pointless.
 func (f *follower) abort(ref controller.SessionRef, why error) {
-	slog.Error("giving the run up", "session", ref.Name, "run", ref.Run, "err", why)
+	slog.Error("giving the run up", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", why)
 	ctx, cancel := context.WithTimeout(f.ctx, saveTimeout)
 	defer cancel()
 	err := f.condition(ctx, ref, func(s *v1alpha1.Session) bool {
@@ -526,7 +526,7 @@ func (f *follower) abort(ref controller.SessionRef, why error) {
 		})
 	})
 	if err != nil {
-		slog.Warn("updating the Session failed", "session", ref.Name, "err", err)
+		slog.Warn("updating the Session failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 	}
 }
 

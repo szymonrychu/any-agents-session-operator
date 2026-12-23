@@ -145,7 +145,7 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, token string)
 	}
 	if err := st.run(ctx); err != nil && ctx.Err() == nil {
 		// The client reconnects with its last id.
-		slog.Warn("event stream ended", "session", st.name.String(), "err", err)
+		slog.Warn("event stream ended", "namespace", st.name.Namespace, "session", st.name.Name, "err", err)
 	}
 	return nil
 }
@@ -221,7 +221,7 @@ func (st *stream) run(ctx context.Context) error {
 			err := st.pod(ctx, int(run), target(sess))
 			drain = true // the stream ended: what it missed may be archived by now
 			if errors.Is(err, wrapperclient.ErrViolation) {
-				slog.Warn("pod not asked again", "session", st.name.String(), "run", run, "err", err)
+				slog.Warn("pod not asked again", "namespace", st.name.Namespace, "session", st.name.Name, "run", run, "err", err)
 				st.violated = int(run)
 			}
 			var gap gapError
