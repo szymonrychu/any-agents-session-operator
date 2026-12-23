@@ -92,6 +92,10 @@ func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
 	if err != nil {
 		return err
 	}
+	// A name of one label would be looked up in the search domains of the gateway.
+	if !strings.Contains(r.host, ".") || !inCluster(r.host) && strings.HasSuffix(r.host, ".cluster.local") {
+		return fmt.Errorf("%s: spec.url: want <service>.<namespace>.svc or a full DNS name", r.origin)
+	}
 	if inCluster(r.host) {
 		_, err = clusterHost(r)
 		return err

@@ -1,12 +1,13 @@
 # An MCP server with a token, on top of quickstart.yaml. The token stays in the Secret my-mcp of
-# the Session namespace: the sidecar adds the header, the agent sees a placeholder. Set the
+# the Session namespace: the MCP gateway reads it and adds the header, the session pod never sees
+# it. A network policy of the server has to admit the gateway (README.md, "MCP servers"). Set the
 # wrapper image as in quickstart.yaml.
 apiVersion: any-agents.io/v1alpha1
 kind: AgentMcpServer
 metadata:
   name: my-tools
 spec:
-  # http carries a header only to a Service of the cluster; list its namespace in the chart's
+  # http carries a login only to a Service of the cluster; list its namespace in the chart's
   # serviceNamespaces.
   url: http://my-tools.tools.svc.cluster.local:8080/mcp
   # Sent as "Authorization: Bearer <value>".

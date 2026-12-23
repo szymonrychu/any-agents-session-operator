@@ -13,7 +13,7 @@ This project is not made, endorsed or supported by Anthropic.
 |---|---|
 | `Agent` | what a session pod looks like: image, resources, environment, Claude settings; its MCP servers and egress |
 | `AgentMcpServer` | an MCP server, its login and extra headers |
-| `AgentMcpServerToolOverride` | another name or description for one tool of a server (not applied yet) |
+| `AgentMcpServerToolOverride` | another name or description for one tool of a server |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
 | `SessionPool` | an Agent, mounts, a limit of running sessions and an access token |
 | `Session` | one conversation; the operator makes it from a prompt and runs it, again when needed |
@@ -31,17 +31,22 @@ How a prompt travels:
 ## Limits
 
 - It needs Cilium: the network boundary of a session is a `CiliumNetworkPolicy`.
-- Injected tokens are not renewed. A token that expires stays expired until someone updates its
-  Secret.
-- There are no per-tool limits for MCP servers: a session may call every tool of a server it is
-  given. The `allowedTools` and `deniedTools` of an Agent are not enforced yet. Do not connect a
-  server whose tools can do harm.
-- Of the logins of an `AgentMcpServer` only `token` works yet: `userPassword` and `oidc` are
-  refused.
+- Tokens an egress rule injects are not renewed. A token that expires stays expired until
+  someone updates its Secret. Only the logins of an `AgentMcpServer` with `oidc` are renewed.
+- While the MCP gateway is down, sessions have no MCP tools.
+- The MCP gateway can read every Secret of the operator's namespaces, because Kubernetes rights
+  cannot be limited to names that are not known in advance. The controller cannot.
+- An MCP server without a login stays open to other pods of the cluster; that is for the
+  server's own network policy.
+- An egress rule for the host of an MCP server lets the agent go around the gateway, its tool
+  lists included. It is not checked.
+- Prompts and resources of MCP servers pass unfiltered.
+- If the gateway stops in the short moment between getting a new refresh token and storing it, a
+  new one has to be put into the Secret by hand.
 - Who may write an `Agent` may set pod labels, and other NetworkPolicies of the cluster may trust
   those labels.
 - `serviceNamespaces` opens whole namespaces: MCP servers and egress rules may point at any
-  Service in a listed namespace.
+  Service in a listed namespace, or in one of `namespaces`.
 - The agent container is the only boundary around what the agent runs. There is no gVisor or
   virtual machine underneath.
 
@@ -102,6 +107,8 @@ in the release Secret in the cluster. To upgrade later, either
   ```yaml
   adminToken:
     secretFrom: {name: aaso-any-agents-session-operator-admin, value: token}
+  mcpGatewayKey:
+    secretFrom: {name: aaso-any-agents-session-operator-mcp-key, value: key}
   poolTokens:
     - namespace: sessions
       secretFrom: {name: quickstart-pool-token, value: token}
@@ -109,6 +116,73 @@ in the release Secret in the cluster. To upgrade later, either
   ```
 
 Do not keep the output of `helmfile template`: it holds the Secrets.
+
+## MCP servers
+
+A session pod reaches no MCP server itself. Claude gets one address of the MCP gateway per
+server its Agent links, the sidecar adds a key that names the session and its run, and the
+gateway applies the Agent's tool lists and overrides, adds the server's login and forwards the
+call. The URL, the login and the extra headers of a server never reach the pod.
+
+```yaml
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServer
+metadata: {name: tickets}
+spec:
+  url: http://tickets.tools.svc.cluster.local:8080/mcp
+  auth:                       # absent: no login; else exactly one of token, userPassword, oidc
+    oidc:
+      grant: ClientCredentials          # or RefreshToken
+      tokenURL: https://auth.example.com/token
+      clientID: my-client
+      clientSecretRef: {name: tickets, key: clientSecret}
+      # refreshTokenRef: {name: tickets, key: refresh}   # RefreshToken only
+      scopes: [openid]
+  headers:                    # extra headers, value or secretRef
+    - {name: X-Client, value: sessions}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServerToolOverride
+metadata: {name: careful-close}
+spec:
+  mcpServerRef: tickets
+  tool: close_ticket          # the server's name
+  name: close_after_review    # optional
+  description: "Closes a ticket. Ask the owner first."   # optional
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: support}
+spec:
+  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.1.0
+  mcpServerRefs:
+    - name: tickets
+      allowedTools: [list_tickets, close_ticket]
+  mcpToolOverrideRefs: [careful-close]
+  egressRefs: [anthropic]
+```
+
+- **Tool lists.** Without `allowedTools` every tool is allowed, with an empty one none, and
+  `deniedTools` always wins. Names are full names, the server's own, as in
+  `status.tools` of the `AgentMcpServer`, so a rename never changes what is allowed. A changed
+  list applies at once, also to running sessions. A newly linked server appears at a session's
+  next run.
+- **Overrides** are per Agent. The agent sees and calls the new name, and the old one stops
+  working for it. Only name and description can be replaced.
+- **Discovery.** The gateway reads the tools of each server when it is created or changed and
+  every 10 minutes, and writes them to its status. If a server does not answer, the last good
+  list stays and a condition says why.
+- **Logins.** `token` is sent as `Authorization: Bearer`, `userPassword` as HTTP Basic. With
+  `oidc` the gateway gets access tokens and renews them before they expire. For the grant
+  `RefreshToken`, put the first refresh token into the Secret by hand; there is no login page.
+  The gateway keeps the newest one in a Secret `<server>-mcp-oauth` of its own, and a new value
+  in your Secret replaces it. Without a token a call is refused.
+- A Service of the cluster must be in one of `namespaces` or `serviceNamespaces`.
+
+A network policy of an MCP server has to admit the gateway's pods: those of the release
+namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
+`app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`. Session
+pods need no admission there.
 
 ## Wrapper
 
