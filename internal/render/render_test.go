@@ -313,9 +313,15 @@ func TestPolicyMatchesGolden(t *testing.T) {
 	}
 	in := ingress[0].(map[string]any)
 	same(t, "ingress ports", in["toPorts"], wantSpec["ingress"].([]any)[0].(map[string]any)["toPorts"])
-	same(t, "ingress from", in["fromEndpoints"], any([]any{map[string]any{"matchLabels": map[string]any{
-		"k8s:io.kubernetes.pod.namespace": "aaso-system", "app.kubernetes.io/name": "any-agents-session-operator",
-	}}}))
+	// The controller and the API call the wrapper; the gateway, which carries the same labels, does not.
+	same(t, "ingress from", in["fromEndpoints"], any([]any{map[string]any{
+		"matchLabels": map[string]any{
+			"k8s:io.kubernetes.pod.namespace": "aaso-system", "app.kubernetes.io/name": "any-agents-session-operator",
+		},
+		"matchExpressions": []any{map[string]any{
+			"key": "app.kubernetes.io/component", "operator": "In", "values": []any{"controller", "api"},
+		}},
+	}}))
 	selector := spec["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)
 	podLabels := mustRender(t, goldenInput()).Job.Spec.Template.Labels
 	if len(selector) == 0 {

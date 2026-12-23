@@ -146,7 +146,13 @@ func policy(in Input, set egressSet) (*unstructured.Unstructured, error) {
 	out := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 		"endpointSelector": map[string]any{"matchLabels": stringMap(in.labels())},
 		"ingress": []any{map[string]any{
-			"fromEndpoints": []any{map[string]any{"matchLabels": stringMap(in.OperatorLabels, namespaceLabel, in.OperatorNamespace)}},
+			"fromEndpoints": []any{map[string]any{
+				"matchLabels": stringMap(in.OperatorLabels, namespaceLabel, in.OperatorNamespace),
+				// The MCP gateway has the operator's labels too, and calls servers others name.
+				"matchExpressions": []any{map[string]any{
+					"key": "app.kubernetes.io/component", "operator": "In", "values": []any{"controller", "api"},
+				}},
+			}},
 			"toPorts":       tcp(strconv.Itoa(WrapperPort)),
 		}},
 		"egress": egress,
