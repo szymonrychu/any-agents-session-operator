@@ -15,10 +15,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -319,5 +321,48 @@ func TestStatusConflict(t *testing.T) {
 	}
 	if attempts != 2 || len(s.Status.Conditions) != 1 || len(s.Status.Tools) != 1 {
 		t.Errorf("%d attempts, %+v", attempts, s.Status)
+	}
+}
+
+// A server created again under the name of a deleted one starts anew.
+func TestDiscoveryOfARecreatedServer(t *testing.T) {
+	mcp := &mcpServer{pages: [][]string{{"old"}}}
+	server := func(uid types.UID) *v1alpha1.AgentMcpServer {
+		return &v1alpha1.AgentMcpServer{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "sessions", Name: "s", UID: uid, Generation: 1},
+			Spec:       v1alpha1.McpServerSpec{URL: "http://mcp.tools.svc/mcp"},
+		}
+	}
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.AgentMcpServer{}).
+		WithObjects(server("first")).Build()
+	g := New(Options{Client: kube, Direct: kube, Transport: serve(t, map[string]http.HandlerFunc{"mcp.tools.svc": mcp.ServeHTTP})})
+	t.Cleanup(g.Close)
+	d := discoverer(g)
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "sessions", Name: "s"}}
+	reconcile := func() []string {
+		t.Helper()
+		if _, err := d.Reconcile(context.Background(), request); err != nil {
+			t.Fatal(err)
+		}
+		var s v1alpha1.AgentMcpServer
+		if err := kube.Get(context.Background(), request.NamespacedName, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s.Status.Tools
+	}
+	reconcile()
+	if err := kube.Delete(context.Background(), server("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Create(context.Background(), server("second")); err != nil {
+		t.Fatal(err)
+	}
+	mcp.set(func() { mcp.pages = [][]string{{"new"}} })
+	if tools := reconcile(); !slices.Equal(tools, []string{"new"}) {
+		t.Errorf("%v", tools)
 	}
 }

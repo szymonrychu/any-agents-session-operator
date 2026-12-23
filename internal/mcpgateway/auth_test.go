@@ -569,3 +569,18 @@ func TestRefreshTokenReplacedWhileCached(t *testing.T) {
 		t.Errorf("%v, %d used up refresh tokens sent", err, reused)
 	}
 }
+
+func TestLoginOfAGoneServerIsDropped(t *testing.T) {
+	p := newIdp()
+	g := gatewayOn(t, fakeKube(t, adminSecret("sessions")), p, &clock{})
+	s := loginServer("sessions", "s", v1alpha1.GrantClientCredentials)
+	s.UID = "u"
+	mustPing(t, g, s)
+	// A token that is not stored yet is kept: losing it would use up the refresh token.
+	g.logins.server("kept").pending = &pending{}
+	g.Forget(s)
+	g.Forget(&v1alpha1.AgentMcpServer{ObjectMeta: metav1.ObjectMeta{UID: "kept"}})
+	if _, gone := g.logins.servers["u"]; gone || g.logins.servers["kept"] == nil {
+		t.Errorf("%v", g.logins.servers)
+	}
+}

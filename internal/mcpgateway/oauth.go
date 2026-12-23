@@ -304,15 +304,18 @@ func (l *logins) refreshed(ctx context.Context, s *serverLogin, server *v1alpha1
 // flush stores the pending token; only then may it be used.
 func (l *logins) flush(ctx context.Context, s *serverLogin, server *v1alpha1.AgentMcpServer) error {
 	err := l.store(ctx, server, s.pending)
-	if errors.Is(err, errSuperseded) {
-		s.pending = nil
-		return nil
-	}
-	if err != nil {
+	superseded := errors.Is(err, errSuperseded)
+	if err != nil && !superseded {
 		return fmt.Errorf("the new token is not stored: %w", err)
 	}
-	s.token, s.pending = s.pending.token, nil
-	s.token.loaded = l.now()
+	if !superseded {
+		s.token = s.pending.token
+		s.token.loaded = l.now()
+	}
+	s.pending = nil
+	if s.gone {
+		l.drop(server.UID)
+	}
 	return nil
 }
 

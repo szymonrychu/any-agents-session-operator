@@ -55,6 +55,7 @@ type serverLogin struct {
 	token   *token
 	pending *pending
 	failed  failure
+	gone    bool // the server is deleted
 }
 
 type cachedSecret struct {
@@ -82,6 +83,29 @@ func (l *logins) server(uid types.UID) *serverLogin {
 		l.servers[uid] = s
 	}
 	return s
+}
+
+// forget drops the state of a deleted server, but never a token that is not stored yet: that
+// goes once it is.
+func (l *logins) forget(uid types.UID) {
+	l.mu.Lock()
+	s := l.servers[uid]
+	l.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.lock <- struct{}{}
+	defer func() { <-s.lock }()
+	s.gone = true
+	if s.pending == nil {
+		l.drop(uid)
+	}
+}
+
+func (l *logins) drop(uid types.UID) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.servers, uid)
 }
 
 // headers are the login headers of a server. rejected are those it just answered 401 to: its

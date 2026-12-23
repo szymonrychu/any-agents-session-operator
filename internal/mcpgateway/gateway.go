@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
@@ -105,6 +106,16 @@ func (g *Gateway) share() *share { return &share{of: g.budget, wait: g.wait} }
 
 // Close ends the GET streams and the retries, so a shutdown does not wait for them.
 func (g *Gateway) Close() { g.closeOnce.Do(func() { close(g.closing) }) }
+
+// Forget drops the login of a server that is gone. It waits for a renewal in the works.
+func (g *Gateway) Forget(o any) {
+	if unknown, ok := o.(cache.DeletedFinalStateUnknown); ok {
+		o = unknown.Obj
+	}
+	if server, ok := o.(*v1alpha1.AgentMcpServer); ok {
+		g.logins.forget(server.UID)
+	}
+}
 
 // call is one request of a session pod that passed the checks of its key.
 type call struct {

@@ -20,6 +20,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -157,6 +158,15 @@ func runGateway(args []string) error {
 	}
 	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Direct: direct, Key: key, ServiceNamespaces: serviceNamespaces, DeniedCIDRs: denied})
 	server := &gatewayServer{listen: *listen, gateway: gateway}
+	servers, err := mgr.GetCache().GetInformer(ctx, &v1alpha1.AgentMcpServer{}, cache.BlockUntilSynced(false))
+	if err != nil {
+		return err
+	}
+	if _, err := servers.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		DeleteFunc: func(o any) { go gateway.Forget(o) },
+	}); err != nil {
+		return err
+	}
 	if err := errors.Join(
 		mcpgateway.SetupDiscovery(mgr, gateway),
 		metrics.Registry.Register(gateway.Requests),

@@ -56,6 +56,7 @@ var protocolDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // found is what the last discovery of a server gave.
 type found struct {
+	uid        types.UID
 	generation int64
 	next       time.Time
 	failures   int
@@ -131,6 +132,10 @@ func (d *discovery) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resul
 	d.mu.Lock()
 	last, ok := d.found[req.NamespacedName]
 	d.mu.Unlock()
+	// Another server of the same name: nothing of the one before counts.
+	if last.uid != server.UID {
+		last, ok = found{uid: server.UID}, false
+	}
 	if !ok || last.generation != server.Generation || !time.Now().Before(last.next) {
 		tools, why := d.discover(ctx, &server)
 		last.generation = server.Generation
@@ -159,7 +164,7 @@ func (d *discovery) known(server *v1alpha1.AgentMcpServer) ([]string, []v1alpha1
 	d.mu.Lock()
 	last := d.found[client.ObjectKeyFromObject(server)]
 	d.mu.Unlock()
-	if last.tools == nil {
+	if last.tools == nil || last.uid != server.UID {
 		return server.Status.Tools, nil, server.Status.LastDiscovered != nil
 	}
 	var names []string
