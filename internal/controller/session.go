@@ -175,6 +175,16 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 // teardown deletes the Job of the current run with its pod and saves what is left to save. It
 // returns how long to wait, 0 once everything of the run is gone.
 func (r *SessionReconciler) teardown(ctx context.Context, s *v1alpha1.Session) (time.Duration, error) {
+	alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
+		render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
+	})
+	if err != nil {
+		return 0, err
+	}
+	// A closing pod waits for what it says to be saved, also from an operator that just started.
+	if alive && s.Status.Phase == v1alpha1.PhaseRunning {
+		r.follow(s)
+	}
 	job, _, err := r.job(ctx, s)
 	if err != nil {
 		return 0, err
@@ -188,12 +198,7 @@ func (r *SessionReconciler) teardown(ctx context.Context, s *v1alpha1.Session) (
 		}
 		return startingRequeue, nil
 	}
-	alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
-		render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
-	})
 	switch {
-	case err != nil:
-		return 0, err
 	case alive:
 		return startingRequeue, nil
 	case !r.drained(s):

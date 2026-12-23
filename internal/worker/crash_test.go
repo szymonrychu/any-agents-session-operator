@@ -54,12 +54,18 @@ func (w *world) given(session string) (out []string) {
 // crashRun crashes run once its pod was given n texts and the last of them is saved.
 func (w *world) crashRun(session string, run int32, n int) {
 	w.t.Helper()
+	w.saved(session, run, n)
+	w.pod(session).crash()
+}
+
+// saved waits until the pod of run was given n texts and the last of them is saved.
+func (w *world) saved(session string, run int32, n int) {
+	w.t.Helper()
 	w.eventually("a turn of the run", func() bool {
 		s := w.session(session)
 		_, transcript, _ := w.archive.saved(session)
 		return w.pod(session) != nil && strings.Contains(transcript, w.pod(session).lastText()+"\n") && s.Run == run && s.Phase == v1alpha1.PhaseRunning && len(w.given(session)) == n && w.pod(session).heard()
 	})
-	w.pod(session).crash()
 }
 
 func (w *world) continued(session string) (n int) {

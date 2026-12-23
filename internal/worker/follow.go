@@ -189,18 +189,25 @@ func (c *chunk) add(e archive.Event) {
 	}
 }
 
-// lastSeq is the last archived event of the run: following goes on after it.
-func (f *follower) lastSeq(ctx context.Context, ref controller.SessionRef) (uint64, error) {
+// lastSeq is the last archived event of the run, following goes on after it, and whether that
+// one ended the run.
+func (f *follower) lastSeq(ctx context.Context, ref controller.SessionRef) (uint64, bool, error) {
 	var last uint64
+	ended := false
 	for e, err := range f.Archive.Events(ctx, key(ref), archive.Cursor{Run: int(ref.Run)}) {
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
-		if e.Run == int(ref.Run) && e.Seq != archive.RunCompleteSeq {
-			last = uint64(e.Seq)
+		if e.Run != int(ref.Run) || e.Seq == archive.RunCompleteSeq {
+			continue
 		}
+		var data struct{ Type string }
+		if err := json.Unmarshal(e.Data, &data); err != nil {
+			return 0, false, err
+		}
+		last, ended = uint64(e.Seq), data.Type == "exited"
 	}
-	return last, nil
+	return last, ended, nil
 }
 
 func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip string, now <-chan struct{}) {
@@ -213,13 +220,13 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			return true
 		}
 	}
-	last, err := f.lastSeq(ctx, ref)
+	last, ended, err := f.lastSeq(ctx, ref)
 	for err != nil {
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		if !wait() {
 			return
 		}
-		last, err = f.lastSeq(ctx, ref)
+		last, ended, err = f.lastSeq(ctx, ref)
 	}
 	c := &chunk{f: f, ref: ref}
 	history := &history{f: f, ref: ref, to: to, stale: last > 0}
@@ -230,7 +237,37 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 		defer close(saved)
 		history.keep(saving, now)
 	}()
-	exiting := false
+	// settle brings what the pod has into the archive, the event e with it, and says whether all
+	// of it got there.
+	settle := func(e *archive.Event) bool {
+		// Fetched before anything waits on the archive: the pod may soon be gone.
+		history.mu.Lock()
+		fetched := history.fetch(ctx)
+		history.note(fetched)
+		history.mu.Unlock()
+		if e != nil {
+			c.add(*e)
+		}
+		flushed := c.flush()
+		history.mu.Lock()
+		defer history.mu.Unlock()
+		stored := history.store(ctx)
+		history.note(stored)
+		return fetched == nil && flushed && stored == nil
+	}
+	// saved lets an ended pod go.
+	release := func(seq uint64) {
+		if err := f.Wrapper.Saved(ctx, to, seq); err != nil {
+			slog.Warn("telling the pod that it is saved failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+		}
+	}
+	// An operator that restarted may have archived the end without telling the pod.
+	if ended {
+		history.changed()
+		if settle(nil) {
+			release(last)
+		}
+	}
 	handle := func(e wrapperclient.Event) error {
 		var data struct {
 			Seq             uint64 `json:"seq"`
@@ -267,28 +304,23 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			c.claude = data.ClaudeSessionID
 			c.mu.Unlock()
 		}
-		end := false
+		event := archive.Event{Run: int(ref.Run), Seq: int64(seq), Data: e.Data}
 		switch e.Type {
 		case "turn_started":
 			history.changed()
-		case "exiting":
-			exiting, end = true, true
-		case "turn_completed", "turn_failed", "turn_interrupted":
-			end = true
+		case "exited":
+			// Claude may have written on while it ended, turn or none.
+			history.changed()
+			ended = true
+			if settle(&event) {
+				release(seq)
+			}
+			return nil
+		case "exiting", "turn_completed", "turn_failed", "turn_interrupted":
+			settle(&event)
+			return nil
 		}
-		// Fetched before anything waits on the archive: the pod may soon be gone.
-		if end {
-			history.mu.Lock()
-			history.note(history.fetch(ctx))
-			history.mu.Unlock()
-		}
-		c.add(archive.Event{Run: int(ref.Run), Seq: int64(seq), Data: e.Data})
-		if end {
-			c.flush()
-			history.mu.Lock()
-			history.note(history.store(ctx))
-			history.mu.Unlock()
-		}
+		c.add(event)
 		return nil
 	}
 	for {
@@ -301,7 +333,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			f.abort(ref, err)
 			return
 		}
-		if exiting && err == nil || f.draining(ref) || ctx.Err() != nil || !wait() {
+		if ended && err == nil || f.draining(ref) || ctx.Err() != nil || !wait() {
 			break
 		}
 	}
@@ -548,7 +580,7 @@ func (f *follower) condition(ctx context.Context, ref controller.SessionRef, cha
 // Report reads the events of a run.
 func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (controller.RunReport, error) {
 	out := controller.RunReport{Code: -1}
-	turns := false
+	turns, exiting := false, false
 	for e, err := range f.Archive.Events(ctx, key(ref), archive.Cursor{Run: int(ref.Run)}) {
 		if err != nil {
 			return out, err
@@ -567,8 +599,11 @@ func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (contr
 		switch data.Type {
 		case "turn_started":
 			turns, out.Open = true, true
+		case "exiting":
+			exiting = true
 		case "turn_completed":
-			turns, out.Completed, out.Open = true, true, false
+			// The handover of a closing run is no work done: it does not reset the restarts.
+			turns, out.Completed, out.Open = true, out.Completed || !exiting, false
 		case "turn_interrupted":
 			turns, out.Open = true, false
 		case "turn_failed":
