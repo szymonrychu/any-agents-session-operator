@@ -24,6 +24,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
@@ -201,11 +202,11 @@ func (f *follower) lastSeq(ctx context.Context, ref controller.SessionRef) (uint
 		if e.Run != int(ref.Run) || e.Seq == archive.RunCompleteSeq {
 			continue
 		}
-		var data struct{ Type string }
+		var data struct{ Type events.Type }
 		if err := json.Unmarshal(e.Data, &data); err != nil {
 			return 0, false, err
 		}
-		last, ended = uint64(e.Seq), data.Type == "exited"
+		last, ended = uint64(e.Seq), data.Type == events.RunEnded
 	}
 	return last, ended, nil
 }
@@ -285,13 +286,13 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 		}
 		// Before the event counts as handled: after a failure it comes again.
 		var err error
-		switch e.Type {
-		case "message_dropped":
+		switch events.Type(e.Type) {
+		case events.MessageDropped:
 			// What a cut run took with it is not claude giving a message up: Recover settles it.
 			if data.Reason != "claude_exited" && data.Reason != "session_stopped" {
 				err = f.requeue(ctx, data.MessageID)
 			}
-		case "turn_interrupted":
+		case events.TurnInterrupted:
 			err = f.interrupted(ctx, ref, to, data.TurnID)
 		}
 		if err != nil {
@@ -305,10 +306,10 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			c.mu.Unlock()
 		}
 		event := archive.Event{Run: int(ref.Run), Seq: int64(seq), Data: e.Data}
-		switch e.Type {
-		case "turn_started":
+		switch events.Type(e.Type) {
+		case events.TurnStarted:
 			history.changed()
-		case "exited":
+		case events.RunEnded:
 			// Claude may have written on while it ended, turn or none.
 			history.changed()
 			ended = true
@@ -316,7 +317,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 				release(seq)
 			}
 			return nil
-		case "exiting", "turn_completed", "turn_failed", "turn_interrupted":
+		case events.RunClosing, events.TurnCompleted, events.TurnFailed, events.TurnInterrupted:
 			settle(&event)
 			return nil
 		}
@@ -589,31 +590,32 @@ func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (contr
 			continue
 		}
 		var data struct {
-			Type, Reason string
-			ExitCode     *int `json:"exit_code"`
+			Type     events.Type
+			Reason   string
+			ExitCode *int `json:"exit_code"`
 		}
 		if err := json.Unmarshal(e.Data, &data); err != nil {
 			return out, err
 		}
 		out.Seen = true
 		switch data.Type {
-		case "turn_started":
-			// After exiting it is the handover, which leaves open what was open.
+		case events.TurnStarted:
+			// After run.closing it is the handover, which leaves open what was open.
 			turns, out.Open = true, out.Open || !exiting
-		case "exiting":
+		case events.RunClosing:
 			exiting = true
-		case "turn_completed":
+		case events.TurnCompleted:
 			// The handover of a closing run is no work done: it does not reset the restarts.
 			turns, out.Completed, out.Open = true, out.Completed || !exiting, false
-		case "turn_interrupted":
+		case events.TurnInterrupted:
 			turns, out.Open = true, false
-		case "turn_failed":
+		case events.TurnFailed:
 			// The wrapper fails the turn it cuts itself; claude is then not there for another.
 			turns = true
 			if !exiting {
 				out.Open = data.Reason == "session_stopped" || data.Reason == "claude_exited"
 			}
-		case "exited":
+		case events.RunEnded:
 			if data.ExitCode != nil {
 				out.Code = *data.ExitCode
 			}

@@ -63,7 +63,7 @@ and there no method or path rule applies.
 Each event has the id `<run>.<seq>`, its type as `event:` and the JSON of the wrapper as
 `data:`. The stream starts with the history and follows the Session, also into later runs.
 Resume with `Last-Event-ID` or `?after=<run>.<seq>`; `?follow=false` ends after what exists
-now. An event `gap` means the events up to its id are lost. `run_complete` closes a run (its
+now. An event `gap` means the events up to its id are lost. `run.complete` closes a run (its
 seq is 9223372036854775807); the events of the next run follow it. Comment lines are
 heartbeats.
 A client that stops reading is disconnected.
@@ -100,7 +100,7 @@ messages follow. `status.restarts` counts this, the condition `Interrupted` show
 new run starts its events with
 
 ```json
-{"type":"run_continued","run":2,"restarts":1,"limit":3,"reason":"the pod was lost","time":"..."}
+{"type":"run.continued","run":2,"restarts":1,"limit":3,"reason":"the pod was lost","time":"..."}
 ```
 
 At most `spec.maxCrashRestarts` of the Agent (default 3, 0 never continues) runs in a row are
@@ -149,4 +149,4 @@ until curl -sf -o /dev/null -H "$AUTH" "$API/v1/sessions/team/$session"; do slee
 curl -N -H "$AUTH" "$API/v1/sessions/team/$session/events"
 ```
 
-The answer of a turn is the `text` of its `turn_completed` event.
+The answer of a turn is the `text` of its `turn.completed` event.

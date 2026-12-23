@@ -3,58 +3,21 @@ package session
 import (
 	"sync"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
 
-// EventType tells what happened in a session.
-type EventType string
-
-// Event types.
-const (
-	// EventSessionStarted: claude is up and ready (ClaudeSessionID set).
-	EventSessionStarted EventType = "session_started"
-	// EventSessionChanged: claude switched conversations, for example after /clear
-	// (ClaudeSessionID is the new one).
-	EventSessionChanged EventType = "session_changed"
-	// EventSessionDead: claude could not be (re)started or kept alive (Reason).
-	EventSessionDead EventType = "session_dead"
-	// EventTurnStarted: a turn took the slot (TurnID, Source; Text is the typed prompt).
-	EventTurnStarted EventType = "turn_started"
-	// EventTurnCompleted: the Stop hook ended the turn (Text is the redacted final text).
-	EventTurnCompleted EventType = "turn_completed"
-	// EventTurnFailed: the turn ended without a result (Reason: a fatal pattern, claude_exited,
-	// turn_max_duration or session_stopped).
-	EventTurnFailed EventType = "turn_failed"
-	// EventTurnInterrupted: the turn was interrupted.
-	EventTurnInterrupted EventType = "turn_interrupted"
-	// EventMessageDelivered: a message typed into a running turn reached the transcript. When Claude
-	// ran it as a turn of its own after the turn ended, NewTurn is set and TurnID is that new turn
-	// (EventTurnStarted follows).
-	EventMessageDelivered EventType = "message_delivered"
-	// EventMessageDropped: a message was not delivered (Reason: not_delivered, claude_exited,
-	// session_stopped).
-	EventMessageDropped EventType = "message_dropped"
-	// EventMessageQueued: a slash command was typed into a running turn. Claude runs it when it
-	// sees fit and reports nothing that names it, so this is the last event of the message.
-	EventMessageQueued EventType = "message_queued"
-	// EventMarkerRead: the transcript holds the text marked MessageID (a caller's ref, or a
-	// session message id), or the record of the slash command typed for that ref. A resume of
-	// this transcript knows the text.
-	EventMarkerRead EventType = "marker_read"
-	// EventAssistantText, EventToolCall, EventToolResult and EventUsage come from the
-	// transcript while a turn runs.
-	EventAssistantText EventType = "assistant_text"
-	EventToolCall      EventType = "tool_call"
-	EventToolResult    EventType = "tool_result"
-	EventUsage         EventType = "usage"
-)
+// EventMarkerRead stays inside the process: the transcript holds the text marked MessageID (a
+// caller's ref, or a session message id), or the record of the slash command typed for that ref.
+// A resume of this transcript knows the text.
+const EventMarkerRead events.Type = "marker_read"
 
 // Event is one thing that happened; only the fields of its Type are set. Text and tool payloads
 // are redacted.
 type Event struct {
-	Type            EventType
+	Type            events.Type
 	TurnID          string
-	Source          string // turn_started: SourceUser or SourceSelf
+	Source          string // turn.started: SourceUser or SourceSelf
 	MessageID       string
 	ClaudeSessionID string
 	Text            string
@@ -64,7 +27,7 @@ type Event struct {
 	Input           any
 	IsError         bool
 	Model           string
-	NewTurn         bool // message_delivered: the message ran as a turn of its own (TurnID is that turn)
+	NewTurn         bool // message.delivered: the message ran as a turn of its own (TurnID is that turn)
 	Usage           transcript.TokenUsage
 }
 

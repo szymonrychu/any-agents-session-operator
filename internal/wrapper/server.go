@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
@@ -234,7 +235,7 @@ func (r *Runtime) putTranscript(w http.ResponseWriter, req *http.Request) {
 		r.empty = id
 	}
 	if cut > 0 {
-		r.broker.publish(Event{Type: eventTrimmed, Reason: reason, Bytes: cut, ClaudeSessionID: id})
+		r.broker.publish(events.Event{Type: events.SessionTrimmed, Reason: reason, Bytes: cut, ClaudeSessionID: id})
 	}
 	r.uploaded, r.activity = id, time.Now()
 	reply(w, http.StatusOK, map[string]string{"claude_session_id": id})
@@ -295,8 +296,8 @@ func (r *Runtime) getEvents(w http.ResponseWriter, req *http.Request) {
 			if len(items) > 0 {
 				last = items[0].id - 1
 			}
-			_, err = fmt.Fprintf(w, "id: %d\nevent: gap\ndata: {\"type\":\"gap\",\"seq\":%d,\"time\":%q}\n\n",
-				last, last, time.Now().UTC().Format(timeFormat))
+			_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: {\"type\":%q,\"seq\":%d,\"time\":%q}\n\n",
+				last, events.Gap, events.Gap, last, time.Now().UTC().Format(timeFormat))
 		}
 		if beat && err == nil {
 			_, err = io.WriteString(w, ": heartbeat\n\n")

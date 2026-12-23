@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 )
 
 func TestRegularMessageIsDeliveredAtNextToolBoundaryInsideTheTurn(t *testing.T) {
@@ -13,20 +15,20 @@ func TestRegularMessageIsDeliveredAtNextToolBoundaryInsideTheTurn(t *testing.T) 
 		`{"tool": "Bash", "input": {"command": "ls"}, "result": "a b", "sleep": 0.6}`, `{"text": "all done"}`)))
 	h.start()
 	turnID := h.submit("do some work")
-	h.wait("tool call", ofType(EventToolCall))
+	h.wait("tool call", ofType(events.AgentToolUse))
 	d, err := h.sess.Deliver("also count them", LaneRegular)
 	if err != nil || d.NewTurn || d.TurnID != turnID || d.MessageID == "" {
 		t.Fatalf("delivery = %+v err %v", d, err)
 	}
-	delivered := h.wait("delivered", ofType(EventMessageDelivered))
-	done := h.wait("completed", ofType(EventTurnCompleted))
+	delivered := h.wait("delivered", ofType(events.MessageDelivered))
+	done := h.wait("completed", ofType(events.TurnCompleted))
 	if delivered.MessageID != d.MessageID || delivered.TurnID != turnID || done.TurnID != turnID || done.Text != "all done" {
 		t.Fatalf("delivered %+v done %+v", delivered, done)
 	}
-	if h.events.index(EventMessageDelivered) > h.events.index(EventTurnCompleted) {
+	if h.events.index(events.MessageDelivered) > h.events.index(events.TurnCompleted) {
 		t.Fatalf("order = %v", h.events.types())
 	}
-	if h.events.count(EventMessageDropped) != 0 {
+	if h.events.count(events.MessageDropped) != 0 {
 		t.Fatal("a delivered message must not be dropped")
 	}
 	in := h.inputs()
@@ -41,19 +43,19 @@ func TestInterruptLaneUsesCtrlEnterAndDeliversWithoutWaiting(t *testing.T) {
 		`{"tool": "Bash", "input": {"command": "sleep"}, "result": "slept", "sleep": 2.5}`, `{"text": "all done"}`)))
 	h.start()
 	h.submit("do some work")
-	h.wait("tool call", ofType(EventToolCall))
+	h.wait("tool call", ofType(events.AgentToolUse))
 	_, err := h.sess.Deliver("stop and look at this", LaneInterrupt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.wait("delivered", ofType(EventMessageDelivered))
-	if h.events.count(EventToolResult) != 0 {
+	h.wait("delivered", ofType(events.MessageDelivered))
+	if h.events.count(events.AgentToolResult) != 0 {
 		t.Fatalf("the message arrived only at the tool boundary: %v", h.events.types())
 	}
 	if countInputs(h.inputs(), "\x1b[13;5u") != 1 {
 		t.Fatalf("inputs = %q", h.inputs())
 	}
-	h.wait("completed", ofType(EventTurnCompleted))
+	h.wait("completed", ofType(events.TurnCompleted))
 }
 
 func TestDialogRefusesDelivery(t *testing.T) {
@@ -83,7 +85,7 @@ func TestDialogRefusesDelivery(t *testing.T) {
 	if err := h.sess.Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h.wait("interrupted", ofType(EventTurnInterrupted))
+	h.wait("interrupted", ofType(events.TurnInterrupted))
 	h.waitState(StateReady)
 }
 
@@ -91,25 +93,25 @@ func TestMessageLeftAtTurnEndRunsAsANewTurn(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("quiet", false, 0, `{"sleep": 3}`, `{"text": "the end"}`)))
 	h.start()
 	turnID := h.submit("a quiet one")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	d, err := h.sess.Deliver("runs next", LaneRegular)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivered := h.wait("delivered", ofType(EventMessageDelivered))
+	delivered := h.wait("delivered", ofType(events.MessageDelivered))
 	if delivered.MessageID != d.MessageID || !delivered.NewTurn || delivered.TurnID == turnID || delivered.TurnID == "" {
 		t.Fatalf("delivered %+v, first turn %s", delivered, turnID)
 	}
-	second := h.wait("second turn", func(e Event) bool { return e.Type == EventTurnStarted && e.TurnID == delivered.TurnID })
+	second := h.wait("second turn", func(e Event) bool { return e.Type == events.TurnStarted && e.TurnID == delivered.TurnID })
 	if second.Text != "runs next" {
 		t.Fatalf("started %+v", second)
 	}
-	done := h.wait("second completed", func(e Event) bool { return e.Type == EventTurnCompleted && e.TurnID == delivered.TurnID })
+	done := h.wait("second completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == delivered.TurnID })
 	if !strings.HasPrefix(done.Text, "echo: runs next") {
 		t.Fatalf("done %+v", done)
 	}
-	first := h.wait("first completed", func(e Event) bool { return e.Type == EventTurnCompleted && e.TurnID == turnID })
-	if first.Text != "the end" || h.events.count(EventMessageDropped) != 0 {
+	first := h.wait("first completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == turnID })
+	if first.Text != "the end" || h.events.count(events.MessageDropped) != 0 {
 		t.Fatalf("first %+v, events %v", first, h.events.types())
 	}
 	h.waitState(StateReady)
@@ -119,7 +121,7 @@ func TestMessageOfAnEarlierTurnIsDroppedWhenALaterTurnEnds(t *testing.T) {
 	h := newHarness(t, scenario("", `{"match": "slow", "drop_queue": true, "steps": [{"sleep": 30}]}`))
 	h.start()
 	turnID := h.submit("slow one")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	d, err := h.sess.Deliver("lost with the interrupt", LaneRegular)
 	if err != nil {
 		t.Fatal(err)
@@ -127,17 +129,17 @@ func TestMessageOfAnEarlierTurnIsDroppedWhenALaterTurnEnds(t *testing.T) {
 	if err := h.sess.Interrupt(context.Background()); err != nil { // the fake drops its queue
 		t.Fatal(err)
 	}
-	h.wait("interrupted", ofType(EventTurnInterrupted))
-	if h.events.count(EventMessageDropped) != 0 {
+	h.wait("interrupted", ofType(events.TurnInterrupted))
+	if h.events.count(events.MessageDropped) != 0 {
 		t.Fatal("the ended turn's message is kept until a later turn ends")
 	}
 	h.submit("another")
-	h.wait("completed", ofType(EventTurnCompleted))
-	dropped := h.wait("dropped", ofType(EventMessageDropped))
+	h.wait("completed", ofType(events.TurnCompleted))
+	dropped := h.wait("dropped", ofType(events.MessageDropped))
 	if dropped.MessageID != d.MessageID || dropped.Reason != "not_delivered" || dropped.TurnID != turnID {
 		t.Fatalf("dropped %+v", dropped)
 	}
-	if h.events.count(EventMessageDelivered) != 0 {
+	if h.events.count(events.MessageDelivered) != 0 {
 		t.Fatal("not delivered")
 	}
 }
@@ -149,7 +151,7 @@ func TestDeliverOnReadySessionStartsATurn(t *testing.T) {
 	if err != nil || !d.NewTurn || d.TurnID == "" || d.MessageID != "" {
 		t.Fatalf("delivery = %+v err %v", d, err)
 	}
-	done := h.wait("completed", ofType(EventTurnCompleted))
+	done := h.wait("completed", ofType(events.TurnCompleted))
 	if done.TurnID != d.TurnID || done.Text != "echo: start me up" {
 		t.Fatalf("done = %+v", done)
 	}
@@ -173,7 +175,7 @@ func TestDialogPatternTypedInThePromptIsNotADialog(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("quote", false, 0, `{"sleep": 0.8}`, `{"text": "done"}`)))
 	h.start()
 	h.submit("quote: Do you want to proceed?")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(h.sess.Tail(600), "Doyouwantto") && !strings.Contains(h.sess.Tail(600), "Do you want to") {
 		if time.Now().After(deadline) {
@@ -185,14 +187,14 @@ func TestDialogPatternTypedInThePromptIsNotADialog(t *testing.T) {
 	if h.dialogOpen() {
 		t.Fatal("an echoed prompt must not open a dialog")
 	}
-	h.wait("completed", ofType(EventTurnCompleted))
+	h.wait("completed", ofType(events.TurnCompleted))
 }
 
 func TestMessageQueuedAtInterruptRunsAsANewTurn(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("long", false, 0, `{"sleep": 30}`)))
 	h.start()
 	turnID := h.submit("a long one")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	waitHookSeen(t, h, "UserPromptSubmit")
 	d, err := h.sess.Deliver("after the interrupt", LaneRegular)
 	if err != nil {
@@ -201,13 +203,13 @@ func TestMessageQueuedAtInterruptRunsAsANewTurn(t *testing.T) {
 	if err := h.sess.Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h.wait("interrupted", func(e Event) bool { return e.Type == EventTurnInterrupted && e.TurnID == turnID })
-	delivered := h.wait("delivered", ofType(EventMessageDelivered))
+	h.wait("interrupted", func(e Event) bool { return e.Type == events.TurnInterrupted && e.TurnID == turnID })
+	delivered := h.wait("delivered", ofType(events.MessageDelivered))
 	if delivered.MessageID != d.MessageID || !delivered.NewTurn || delivered.TurnID == turnID {
 		t.Fatalf("delivered %+v, first turn %s", delivered, turnID)
 	}
-	h.wait("second turn", func(e Event) bool { return e.Type == EventTurnStarted && e.TurnID == delivered.TurnID })
-	h.wait("second completed", func(e Event) bool { return e.Type == EventTurnCompleted && e.TurnID == delivered.TurnID })
+	h.wait("second turn", func(e Event) bool { return e.Type == events.TurnStarted && e.TurnID == delivered.TurnID })
+	h.wait("second completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == delivered.TurnID })
 }
 
 func TestDeliverIntoNeverStartsATurn(t *testing.T) {
@@ -218,7 +220,7 @@ func TestDeliverIntoNeverStartsATurn(t *testing.T) {
 		t.Fatalf("ready session: %v", err)
 	}
 	turnID := h.submit("do some work")
-	h.wait("tool call", ofType(EventToolCall))
+	h.wait("tool call", ofType(events.AgentToolUse))
 	if _, err := h.sess.DeliverInto("other-turn", "wrong turn", LaneRegular); !errors.Is(err, ErrNoTurn) {
 		t.Fatalf("wrong turn: %v", err)
 	}
@@ -226,11 +228,11 @@ func TestDeliverIntoNeverStartsATurn(t *testing.T) {
 	if err != nil || d.NewTurn || d.TurnID != turnID || d.MessageID == "" {
 		t.Fatalf("delivery = %+v err %v", d, err)
 	}
-	h.wait("completed", ofType(EventTurnCompleted))
+	h.wait("completed", ofType(events.TurnCompleted))
 	if _, err := h.sess.DeliverInto(turnID, "too late", LaneRegular); !errors.Is(err, ErrNoTurn) {
 		t.Fatalf("ended turn: %v", err)
 	}
-	if h.events.count(EventTurnStarted) != 1 {
+	if h.events.count(events.TurnStarted) != 1 {
 		t.Fatalf("a turn was started: %v", h.events.types())
 	}
 }

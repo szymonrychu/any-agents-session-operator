@@ -39,7 +39,7 @@ func TestAnotherRunIsRefused(t *testing.T) {
 			if header != "" {
 				w.Header().Set("X-Aaso-Run", header)
 			}
-			_, _ = io.WriteString(w, "id: 1\nevent: assistant_text\ndata: {}\n\n")
+			_, _ = io.WriteString(w, "id: 1\nevent: agent.message\ndata: {}\n\n")
 		}))
 		t.Cleanup(srv.Close)
 		c, to := dial(srv)
@@ -86,7 +86,7 @@ func TestAnotherProtocolIsAViolation(t *testing.T) {
 
 func TestEventsResumesAfterTheLastID(t *testing.T) {
 	c, to := client(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "event: gap\ndata: {\"type\":\"gap\"}\n\n: heartbeat\n\nid: %s0\nevent: assistant_text\ndata: {\"text\":\"hi\"}\n\n",
+		_, _ = fmt.Fprintf(w, "event: gap\ndata: {\"type\":\"gap\"}\n\n: heartbeat\n\nid: %s0\nevent: agent.message\ndata: {\"text\":\"hi\"}\n\n",
 			r.Header.Get("Last-Event-ID"))
 	})
 	var got []string
@@ -97,7 +97,7 @@ func TestEventsResumesAfterTheLastID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[0 gap {"type":"gap"} 40 assistant_text {"text":"hi"}]`
+	want := `[0 gap {"type":"gap"} 40 agent.message {"text":"hi"}]`
 	if fmt.Sprint(got) != want {
 		t.Errorf("got %v", got)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -106,7 +107,7 @@ func (d slots) Continue(ctx context.Context, s *v1alpha1.Session, ref controller
 		return err
 	}
 	data, err := json.Marshal(map[string]any{
-		"type": "run_continued", "run": ref.Run, "restarts": restarts, "limit": limit, "reason": reason,
+		"type": events.RunContinued, "run": ref.Run, "restarts": restarts, "limit": limit, "reason": reason,
 		"time": time.Now().UTC(),
 	})
 	if err != nil {

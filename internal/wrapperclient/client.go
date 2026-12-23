@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 )
 
 // Protocol of the API between the operator and the wrapper image; both must speak the same.
@@ -349,7 +351,7 @@ func (e Event) check(after uint64) error {
 		return violation("seq %d is too large", e.ID)
 	case data.Seq != nil && *data.Seq != e.ID:
 		return violation("event %d carries another seq", e.ID)
-	case e.Type != "gap" && e.ID <= after:
+	case e.Type != string(events.Gap) && e.ID <= after:
 		return violation("seq %d after %d", e.ID, after)
 	}
 	return nil

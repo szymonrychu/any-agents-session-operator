@@ -162,7 +162,7 @@ func (m *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 func (m *memory) Delete(context.Context, archive.SessionKey) error { return nil }
 
 func data(n int64) json.RawMessage {
-	return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"assistant_text"}`, n))
+	return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"agent.message"}`, n))
 }
 
 func (m *memory) add(k archive.SessionKey, run int, from, to int64) {
@@ -234,7 +234,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	violate := p.violate
 	p.mu.Unlock()
 	if violate {
-		_, _ = fmt.Fprintf(w, "id: 0\nevent: assistant_text\ndata: {\"seq\":0}\n\n")
+		_, _ = fmt.Fprintf(w, "id: 0\nevent: agent.message\ndata: {\"seq\":0}\n\n")
 		return
 	}
 	next, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
@@ -251,7 +251,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			next = floor
 		}
 		for ; next <= last; next++ {
-			_, _ = fmt.Fprintf(w, "id: %d\nevent: assistant_text\ndata: %s\n\n", next, data(next))
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: agent.message\ndata: %s\n\n", next, data(next))
 		}
 		w.(http.Flusher).Flush()
 		select {
@@ -441,12 +441,12 @@ func (s *sse) want(events ...string) {
 	for _, want := range events {
 		name, done := strings.CutSuffix(want, "done")
 		switch {
-		case done: // the run_complete marker of a run
-			want = name + marker + " run_complete"
+		case done: // the run.complete marker of a run
+			want = name + marker + " run.complete"
 		case strings.HasSuffix(want, "lost"): // a run given up on
 			want = strings.TrimSuffix(want, "lost") + marker + " gap"
 		case !strings.Contains(want, " "):
-			want += " assistant_text"
+			want += " agent.message"
 		}
 		select {
 		case got, ok := <-s.lines:

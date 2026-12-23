@@ -71,7 +71,7 @@ func (w *world) saved(session string, run int32, n int) {
 func (w *world) continued(session string) (n int) {
 	types, _, _ := w.archive.saved(session)
 	for _, t := range types {
-		if t == "run_continued" {
+		if t == "run.continued" {
 			n++
 		}
 	}
@@ -91,7 +91,7 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 	w.eventually("a turn", func() bool { return len(w.given(s)) == 1 })
 	first := w.pod(s)
 	first.mu.Lock()
-	first.publishLocked("tool_call", map[string]any{"name": "Bash"})
+	first.publishLocked("agent.tool_use", map[string]any{"name": "Bash"})
 	first.mu.Unlock()
 	w.crashRun(s, 1, 1)
 	// The prompt is in the saved transcript: only the note goes to the next runs.
@@ -114,7 +114,7 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 		Run, Restarts, Limit int
 		Reason               string
 	}
-	if got := w.archive.first(s, "run_continued", &event); got != 2 || event.Run != 2 || event.Restarts != 1 ||
+	if got := w.archive.first(s, "run.continued", &event); got != 2 || event.Run != 2 || event.Restarts != 1 ||
 		event.Limit != 3 || event.Reason == "" {
 		t.Errorf("event of run %d: %+v", got, event)
 	}
@@ -186,11 +186,11 @@ func TestStopAndInterruptDoNotContinue(t *testing.T) {
 				p := w.pod(s)
 				p.mu.Lock()
 				p.busy = 0
-				p.publishLocked("turn_interrupted", nil)
+				p.publishLocked("turn.interrupted", nil)
 				p.mu.Unlock()
 				w.eventually("the event", func() bool {
 					types, _, _ := w.archive.saved(s)
-					return slices.Contains(types, "turn_interrupted")
+					return slices.Contains(types, "turn.interrupted")
 				})
 				p.crash()
 			}

@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/testing/fakebin"
 )
@@ -232,7 +233,7 @@ func (s *stream) count(typ string) int {
 func typed(typ string) func(sse) bool { return func(e sse) bool { return e.Type == typ } }
 
 func textIs(text string) func(sse) bool {
-	return func(e sse) bool { return e.Type == "assistant_text" && e.Data["text"] == text }
+	return func(e sse) bool { return e.Type == "agent.message" && e.Data["text"] == text }
 }
 
 func (g *rig) fakeLog(event string) []map[string]any {
@@ -290,7 +291,7 @@ func TestSameMessageIDStartsOneTurn(t *testing.T) {
 	if got["202 started"] != 1 || got["202 duplicate"] != 7 || len(turns) != 1 {
 		t.Fatalf("responses = %v, turns = %v", got, turns)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	if _, out := g.message("m1", "hello"); out["disposition"] != "duplicate" {
 		t.Fatalf("sequential repeat = %v", out)
 	}
@@ -304,17 +305,17 @@ func TestMessageDuringATurnIsDeliveredIntoIt(t *testing.T) {
 		{"match": "slow", "steps": [{"sleep": 1.5}, {"tool": "Bash", "result": "ok"}, {"text": "slow done"}]}]}`)
 	ev := g.events("")
 	g.start("slow one")
-	started := ev.wait(t, "turn started", typed("turn_started"))
+	started := ev.wait(t, "turn started", typed("turn.started"))
 	code, out := g.message("m1", "also this")
 	if code != 202 || out["disposition"] != "delivered" || out["turn_id"] != started.Data["turn_id"] {
 		t.Fatalf("message = %d %v", code, out)
 	}
-	d := ev.wait(t, "delivered event", typed("message_delivered"))
+	d := ev.wait(t, "delivered event", typed("message.delivered"))
 	if d.Data["message_id"] != "m1" || d.Data["turn_id"] != started.Data["turn_id"] {
 		t.Fatalf("delivered = %v", d.Data)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
-	if n := ev.count("turn_started"); n != 1 {
+	ev.wait(t, "completed", typed("turn.completed"))
+	if n := ev.count("turn.started"); n != 1 {
 		t.Fatalf("turns started = %d", n)
 	}
 }
@@ -324,11 +325,11 @@ func TestPanelOfAQueuedCommandDoesNotSwallowTheNextMessage(t *testing.T) {
 		{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]}]}`)
 	ev := g.events("")
 	g.start("slow one")
-	ev.wait(t, "turn started", typed("turn_started"))
+	ev.wait(t, "turn started", typed("turn.started"))
 	if code, out := g.message("m1", "/cost"); code != 202 || out["disposition"] != "queued" {
 		t.Fatalf("command = %d %v", code, out)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	time.Sleep(300 * time.Millisecond) // the queued command runs now
 	g.message("m2", "after")
 	ev.wait(t, "reply", textIs("echo: after"))
@@ -338,7 +339,7 @@ func TestReplyFlushedAfterStopStillPrecedesTheCompletion(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "late", "late_flush": 0.3, "steps": [{"text": "late reply"}]}]}`)
 	ev := g.events("")
 	g.start("late one")
-	done := ev.wait(t, "completed", typed("turn_completed"))
+	done := ev.wait(t, "completed", typed("turn.completed"))
 	if text := ev.wait(t, "reply", textIs("late reply")); text.ID > done.ID {
 		t.Fatalf("reply %d after completion %d", text.ID, done.ID)
 	}
@@ -353,12 +354,12 @@ func TestSelfStartedTurnHasEvents(t *testing.T) {
 			ev := g.events("")
 			g.start("bg please")
 			text := ev.wait(t, "self text", textIs("it finished"))
-			started := ev.wait(t, "self turn", func(e sse) bool { return e.Type == "turn_started" && e.Data["source"] == "self" })
+			started := ev.wait(t, "self turn", func(e sse) bool { return e.Type == "turn.started" && e.Data["source"] == "self" })
 			if started.Data["turn_id"] == "" || text.Data["turn_id"] != started.Data["turn_id"] {
 				t.Fatalf("started %v, text %v", started.Data, text.Data)
 			}
 			done := ev.wait(t, "self completed", func(e sse) bool {
-				return e.Type == "turn_completed" && e.Data["turn_id"] == started.Data["turn_id"]
+				return e.Type == "turn.completed" && e.Data["turn_id"] == started.Data["turn_id"]
 			})
 			if done.Data["text"] != "it finished" {
 				t.Fatalf("completed = %v", done.Data)
@@ -384,16 +385,16 @@ func TestClearChangesTheSessionID(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true, "panel": true}]}`)
 	ev := g.events("")
 	g.start("first")
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	before := g.sessionID()
 	_, out := g.message("m1", "/clear")
-	changed := ev.wait(t, "session changed", typed("session_changed"))
+	changed := ev.wait(t, "session changed", typed("session.changed"))
 	after, _ := changed.Data["claude_session_id"].(string)
 	if after == "" || after == before || g.sessionID() != after {
 		t.Fatalf("before %s, event %v, state %s", before, changed.Data, g.sessionID())
 	}
 	ends := func(turn any) func(sse) bool {
-		return func(e sse) bool { return e.Type == "turn_completed" && e.Data["turn_id"] == turn }
+		return func(e sse) bool { return e.Type == "turn.completed" && e.Data["turn_id"] == turn }
 	}
 	ev.wait(t, "/clear turn ends", ends(out["turn_id"]))
 	_, out = g.message("m2", "/cost")
@@ -416,7 +417,7 @@ func TestIdleExitNeverLosesARacingMessage(t *testing.T) {
 	g := newRig(t, "", func(c *Config) { c.IdleTimeout, c.StopGrace = idle, 3*time.Second })
 	ev := g.events("")
 	g.start("")
-	ev.wait(t, "ready", typed("session_started"))
+	ev.wait(t, "ready", typed("session.started"))
 	accepted := 0
 	for i := 0; ; i++ {
 		time.Sleep(idle - 60*time.Millisecond + time.Duration(i%3)*60*time.Millisecond)
@@ -444,14 +445,14 @@ func TestIdleExitNeverLosesARacingMessage(t *testing.T) {
 // ended waits for the last event of the process and checks it against the exit code.
 func ended(t *testing.T, g *rig, ev *stream, reason string, code int) {
 	t.Helper()
-	last := ev.wait(t, "exited", typed("exited"))
+	last := ev.wait(t, "run.ended", typed("run.ended"))
 	if last.Data["reason"] != reason || last.Data["exit_code"] != float64(code) {
-		t.Errorf("exited = %v", last.Data)
+		t.Errorf("run.ended = %v", last.Data)
 	}
 	if got := g.exitCode(); got != code {
 		t.Errorf("exit code = %d, want %d", got, code)
 	}
-	if all := ev.all(); all[len(all)-1].Type != "exited" {
+	if all := ev.all(); all[len(all)-1].Type != "run.ended" {
 		t.Errorf("last event = %s", all[len(all)-1].Type)
 	}
 }
@@ -472,28 +473,28 @@ func TestIdleExitAfterATurn(t *testing.T) {
 	ev := g.events("")
 	g.start("slow one")
 	ended(t, g, ev, "idle_timeout", 0)
-	ev.wait(t, "the turn outlived the timeout", typed("turn_completed"))
+	ev.wait(t, "the turn outlived the timeout", typed("turn.completed"))
 }
 
 func TestExitTellsWhatWasCutShort(t *testing.T) {
 	g := newRig(t, slowTurn)
 	ev := g.events("")
 	g.start("slow one")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	g.cancel()
 	ended(t, g, ev, "interrupted", ExitInterrupted)
 
 	g = newRig(t, "")
 	ev = g.events("")
 	g.start("")
-	ev.wait(t, "ready", typed("session_ready"))
+	ev.wait(t, "ready", typed("run.ready"))
 	g.cancel()
 	ended(t, g, ev, "signal", 0)
 
 	g = newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"exit": 3}]}]}`)
 	ev = g.events("")
 	g.start("die")
-	ev.wait(t, "dead", typed("session_dead"))
+	ev.wait(t, "dead", typed("session.dead"))
 	ended(t, g, ev, "claude_died", ExitClaudeDied)
 }
 
@@ -504,7 +505,7 @@ func TestReadyOnce(t *testing.T) {
 	}
 	ev := g.events("")
 	g.start("")
-	ev.wait(t, "ready", typed("session_ready"))
+	ev.wait(t, "ready", typed("run.ready"))
 	if _, out := g.do("GET", "/v1/state", ""); out["ready_once"] != true {
 		t.Fatalf("after the boot: %v", out)
 	}
@@ -513,9 +514,9 @@ func TestReadyOnce(t *testing.T) {
 // The reader of the events takes no line above its limit.
 func TestEventsStayBelowTheClientLimit(t *testing.T) {
 	b := newBroker(10, ringBytes)
-	b.publish(Event{Type: "tool_call", Text: strings.Repeat("\x01é", 1<<20), Input: map[string]string{"content": strings.Repeat("x", 2<<20)}})
+	b.publish(events.Event{Type: events.AgentToolUse, Text: strings.Repeat("\x01é", 1<<20), Input: map[string]string{"content": strings.Repeat("x", 2<<20)}})
 	items, _, _, _ := b.after(0)
-	var e Event
+	var e events.Event
 	if len(items) != 1 || len(items[0].data) > maxEventData || json.Unmarshal(items[0].data, &e) != nil || !e.Truncated {
 		t.Fatalf("%d events, %d bytes", len(items), len(items[0].data))
 	}
@@ -529,7 +530,7 @@ func TestBootFailureReportsARedactedReasonAndItsOwnCode(t *testing.T) {
 	})
 	ev := g.events("")
 	g.start("x")
-	failed := ev.wait(t, "boot failed", typed("boot_failed"))
+	failed := ev.wait(t, "boot failed", typed("run.boot_failed"))
 	if reason, _ := failed.Data["reason"].(string); reason == "" || strings.Contains(reason, secret) {
 		t.Fatalf("reason = %q", reason)
 	}
@@ -540,12 +541,12 @@ func TestEventsResumeFromLastEventID(t *testing.T) {
 	g := newRig(t, "")
 	first := g.events("")
 	g.start("one")
-	first.wait(t, "completed", typed("turn_completed"))
+	first.wait(t, "completed", typed("turn.completed"))
 	first.close()
 	seen := first.all()
 	g.message("m1", "two")
 	rest := g.events(strconv.Itoa(seen[len(seen)-1].ID))
-	rest.wait(t, "second completed", typed("turn_completed"))
+	rest.wait(t, "second completed", typed("turn.completed"))
 	ids := append(seen, rest.all()...)
 	for i, e := range ids {
 		if e.ID != i+1 {
@@ -557,7 +558,7 @@ func TestEventsResumeFromLastEventID(t *testing.T) {
 func TestBrokerReportsAGapOnceTheRingMovedOn(t *testing.T) {
 	b := newBroker(3, 1<<20)
 	for range 5 {
-		b.publish(Event{Type: "x"})
+		b.publish(events.Event{Type: "x"})
 	}
 	items, gap, _, _ := b.after(1)
 	if !gap || len(items) != 3 || items[0].id != 3 {
@@ -588,12 +589,12 @@ func TestUploadedTranscriptIsResumed(t *testing.T) {
 	if code, out := g.message("go", "go on"); code != 202 || out["confirmed"] != true {
 		t.Fatalf("message = %d %v", code, out)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	argv := fmt.Sprint(g.fakeLog("start")[0]["argv"])
 	if !strings.Contains(argv, "--resume "+id) {
 		t.Fatalf("argv = %s", argv)
 	}
-	if n := ev.count("assistant_text"); n != 1 {
+	if n := ev.count("agent.message"); n != 1 {
 		t.Fatalf("history was replayed: %v", ev.all())
 	}
 	if code, _ := g.do("PUT", "/v1/transcript?claude_session_id="+id, line); code != 409 {
@@ -611,11 +612,11 @@ func TestInterruptStopsTheRunningTurn(t *testing.T) {
 		t.Fatalf("before start = %d %v", code, out)
 	}
 	g.start("slow one")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	if code, out := g.do("POST", "/v1/interrupt", ""); code != 200 {
 		t.Fatalf("interrupt = %d %v", code, out)
 	}
-	ev.wait(t, "interrupted", typed("turn_interrupted"))
+	ev.wait(t, "interrupted", typed("turn.interrupted"))
 	if code, out := g.do("POST", "/v1/interrupt", ""); code != 409 {
 		t.Fatalf("interrupt while idle = %d %v", code, out)
 	}
@@ -644,7 +645,7 @@ func wantPrompts(t *testing.T, got []string, want ...string) {
 }
 
 func completes(turn any) func(sse) bool {
-	return func(e sse) bool { return e.Type == "turn_completed" && e.Data["turn_id"] == turn }
+	return func(e sse) bool { return e.Type == "turn.completed" && e.Data["turn_id"] == turn }
 }
 
 func TestTurnEndingWhileAMessageIsTypedDoesNotSubmitItTwice(t *testing.T) {
@@ -652,7 +653,7 @@ func TestTurnEndingWhileAMessageIsTypedDoesNotSubmitItTwice(t *testing.T) {
 		func(c *Config) { c.Timings.SubmitDelay = 700 * time.Millisecond })
 	ev := g.events("")
 	g.start("brief")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	time.Sleep(100 * time.Millisecond) // the start prompt is in
 	code, out := g.message("m1", "two\nlines")
 	if code != 202 || out["disposition"] != "started" {
@@ -667,7 +668,7 @@ func TestInterruptBeforeAReplyIsFastAndDoesNotResendTheOldPrompt(t *testing.T) {
 		func(c *Config) { c.Timings.InterruptSettle = 30 * time.Second })
 	ev := g.events("")
 	g.start("old first\n\nold second")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	time.Sleep(500 * time.Millisecond) // claude took the prompt
 	at := time.Now()
 	if code, out := g.do("POST", "/v1/interrupt", ""); code != 200 {
@@ -676,7 +677,7 @@ func TestInterruptBeforeAReplyIsFastAndDoesNotResendTheOldPrompt(t *testing.T) {
 	if took := time.Since(at); took > 10*time.Second {
 		t.Fatalf("interrupt took %v", took)
 	}
-	ev.wait(t, "interrupted", typed("turn_interrupted"))
+	ev.wait(t, "interrupted", typed("turn.interrupted"))
 	_, out := g.message("m1", "new")
 	ev.wait(t, "completed", completes(out["turn_id"]))
 	wantPrompts(t, g.turns(), "old first\n\nold second", "new")
@@ -686,7 +687,7 @@ func TestPromptHoldingStaleTextIsBlockedAndTypedAgain(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1, "sticky_box": 1}, "turns": [{"match": "^old", "steps": [{"sleep": 60}]}]}`)
 	ev := g.events("")
 	g.start("old")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	time.Sleep(500 * time.Millisecond)
 	g.do("POST", "/v1/interrupt", "")
 	_, out := g.message("m1", "new")
@@ -702,7 +703,7 @@ func TestAPIErrorFailsTheTurnAndLeavesTheSessionIdle(t *testing.T) {
 		func(c *Config) { c.IdleTimeout = 2 * time.Second })
 	ev := g.events("")
 	g.start("boom")
-	failed := ev.wait(t, "failed", typed("turn_failed"))
+	failed := ev.wait(t, "failed", typed("turn.failed"))
 	if reason, _ := failed.Data["reason"].(string); !strings.Contains(reason, "API Error: 400 nope") {
 		t.Fatalf("reason = %v", failed.Data)
 	}
@@ -718,13 +719,13 @@ func TestExclamationMarkIsNotAShellCommand(t *testing.T) {
 	g := newRig(t, slowTurn)
 	ev := g.events("")
 	g.start("!echo start")
-	first := ev.wait(t, "turn", typed("turn_started"))
+	first := ev.wait(t, "turn", typed("turn.started"))
 	ev.wait(t, "completed", completes(first.Data["turn_id"]))
 	_, out := g.message("m1", "slow one")
-	ev.wait(t, "running", func(e sse) bool { return e.Type == "turn_started" && e.Data["turn_id"] == out["turn_id"] })
+	ev.wait(t, "running", func(e sse) bool { return e.Type == "turn.started" && e.Data["turn_id"] == out["turn_id"] })
 	g.message("m2", "!rm -rf x")
 	ev.wait(t, "completed", completes(out["turn_id"]))
-	ev.wait(t, "the queued message was taken", func(e sse) bool { return e.Type == "message_delivered" && e.Data["message_id"] == "m2" })
+	ev.wait(t, "the queued message was taken", func(e sse) bool { return e.Type == "message.delivered" && e.Data["message_id"] == "m2" })
 	if shell := g.fakeLog("shell"); len(shell) != 0 {
 		t.Fatalf("ran in the shell: %v", shell)
 	}
@@ -752,12 +753,12 @@ func TestBackgroundWorkDefersTheIdleExit(t *testing.T) {
 	g := newRig(t, fmt.Sprintf(backgroundTurn, 2.5), func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
 	ev := g.events("")
 	g.start("bg please")
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	time.Sleep(time.Second) // longer than the idle timeout
 	if n := g.background(); n != 1 {
 		t.Fatalf("background = %v", n)
 	}
-	ev.wait(t, "the task reported back", func(e sse) bool { return e.Type == "turn_started" && e.Data["source"] == "self" })
+	ev.wait(t, "the task reported back", func(e sse) bool { return e.Type == "turn.started" && e.Data["source"] == "self" })
 	if code := g.exitCode(); code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
@@ -767,10 +768,10 @@ func TestBackgroundWorkOfAnInterruptedTurnCounts(t *testing.T) {
 	g := newRig(t, fmt.Sprintf(backgroundTurn, 1), func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
 	ev := g.events("")
 	g.start("stuck")
-	ev.wait(t, "tool", typed("tool_result"))
+	ev.wait(t, "tool", typed("agent.tool_result"))
 	time.Sleep(300 * time.Millisecond)
 	g.do("POST", "/v1/interrupt", "")
-	ev.wait(t, "interrupted", typed("turn_interrupted"))
+	ev.wait(t, "interrupted", typed("turn.interrupted"))
 	time.Sleep(time.Second)
 	if n := g.background(); n != 1 {
 		t.Fatalf("background = %v", n)
@@ -784,7 +785,7 @@ func TestBackgroundWorkStopsCountingAtItsLimit(t *testing.T) {
 	ev := g.events("")
 	at := time.Now()
 	g.start("bg forever")
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	if code := g.exitCode(); code != 0 || time.Since(at) < 1500*time.Millisecond {
 		t.Fatalf("exit code %d after %v", code, time.Since(at))
 	}
@@ -794,13 +795,13 @@ func TestQueuedSlashCommandIsNotReportedDelivered(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]}]}`)
 	ev := g.events("")
 	g.start("slow one")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	if code, out := g.message("m1", "/review"); code != 202 || out["disposition"] != "queued" {
 		t.Fatalf("command = %d %v", code, out)
 	}
-	ev.wait(t, "queued", func(e sse) bool { return e.Type == "message_queued" && e.Data["message_id"] == "m1" })
+	ev.wait(t, "queued", func(e sse) bool { return e.Type == "message.queued" && e.Data["message_id"] == "m1" })
 	ev.wait(t, "the command ran", textIs("echo: /review"))
-	if n := ev.count("message_delivered"); n != 0 {
+	if n := ev.count("message.delivered"); n != 0 {
 		t.Fatalf("delivered %d times", n)
 	}
 }
@@ -809,7 +810,7 @@ func TestEventsCarrySeqAndTime(t *testing.T) {
 	g := newRig(t, "")
 	ev := g.events("")
 	g.start("one")
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	for _, e := range ev.all() {
 		at, _ := e.Data["time"].(string)
 		if _, err := time.Parse("2006-01-02T15:04:05.000Z", at); err != nil || e.Data["seq"] != float64(e.ID) {
@@ -826,7 +827,7 @@ func TestMCPConfigIsPassedOrFailsTheBoot(t *testing.T) {
 	g := newRig(t, "", func(c *Config) { c.MCPConfig = good })
 	ev := g.events("")
 	g.start("x")
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	if argv := fmt.Sprint(g.fakeLog("start")[0]["argv"]); !strings.Contains(argv, "--mcp-config "+good) {
 		t.Fatalf("argv = %s", argv)
 	}
@@ -834,7 +835,7 @@ func TestMCPConfigIsPassedOrFailsTheBoot(t *testing.T) {
 		g := newRig(t, "", func(c *Config) { c.MCPConfig = path })
 		ev := g.events("")
 		g.start("x")
-		failed := ev.wait(t, "boot failed", typed("boot_failed"))
+		failed := ev.wait(t, "boot failed", typed("run.boot_failed"))
 		if reason, _ := failed.Data["reason"].(string); !strings.Contains(reason, "MCP") {
 			t.Errorf("%s: reason = %q", path, reason)
 		}
@@ -871,7 +872,7 @@ func ran(log string) []string {
 
 func hookDone(phase, name string) func(sse) bool {
 	return func(e sse) bool {
-		return e.Type == "script_finished" && e.Data["script"] == phase && e.Data["hook"] == name
+		return e.Type == "hook.finished" && e.Data["phase"] == phase && e.Data["hook"] == name
 	}
 }
 
@@ -933,7 +934,7 @@ func TestLifecycleHooksRunAroundClaude(t *testing.T) {
 	if text, _ := cut.Data["text"].(string); strings.Contains(text, half) || strings.Contains(logs.String(), half) {
 		t.Errorf("a cut secret shows: %.100q", text)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	g.cancel()
 	stopped := ev.wait(t, "stop hook", hookDone("stop", "a"))
 	if stopped.Data["is_error"] != true {
@@ -982,14 +983,14 @@ func TestHooksRunInOrderAndTheFirstFailureStopsTheBoot(t *testing.T) {
 	})
 	ev := g.events("")
 	g.start("x")
-	ev.wait(t, "boot failed", typed("boot_failed"))
+	ev.wait(t, "boot failed", typed("run.boot_failed"))
 	if code := g.exitCode(); code != ExitBootFailed || len(g.fakeLog("start")) != 0 {
 		t.Fatalf("exit %d, launches %d", code, len(g.fakeLog("start")))
 	}
 	if got := ran(ranLog); !slices.Equal(got, []string{"start-00-z", "start-01-b"}) {
 		t.Fatalf("ran %v", got)
 	}
-	if n := ev.count("script_finished"); n != 2 {
+	if n := ev.count("hook.finished"); n != 2 {
 		t.Fatalf("%d hook events", n)
 	}
 	failed := ev.wait(t, "the failure", hookDone("start", "b"))
@@ -1072,7 +1073,7 @@ func TestFailingOrHangingStartHookFailsTheBoot(t *testing.T) {
 			})
 			ev := g.events("")
 			g.start("x")
-			ev.wait(t, "boot failed", typed("boot_failed"))
+			ev.wait(t, "boot failed", typed("run.boot_failed"))
 			if code := g.exitCode(); code != ExitBootFailed || len(g.fakeLog("start")) != 0 {
 				t.Fatalf("exit %d, launches %d", code, len(g.fakeLog("start")))
 			}
@@ -1112,7 +1113,7 @@ func TestRunIdentity(t *testing.T) {
 		}
 	}
 	g.start("hi")
-	g.events("").wait(t, "completed", typed("turn_completed"))
+	g.events("").wait(t, "completed", typed("turn.completed"))
 	if _, _, out := call("GET", "/v1/state", ""); out["last_seq"].(float64) < 1 {
 		t.Errorf("last_seq = %v", out["last_seq"])
 	}
@@ -1142,7 +1143,7 @@ func TestResumeRunsNothingTheTranscriptHolds(t *testing.T) {
 	if code, out := first.message("0b6e1f9c-1", "one"); code != 202 {
 		t.Fatalf("message = %d %v", code, out)
 	}
-	ev.wait(t, "the end", func(e sse) bool { return e.Type == "turn_completed" && e.Data["text"] == "echo: one" })
+	ev.wait(t, "the end", func(e sse) bool { return e.Type == "turn.completed" && e.Data["text"] == "echo: one" })
 	id := first.sessionID()
 	_, saved := first.transcript()
 
@@ -1163,7 +1164,7 @@ func TestResumeRunsNothingTheTranscriptHolds(t *testing.T) {
 	if code, out := second.message("0b6e1f9c-2", "two"); code != 202 || out["disposition"] != "started" || out["confirmed"] != true {
 		t.Fatalf("new message = %d %v", code, out)
 	}
-	ev.wait(t, "two", typed("turn_completed"))
+	ev.wait(t, "two", typed("turn.completed"))
 	wantPrompts(t, second.turns(), "two")
 }
 
@@ -1193,18 +1194,18 @@ func TestTheFirstMessageWaitsForClaude(t *testing.T) {
 	if state := g.messageState("p"); state != "unknown" {
 		t.Fatalf("refused message is %v", state)
 	}
-	ev.wait(t, "ready", typed("session_ready"))
+	ev.wait(t, "ready", typed("run.ready"))
 	if code, out := g.message("p", "go"); code != 202 || out["confirmed"] != true || out["state"] != "confirmed" {
 		t.Fatalf("message = %d %v", code, out)
 	}
 	if _, saved := g.transcript(); !strings.Contains(saved, "aaso message: p ") {
 		t.Fatalf("confirmed but not in the transcript: %s", saved)
 	}
-	ev.wait(t, "confirmed event", func(e sse) bool { return e.Type == "message_confirmed" && e.Data["message_id"] == "p" })
+	ev.wait(t, "confirmed event", func(e sse) bool { return e.Type == "message.confirmed" && e.Data["message_id"] == "p" })
 	if code, out := g.message("p", "go"); code != 202 || out["disposition"] != "duplicate" || out["confirmed"] != true {
 		t.Fatalf("repeat = %d %v", code, out)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	wantPrompts(t, g.turns(), "go")
 	for _, bad := range []string{"a b", "a/b", strings.Repeat("x", 129)} {
 		if code, out := g.message(bad, "go"); code != 400 {
@@ -1225,11 +1226,11 @@ func TestAnUnconfirmedMessageIsReadableLater(t *testing.T) {
 			t.Fatalf("message %d = %d %v", i, code, out)
 		}
 	}
-	ev.wait(t, "confirmed", func(e sse) bool { return e.Type == "message_confirmed" && e.Data["message_id"] == "m1" })
+	ev.wait(t, "confirmed", func(e sse) bool { return e.Type == "message.confirmed" && e.Data["message_id"] == "m1" })
 	if state := g.messageState("m1"); state != "confirmed" {
 		t.Fatalf("state = %v", state)
 	}
-	ev.wait(t, "completed", typed("turn_completed"))
+	ev.wait(t, "completed", typed("turn.completed"))
 	if n := len(g.fakeLog("turn")); n != 1 {
 		t.Fatalf("turns = %d", n)
 	}
@@ -1243,7 +1244,7 @@ func TestAMessageClaudeNeverRecordedIsDropped(t *testing.T) {
 	if code, out := g.message("m1", "lost"); code != 202 || out["confirmed"] != false || out["state"] != "typed" {
 		t.Fatalf("message = %d %v", code, out)
 	}
-	ev.wait(t, "dropped", func(e sse) bool { return e.Type == "message_dropped" && e.Data["message_id"] == "m1" })
+	ev.wait(t, "dropped", func(e sse) bool { return e.Type == "message.dropped" && e.Data["message_id"] == "m1" })
 	if state := g.messageState("m1"); state != "dropped" {
 		t.Fatalf("state = %v", state)
 	}
@@ -1268,7 +1269,7 @@ func TestSlashCommandConfirmation(t *testing.T) {
 func TestTranscriptHoldsWholeLinesOnly(t *testing.T) {
 	g := newRig(t, "")
 	g.start("go")
-	g.events("").wait(t, "completed", typed("turn_completed"))
+	g.events("").wait(t, "completed", typed("turn.completed"))
 	time.Sleep(200 * time.Millisecond) // the fake writes a line after the hook
 	_, whole := g.transcript()
 	path := filepath.Join(g.config, "projects", projectDir, g.sessionID()+".jsonl")
@@ -1301,7 +1302,7 @@ func TestUploadedTranscriptIsTrimmed(t *testing.T) {
 		if code, out := g.do("PUT", "/v1/transcript?claude_session_id="+id, c.upload); code != 200 {
 			t.Fatalf("%s: put = %d %v", name, code, out)
 		}
-		cut := ev.wait(t, name, typed("transcript_trimmed"))
+		cut := ev.wait(t, name, typed("session.trimmed"))
 		if cut.Data["reason"] != c.reason || cut.Data["bytes"].(float64) <= 0 {
 			t.Errorf("%s: %v", name, cut.Data)
 		}
@@ -1322,7 +1323,7 @@ func TestUploadedTranscriptIsTrimmed(t *testing.T) {
 func (g *rig) stopping(ev *stream) sse {
 	g.t.Helper()
 	g.cancel()
-	return ev.wait(g.t, "exited", typed("exited"))
+	return ev.wait(g.t, "run.ended", typed("run.ended"))
 }
 
 func index(events []sse, pred func(sse) bool) int { return slices.IndexFunc(events, pred) }
@@ -1337,11 +1338,11 @@ func TestClosingHandsOver(t *testing.T) {
 	})
 	ev := g.events("")
 	g.start("slow one")
-	ev.wait(t, "turn", typed("turn_started"))
+	ev.wait(t, "turn", typed("turn.started"))
 	time.Sleep(500 * time.Millisecond) // the child runs
 	last := g.stopping(ev)
 	if last.Data["reason"] != "interrupted" || last.Data["exit_code"] != float64(ExitInterrupted) {
-		t.Errorf("exited = %v", last.Data)
+		t.Errorf("run.ended = %v", last.Data)
 	}
 	g.do("POST", "/v1/saved", fmt.Sprintf(`{"seq":%d}`, last.ID))
 	if code := g.exitCode(); code != ExitInterrupted {
@@ -1349,14 +1350,14 @@ func TestClosingHandsOver(t *testing.T) {
 	}
 	all := ev.all()
 	order := []int{
-		index(all, typed("exiting")),
+		index(all, typed("run.closing")),
 		index(all, func(e sse) bool {
 			id, _ := e.Data["message_id"].(string)
-			return e.Type == "message_confirmed" && strings.HasPrefix(id, "aaso:stop:")
+			return e.Type == "message.confirmed" && strings.HasPrefix(id, "aaso:stop:")
 		}),
-		index(all, func(e sse) bool { return e.Type == "turn_completed" && e.Data["text"] == "handover written" }),
+		index(all, func(e sse) bool { return e.Type == "turn.completed" && e.Data["text"] == "handover written" }),
 		index(all, hookDone("stop", "a")),
-		index(all, typed("exited")),
+		index(all, typed("run.ended")),
 	}
 	if slices.Contains(order, -1) || !slices.IsSorted(order) || order[len(order)-1] != len(all)-1 {
 		t.Errorf("order %v in %v", order, all)
@@ -1406,7 +1407,7 @@ func TestClosingKeepsItsTime(t *testing.T) {
 			})
 			ev := g.events("")
 			g.start("go" + c.prompt)
-			ev.wait(t, "turn", typed("turn_started"))
+			ev.wait(t, "turn", typed("turn.started"))
 			time.Sleep(time.Second) // claude took the prompt
 			at := time.Now()
 			g.cancel()
@@ -1422,8 +1423,8 @@ func TestClosingKeepsItsTime(t *testing.T) {
 			if last.Data["is_error"] == true {
 				t.Errorf("stop hook = %v", last.Data)
 			}
-			ev.wait(t, "exited", typed("exited"))
-			if all := ev.all(); all[len(all)-1].Type != "exited" {
+			ev.wait(t, "run.ended", typed("run.ended"))
+			if all := ev.all(); all[len(all)-1].Type != "run.ended" {
 				t.Errorf("last event = %s", all[len(all)-1].Type)
 			}
 			// A blocked write does not outlive claude.
@@ -1431,7 +1432,7 @@ func TestClosingKeepsItsTime(t *testing.T) {
 				t.Error("stopping claude hung")
 			}
 			if name == "never answers" {
-				words, failed := index(ev.all(), textIs("last words")), index(ev.all(), typed("turn_failed"))
+				words, failed := index(ev.all(), textIs("last words")), index(ev.all(), typed("turn.failed"))
 				if words < 0 || failed < words {
 					t.Errorf("what claude wrote while it ended: %d, turn failed: %d", words, failed)
 				}

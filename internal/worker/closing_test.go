@@ -62,7 +62,7 @@ func TestTheEndOfAStoppedSessionIsSaved(t *testing.T) {
 	s, p := w.running("p")
 	p.stick()
 	w.stopSession(s)
-	w.eventually("closing", func() bool { return w.archived(s, "exiting") })
+	w.eventually("closing", func() bool { return w.archived(s, "run.closing") })
 	stop()
 	p.writes("the last words")
 	w.operate()
@@ -70,7 +70,7 @@ func TestTheEndOfAStoppedSessionIsSaved(t *testing.T) {
 	if got := p.savedUpTo(); got == 0 || got != p.ended {
 		t.Fatalf("saved up to %d, the run ended at %d", got, p.ended)
 	}
-	if _, transcript, _ := w.archive.saved(s); !strings.Contains(transcript, "the last words") || !w.archived(s, "exited") {
+	if _, transcript, _ := w.archive.saved(s); !strings.Contains(transcript, "the last words") || !w.archived(s, "run.ended") {
 		t.Errorf("end lost: %q", transcript)
 	}
 	p.mu.Lock()
@@ -130,7 +130,7 @@ func TestAClosingPodDoesNotHoldOthers(t *testing.T) {
 	s, p := w.running("p")
 	p.stick()
 	w.stopSession(s)
-	w.eventually("closing", func() bool { return w.archived(s, "exiting") })
+	w.eventually("closing", func() bool { return w.archived(s, "run.closing") })
 	other := name(w.enqueue(w.pool("q", 1), "task"))
 	w.eventually("the other session", func() bool { return slices.Equal(w.done(other), []string{"task"}) })
 	if got := w.session(s).Phase; got != v1alpha1.PhaseRunning {
@@ -141,17 +141,17 @@ func TestAClosingPodDoesNotHoldOthers(t *testing.T) {
 // The handover of a closing run is no work: cut, it does not make an idle session look open.
 func TestReportOfAClosingRun(t *testing.T) {
 	const (
-		started = `{"type":"turn_started"}`
-		done    = `{"type":"turn_completed"}`
-		exiting = `{"type":"exiting"}`
-		stopped = `{"type":"turn_failed","reason":"session_stopped"}`
+		started = `{"type":"turn.started"}`
+		done    = `{"type":"turn.completed"}`
+		exiting = `{"type":"run.closing"}`
+		stopped = `{"type":"turn.failed","reason":"session_stopped"}`
 	)
 	for name, c := range map[string]struct {
 		events []string
 		want   controller.RunReport
 	}{
 		"idle, handover cut at its deadline": {
-			[]string{started, done, exiting, started, stopped, `{"type":"exited","exit_code":0}`},
+			[]string{started, done, exiting, started, stopped, `{"type":"run.ended","exit_code":0}`},
 			controller.RunReport{Seen: true, Completed: true, Code: 0},
 		},
 		"idle, pod killed during the handover": {
@@ -159,7 +159,7 @@ func TestReportOfAClosingRun(t *testing.T) {
 			controller.RunReport{Seen: true, Completed: true, Code: -1},
 		},
 		"turn cut by the signal": {
-			[]string{started, exiting, stopped, `{"type":"exited","exit_code":5}`},
+			[]string{started, exiting, stopped, `{"type":"run.ended","exit_code":5}`},
 			controller.RunReport{Seen: true, Open: true, Code: 5},
 		},
 	} {

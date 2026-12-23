@@ -49,7 +49,7 @@ func TestEventsRunOneAfterTheOther(t *testing.T) {
 		t.Errorf("completed runs %v", got)
 	}
 	types, transcript, _ := w.archive.saved(name(one))
-	if !slices.Contains(types, "turn_completed") || !slices.Contains(types, "exiting") || transcript != "one\n" {
+	if !slices.Contains(types, "turn.completed") || !slices.Contains(types, "run.closing") || transcript != "one\n" {
 		t.Errorf("saved %v %q", types, transcript)
 	}
 	if got := w.session(name(one)); got.ClaudeSessionID == "" || got.LastActivity == nil {
@@ -111,7 +111,7 @@ func TestRestartKeepsTheRunningSession(t *testing.T) {
 	stop := w.operate()
 	w.eventually("the first turn", func() bool {
 		types, _, _ := w.archive.saved(name(one))
-		return slices.Contains(types, "turn_completed")
+		return slices.Contains(types, "turn.completed")
 	})
 	stop()
 	w.send(name(one), "m1", "two")
@@ -248,7 +248,7 @@ func TestEventsAreSavedDuringATurn(t *testing.T) {
 	w.operate()
 	w.eventually("the events of the unfinished turn", func() bool {
 		types, _, _ := w.archive.saved(name(one))
-		return slices.Contains(types, "turn_started")
+		return slices.Contains(types, "turn.started")
 	})
 	if got := w.archive.completed(name(one)); len(got) != 0 {
 		t.Errorf("a running run is closed: %v", got)
@@ -397,7 +397,7 @@ func TestTheFinalTranscriptIsRetried(t *testing.T) {
 	w.operate()
 	w.eventually("the first turn", func() bool {
 		types, transcript, _ := w.archive.saved(name(one))
-		return slices.Contains(types, "turn_completed") && transcript == "one\n" && w.session(name(one)).Phase == v1alpha1.PhaseRunning
+		return slices.Contains(types, "turn.completed") && transcript == "one\n" && w.session(name(one)).Phase == v1alpha1.PhaseRunning
 	})
 	w.archive.mu.Lock()
 	// The archive being slow must not make the transcript wait for the events.
