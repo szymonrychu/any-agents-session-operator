@@ -42,12 +42,33 @@ spec:
             matchLabels: {any-agents.io/role: agent}
       ports:
         - {port: {{ .Values.mcpGateway.port }}, protocol: TCP}
-    {{- with .Values.networkPolicy.mcpGatewayMetricsFrom }}
+    {{- with .Values.networkPolicy.metricsFrom }}
     - from:
         {{- toYaml . | nindent 8 }}
       ports:
         - {port: 8081, protocol: TCP}
     {{- end }}
+---
+# Nothing but its metrics port is called; probes come from the node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aaso.fullname" . }}-controller
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aaso.selector" . | nindent 6 }}
+      app.kubernetes.io/component: controller
+  policyTypes: [Ingress]
+  {{- with .Values.networkPolicy.metricsFrom }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: 8081, protocol: TCP}
+  {{- end }}
 {{- end }}
 {{- if .Values.cnpg.enabled }}
 ---

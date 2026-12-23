@@ -35,7 +35,7 @@ release namespace reads them.
 Two replicas (`mcpGateway.replicas`) behind the Service `<fullname>-mcp-gateway`, with a
 disruption budget. Session pods reach it and no MCP server. With `networkPolicy.enabled` it
 admits the session pods of `namespaces` on its MCP port and
-`networkPolicy.mcpGatewayMetricsFrom` on its metrics port 8081. It is off by default: then every
+`networkPolicy.metricsFrom` on its metrics port 8081. It is off by default: then every
 pod of the cluster reaches both ports, and a call is refused only for want of a session's key.
 
 It connects to no loopback, link-local, unspecified or multicast address. Put the pod and Service
@@ -48,6 +48,13 @@ Upgrading from 0.1.0: see the README of the repository.
 A network policy of an MCP server has to admit the gateway's pods: those of the release
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
 `app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`.
+
+## Metrics
+
+The controller and the MCP gateway serve Prometheus metrics on port 8081, path `/metrics`.
+`metrics.serviceMonitor.enabled` adds a headless Service for each and one ServiceMonitor that
+keeps the `aaso_` metrics only. With `networkPolicy.enabled` port 8081 of both admits
+`networkPolicy.metricsFrom` only: list your Prometheus there.
 
 ## CRDs
 

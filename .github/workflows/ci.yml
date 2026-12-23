@@ -74,6 +74,8 @@ jobs:
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - run: helm lint charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long
       - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long >/dev/null
+      - run: helm lint charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long --set metrics.serviceMonitor.enabled=true --set networkPolicy.enabled=true
+      - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long --set metrics.serviceMonitor.enabled=true --set networkPolicy.enabled=true >/dev/null
 
   images:
     strategy:
