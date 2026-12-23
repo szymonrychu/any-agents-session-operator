@@ -137,7 +137,7 @@ func (s *Session) sourceLocked(ev transcript.Event) string {
 	case ev.Sidechain:
 		return fromAgent
 	}
-	ids := transcript.MarkerIDs(ev.Text)
+	ids := ev.MarkerIDs
 	switch {
 	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, stopID) }):
 		return fromStop

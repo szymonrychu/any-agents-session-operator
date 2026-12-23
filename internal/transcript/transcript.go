@@ -61,6 +61,8 @@ type Event struct {
 
 	TurnMarker    string // UserPrompt: <!-- aaso turn: ID -->
 	MessageMarker string // UserPrompt: <!-- aaso message: ID -->
+	// MarkerIDs are those of every marker, read before Text is cut.
+	MarkerIDs []string // UserPrompt
 
 	ToolID   string // ToolUse and ToolResult
 	ToolName string
@@ -168,6 +170,7 @@ func promptEvents(text string, r *redact.Redactor) []Event {
 	}
 	ev := Event{Kind: UserPrompt, Text: r.Redact(text)}
 	ev.TurnMarker, ev.MessageMarker = Markers(text)
+	ev.MarkerIDs = MarkerIDs(text)
 	return []Event{ev}
 }
 

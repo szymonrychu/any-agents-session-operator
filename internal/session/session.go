@@ -857,7 +857,7 @@ func (s *Session) recordLocked(ev transcript.Event) {
 		if ev.TurnMarker != "" {
 			s.lastMarker = ev.TurnMarker
 		}
-		s.markersReadLocked(ev.Text)
+		s.markersReadLocked(ev)
 		s.messageReadLocked(ev.MessageMarker)
 	case transcript.AssistantText:
 		if s.cur != nil {
@@ -877,9 +877,9 @@ func (s *Session) recordLocked(ev transcript.Event) {
 }
 
 // markersReadLocked reports what a recorded prompt holds.
-func (s *Session) markersReadLocked(text string) {
-	ids := transcript.MarkerIDs(text)
-	if name, ref := s.command[0], s.command[1]; ref != "" && strings.Contains(text, "<command-name>/"+name+"</command-name>") {
+func (s *Session) markersReadLocked(ev transcript.Event) {
+	ids := ev.MarkerIDs
+	if name, ref := s.command[0], s.command[1]; ref != "" && strings.Contains(ev.Text, "<command-name>/"+name+"</command-name>") {
 		ids, s.command = append(ids, ref), [2]string{}
 	}
 	var turnID string

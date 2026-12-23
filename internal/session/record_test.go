@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
@@ -62,4 +63,13 @@ func TestSubagentsDoNotTouchTheTurn(t *testing.T) {
 	if done.TurnID != id || done.Text != "mine" || done.DurationMS == nil || h.events.count(events.TurnInterrupted) != 0 {
 		t.Fatalf("completed = %+v, %v", done, h.events.types())
 	}
+}
+
+func TestAMarkerPastTheCutOfARecordIsRead(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	long := strings.Repeat("a", 800<<10)
+	h.feed(`{"type":"user","message":{"content":"` + long + `<!-- aaso message: msg-past -->"}}`)
+	h.wait("the marker", func(e Event) bool { return e.Type == EventMarkerRead && e.MessageID == "msg-past" })
+	h.wait("its source", func(e Event) bool { return e.Type == events.UserMessage && e.Source == fromUser })
 }
