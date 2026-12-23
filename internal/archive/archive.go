@@ -4,6 +4,7 @@
 //
 //	transcript.jsonl                        latest transcript; metadata holds the Claude session id and run
 //	events/<run>-<first seq>-<last seq>.jsonl  one immutable chunk per append, numbers zero padded
+//	subagents/<run>.tar.gz                  files of the subagents of a run, packed by its wrapper
 package archive
 
 import (
@@ -26,6 +27,10 @@ type Event struct {
 	Seq  int64 // 1 or more; OperatorSeq for what the operator says of a run
 	Data json.RawMessage
 }
+
+// MaxChunkEvents is how many events one append takes, so a chunk that holds an event begins at
+// most that far before it.
+const MaxChunkEvents = 200
 
 // RunCompleteSeq is the seq of the marker that closes the events of a run. The controller
 // appends RunComplete after the last save of every run, one that saved nothing too; a stream
@@ -52,7 +57,7 @@ type Archive interface {
 	PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.Reader) error
 	// Transcript returns the latest transcript and its Claude session id.
 	Transcript(ctx context.Context, k SessionKey) (io.ReadCloser, string, error)
-	// AppendEvents stores a chunk with ascending Seq. The run argument applies, not Event.Run.
+	// AppendEvents stores a chunk of at most MaxChunkEvents with consecutive Seq. The run argument applies, not Event.Run.
 	AppendEvents(ctx context.Context, k SessionKey, run int, events []Event) error
 	// Events yields the events after the cursor by run and seq.
 	Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[Event, error]

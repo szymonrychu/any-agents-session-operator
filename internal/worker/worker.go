@@ -43,7 +43,7 @@ type Queue interface {
 // Options of the controller.
 type Options struct {
 	Queue   Queue
-	Archive archive.Archive
+	Archive Archive
 	Wrapper *wrapperclient.Client
 
 	OperatorNamespace string
@@ -67,6 +67,9 @@ type Options struct {
 	StartRetries int32
 	// SaveInterval is how often the transcript of a running turn is saved.
 	SaveInterval time.Duration
+	// SubagentTimeout bounds saving the subagent files of an ended run, whose pod waits
+	// meanwhile.
+	SubagentTimeout time.Duration
 	// ContinueBackoff is the pause before a cut run is continued the first time.
 	ContinueBackoff time.Duration
 	DefaultTTL      time.Duration
@@ -98,6 +101,10 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	}
 	if o.ContinueBackoff <= 0 {
 		o.ContinueBackoff = 30 * time.Second
+	}
+	if o.SubagentTimeout <= 0 {
+		// Less than a pod of the default grace period still waits after its stop hooks.
+		o.SubagentTimeout = 15 * time.Second
 	}
 	if o.SessionWorkers <= 0 {
 		o.SessionWorkers = 4
@@ -131,6 +138,15 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		mgr.Add(manager.RunnableFunc(d.run)),
 		mgr.Add(manager.RunnableFunc(f.run)),
 	)
+}
+
+// Archive is what the operator needs of the archive beyond what the API reads.
+type Archive interface {
+	archive.Archive
+	// LastSeq is the seq of the last archived event of a run and the bytes its events take.
+	LastSeq(ctx context.Context, k archive.SessionKey, run int) (seq, size int64, err error)
+	// PutSubagents replaces the subagent files of a run.
+	PutSubagents(ctx context.Context, k archive.SessionKey, run int, r io.Reader) error
 }
 
 type transcripts struct{ archive archive.Archive }
