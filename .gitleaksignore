@@ -1,0 +1,3 @@
+# Made-up keys of two tests, kept in history: see the lines named below.
+651c656bf8da2b26a4e824c193170e00aa30bc82:internal/render/render_test.go:generic-api-key:29
+512ca73400aed18ac727f466de18336494f0d0e9:internal/controller/rbac_test.go:generic-api-key:22
