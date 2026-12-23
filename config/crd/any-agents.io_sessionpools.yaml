@@ -62,22 +62,10 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
-              egressRefs:
-                items:
-                  maxLength: 253
-                  minLength: 1
-                  type: string
-                type: array
               maxSessions:
                 format: int32
                 minimum: 1
                 type: integer
-              mcpServerRefs:
-                items:
-                  maxLength: 253
-                  minLength: 1
-                  type: string
-                type: array
               mounts:
                 items:
                   properties:

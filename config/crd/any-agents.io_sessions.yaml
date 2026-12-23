@@ -47,26 +47,12 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
-              egressRefs:
-                items:
-                  maxLength: 253
-                  minLength: 1
-                  type: string
-                maxItems: 16
-                type: array
               labels:
                 additionalProperties:
                   maxLength: 256
                   type: string
                 maxProperties: 32
                 type: object
-              mcpServerRefs:
-                items:
-                  maxLength: 253
-                  minLength: 1
-                  type: string
-                maxItems: 16
-                type: array
               mounts:
                 items:
                   properties:
@@ -137,12 +123,6 @@ spec:
             - message: prompt is immutable
               rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
                 || self.prompt == oldSelf.prompt)
-            - message: mcpServerRefs is immutable
-              rule: has(self.mcpServerRefs) == has(oldSelf.mcpServerRefs) && (!has(self.mcpServerRefs)
-                || self.mcpServerRefs == oldSelf.mcpServerRefs)
-            - message: egressRefs is immutable
-              rule: has(self.egressRefs) == has(oldSelf.egressRefs) && (!has(self.egressRefs)
-                || self.egressRefs == oldSelf.egressRefs)
             - message: mounts is immutable
               rule: has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts)
                 || self.mounts == oldSelf.mounts)

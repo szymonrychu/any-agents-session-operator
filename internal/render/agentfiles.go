@@ -121,11 +121,20 @@ func mcpConfig(servers []*v1alpha1.AgentMcpServer) (string, error) {
 	out := map[string]any{}
 	for _, s := range servers {
 		entry := map[string]any{"type": "http", "url": s.Spec.URL}
-		if len(s.Spec.Headers) > 0 {
-			headers := map[string]string{}
-			for _, h := range s.Spec.Headers {
-				headers[h.Name] = h.Prefix + placeholder
+		secret, err := mcpSecretHeaders(s)
+		if err != nil {
+			return "", err
+		}
+		headers := map[string]string{}
+		for _, h := range s.Spec.Headers {
+			if h.SecretRef == nil {
+				headers[h.Name] = h.Value
 			}
+		}
+		for _, h := range secret {
+			headers[h.Name] = h.Prefix + placeholder
+		}
+		if len(headers) > 0 {
 			entry["headers"] = headers
 		}
 		out[s.Name] = entry

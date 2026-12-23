@@ -12,31 +12,6 @@ type Header struct {
 	SecretKeyRef SecretKeyRef `json:"secretKeyRef"`
 }
 
-type McpServerSpec struct {
-	// +kubebuilder:validation:Pattern=`^https?://[^/?#@]+(/[^?#]*)?$`
-	URL     string   `json:"url"`
-	Headers []Header `json:"headers,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=amcp,categories=any-agents
-// +kubebuilder:printcolumn:name="Accepted",type=string,JSONPath=`.status.conditions[?(@.type=="Accepted")].status`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-type AgentMcpServer struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              McpServerSpec   `json:"spec"`
-	Status            ConditionStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-type AgentMcpServerList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []AgentMcpServer `json:"items"`
-}
-
 // +kubebuilder:validation:Enum=Allow;Deny
 type Action string
 

@@ -30,7 +30,7 @@ rules:
     resources: [services]
     verbs: [get]
   - apiGroups: [any-agents.io]
-    resources: [agenthttpegresses, agentmcpservers, agents, sessionpools]
+    resources: [agenthttpegresses, agentmcpservers, agentmcpservertooloverrides, agents, sessionpools]
     verbs: [get, list, watch]
   - apiGroups: [any-agents.io]
     resources: [agenthttpegresses/status, agentmcpservers/status, agents/status, sessionpools/status, sessions/finalizers]

@@ -38,7 +38,7 @@ func goldenInput() render.Input {
 	return render.Input{
 		Session: &v1alpha1.Session{
 			ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "sessions", UID: "uid-1"},
-			Spec:       v1alpha1.SessionSpec{AgentRef: "a", McpServerRefs: []v1alpha1.ObjectName{"docs"}, EgressRefs: []v1alpha1.ObjectName{"anthropic", "github"}},
+			Spec:       v1alpha1.SessionSpec{AgentRef: "a"},
 		},
 		Agent: &v1alpha1.Agent{Spec: v1alpha1.AgentSpec{
 			Image: "img:1",
@@ -52,7 +52,7 @@ func goldenInput() render.Input {
 			ObjectMeta: metav1.ObjectMeta{Name: "docs"},
 			Spec: v1alpha1.McpServerSpec{
 				URL:     "http://" + mcpHost + ":8080/docs/mcp",
-				Headers: []v1alpha1.Header{{Name: "X-Agent-Key", SecretKeyRef: secret("tool-keys", "agent")}},
+				Headers: []v1alpha1.McpHeader{{Name: "X-Agent-Key", SecretRef: &v1alpha1.SecretKeyRef{Name: "tool-keys", Key: "agent"}}},
 			},
 		}},
 		Egresses: []*v1alpha1.AgentHttpEgress{

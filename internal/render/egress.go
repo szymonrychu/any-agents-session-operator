@@ -86,21 +86,42 @@ func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
 	return rule{origin: "agentmcpserver " + s.Name, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
 }
 
-// mcpRules are the rules an MCP server implies: its URL, with its headers injected.
+// mcpRules are the rules an MCP server implies: its URL, with its Secret headers injected.
 func mcpRules(s *v1alpha1.AgentMcpServer) ([]rule, error) {
 	base, err := mcpURL(s)
 	if err != nil {
 		return nil, err
 	}
 	base.methods = []string{"GET", "POST", "DELETE"}
-	if len(s.Spec.Headers) == 0 {
+	injected, err := mcpSecretHeaders(s)
+	if err != nil {
+		return nil, err
+	}
+	if len(injected) == 0 {
 		return []rule{base}, nil
 	}
 	var out []rule
-	for i := range s.Spec.Headers {
+	for i := range injected {
 		r := base
-		r.inject = &s.Spec.Headers[i]
+		r.inject = &injected[i]
 		out = append(out, r)
+	}
+	return out, nil
+}
+
+// mcpSecretHeaders are the headers of a server whose values come from Secrets.
+func mcpSecretHeaders(s *v1alpha1.AgentMcpServer) ([]v1alpha1.Header, error) {
+	var out []v1alpha1.Header
+	if a := s.Spec.Auth; a != nil {
+		if a.Token == nil {
+			return nil, fmt.Errorf("agentmcpserver %s: spec.auth: userPassword and oidc need the gateway", s.Name)
+		}
+		out = append(out, v1alpha1.Header{Name: "Authorization", Prefix: "Bearer ", SecretKeyRef: a.Token.SecretRef})
+	}
+	for _, h := range s.Spec.Headers {
+		if h.SecretRef != nil {
+			out = append(out, v1alpha1.Header{Name: h.Name, SecretKeyRef: *h.SecretRef})
+		}
 	}
 	return out, nil
 }

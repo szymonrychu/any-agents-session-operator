@@ -762,14 +762,14 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 	if err := get(s.Spec.AgentRef, in.Agent); err != nil {
 		return in, err
 	}
-	for _, name := range s.Spec.McpServerRefs {
+	for _, ref := range in.Agent.Spec.McpServerRefs {
 		o := &v1alpha1.AgentMcpServer{}
-		if err := get(name, o); err != nil {
+		if err := get(ref.Name, o); err != nil {
 			return in, err
 		}
 		in.MCPServers = append(in.MCPServers, o)
 	}
-	for _, name := range s.Spec.EgressRefs {
+	for _, name := range in.Agent.Spec.EgressRefs {
 		o := &v1alpha1.AgentHttpEgress{}
 		if err := get(name, o); err != nil {
 			return in, err

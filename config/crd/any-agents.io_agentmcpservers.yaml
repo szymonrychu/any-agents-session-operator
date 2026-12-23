@@ -37,16 +37,135 @@ spec:
             type: object
           spec:
             properties:
+              auth:
+                properties:
+                  oidc:
+                    properties:
+                      clientID:
+                        minLength: 1
+                        type: string
+                      clientSecretRef:
+                        properties:
+                          key:
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      grant:
+                        enum:
+                        - ClientCredentials
+                        - RefreshToken
+                        type: string
+                      refreshTokenRef:
+                        properties:
+                          key:
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      scopes:
+                        items:
+                          type: string
+                        type: array
+                      tokenURL:
+                        pattern: ^https?://[^/?#@]+(/[^#]*)?$
+                        type: string
+                    required:
+                    - clientID
+                    - grant
+                    - tokenURL
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set refreshTokenRef for the grant RefreshToken and
+                        for no other
+                      rule: (self.grant == 'RefreshToken') == has(self.refreshTokenRef)
+                    - message: the grant ClientCredentials needs clientSecretRef
+                      rule: self.grant != 'ClientCredentials' || has(self.clientSecretRef)
+                  token:
+                    properties:
+                      secretRef:
+                        properties:
+                          key:
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - secretRef
+                    type: object
+                  userPassword:
+                    properties:
+                      passwordRef:
+                        properties:
+                          key:
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      usernameRef:
+                        properties:
+                          key:
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - passwordRef
+                    - usernameRef
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of token, userPassword and oidc
+                  rule: '(has(self.token) ? 1 : 0) + (has(self.userPassword) ? 1 :
+                    0) + (has(self.oidc) ? 1 : 0) == 1'
               headers:
                 items:
                   properties:
                     name:
+                      maxLength: 256
                       pattern: ^[-A-Za-z0-9]+$
                       type: string
-                    prefix:
-                      pattern: ^[^{}\r\n]*$
-                      type: string
-                    secretKeyRef:
+                    secretRef:
                       properties:
                         key:
                           maxLength: 253
@@ -61,17 +180,31 @@ spec:
                       - key
                       - name
                       type: object
+                    value:
+                      minLength: 1
+                      pattern: ^[^\r\n]*$
+                      type: string
                   required:
                   - name
-                  - secretKeyRef
                   type: object
+                  x-kubernetes-validations:
+                  - message: set exactly one of value and secretRef
+                    rule: has(self.value) != has(self.secretRef)
+                maxItems: 32
                 type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               url:
                 pattern: ^https?://[^/?#@]+(/[^?#]*)?$
                 type: string
             required:
             - url
             type: object
+            x-kubernetes-validations:
+            - message: headers cannot set Authorization when auth is set
+              rule: '!has(self.auth) || !has(self.headers) || self.headers.all(h,
+                !h.name.matches(''^(?i)authorization$''))'
           status:
             properties:
               conditions:
@@ -113,6 +246,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              lastDiscovered:
+                format: date-time
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              tools:
+                items:
+                  type: string
+                type: array
             type: object
         required:
         - spec
