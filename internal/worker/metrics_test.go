@@ -190,3 +190,70 @@ func followedWithoutItsCounts(t *testing.T, hangs bool) {
 	}
 	w.clean()
 }
+
+func TestARunningSessionIsCountedAgain(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var fail atomic.Bool
+	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, false} }
+	stop := w.operate()
+	s, p := w.running("p")
+	stop()
+
+	fail.Store(true)
+	w.operate()
+	p.uses(10)
+	w.eventually("stored", func() bool { return w.archive.count(s, "agent.usage") == 1 })
+	fail.Store(false)
+	p.uses(1) // the flush after this one reads the counts again
+	w.eventually("counted while it runs", func() bool { return w.totals()["aaso_tokens_total a claude-a-1 input"] == 11 })
+	p.exit()
+	w.eventually("the end", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
+	w.clean()
+}
+
+// batches stands for a database that takes many counts in parts, and refuses the second once.
+type batches struct {
+	worker.Queue
+	calls, most *atomic.Int64
+}
+
+func (b batches) CountEvents(ctx context.Context, run metrics.Run, upTo int64, s metrics.RunState, samples []metrics.Sample) error {
+	b.most.Store(max(b.most.Load(), int64(len(samples))))
+	if len(samples) > 0 && b.calls.Add(1) == 2 {
+		return errors.New("the database is down")
+	}
+	return b.Queue.CountEvents(ctx, run, upTo, s, samples)
+}
+
+func TestManySamplesAreCountedInParts(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var fail atomic.Bool
+	var calls, most atomic.Int64
+	w.options = func(o *worker.Options) {
+		o.Queue = batches{uncounted{o.Queue, &fail, false}, &calls, &most}
+	}
+	stop := w.operate()
+	s, p := w.running("p")
+	stop()
+
+	fail.Store(true)
+	w.operate()
+	const n = 12000
+	for range n {
+		p.uses(1)
+	}
+	p.exit()
+	w.eventually("all of it archived", func() bool { return w.archive.count(s, "run.ended") == 1 })
+	fail.Store(false)
+	w.eventually("the end of the run", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
+	if got := w.totals()["aaso_tokens_total a claude-a-1 input"]; got != n {
+		t.Errorf("counted %v of %d", got, n)
+	}
+	// One event may carry a few samples past the limit.
+	if calls.Load() < 3 || most.Load() > 10100 {
+		t.Errorf("%d writes, the largest of %d samples", calls.Load(), most.Load())
+	}
+	w.clean()
+}

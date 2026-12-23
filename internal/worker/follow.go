@@ -177,7 +177,13 @@ func (c *chunk) flush() bool {
 			c.retry()
 			return false
 		}
+		stored := c.events[len(c.events)-1].Seq
 		c.events, c.size = nil, 0
+		if c.tally.lost {
+			if t, err := c.f.tallyOf(ctx, c.ref, stored, true); err == nil {
+				c.tally = t
+			}
+		}
 		if err := c.f.touch(ctx, c.ref, c.claude); err != nil {
 			slog.Warn("updating the Session failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
 		}
@@ -320,10 +326,10 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			break
 		}
 		if errors.Is(err, errNoCounts) {
-			// The pod may be gone before the database is back: its events come first, and
-			// Ended counts them from the archive.
+			// The pod may be gone before the database is back: its events come first. A later
+			// flush, or Ended, counts them from the archive.
 			slog.Warn("following without counting", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
-			t = &tally{}
+			t = &tally{lost: true}
 			break
 		}
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
