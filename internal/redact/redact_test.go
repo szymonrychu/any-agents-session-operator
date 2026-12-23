@@ -87,3 +87,11 @@ func TestNilRedactorIsNoop(t *testing.T) {
 		t.Fatal("nil redactor must not change text")
 	}
 }
+
+// A saved tool output can be JSON, where the value stands escaped as JSON.stringify writes it.
+func TestRedactMasksTheJSONForm(t *testing.T) {
+	r := New("first line\n\"two\" a\\b & c")
+	if got := r.Redact(`{"text":"is first line\n\"two\" a\\b & c."}`); got != `{"text":"is ***."}` {
+		t.Fatalf("got %s", got)
+	}
+}

@@ -3,6 +3,7 @@
 package redact
 
 import (
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
@@ -67,11 +68,26 @@ func (r *Redactor) Add(values ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, v := range values {
-		if len(v) >= MinValueLen && !contains(r.values, v) {
-			r.values = append(r.values, v)
+		if len(v) < MinValueLen {
+			continue
+		}
+		for _, form := range []string{v, inJSON(v)} {
+			if !contains(r.values, form) {
+				r.values = append(r.values, form)
+			}
 		}
 	}
 	sort.SliceStable(r.values, func(i, j int) bool { return len(r.values[i]) > len(r.values[j]) })
+}
+
+// inJSON is v as it stands inside a JSON string that claude wrote: a saved tool output can be
+// JSON. Claude does not escape <, > and &.
+func inJSON(v string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v) // a string always encodes
+	return strings.TrimSuffix(b.String(), "\n")[1 : b.Len()-2]
 }
 
 func contains(list []string, v string) bool {

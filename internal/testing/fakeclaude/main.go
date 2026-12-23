@@ -27,10 +27,12 @@
 //
 // Steps (first turn whose regex matches the prompt runs; default: reply "echo: <prompt>"):
 //
+//	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
+//	                               (an mcp__ tool: only the text of the result does; $FILE in s)
 //	{"write": {"file": f, "lines": [s]}}  appended to <session dir>/f, a .json file is replaced
 //	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
 //	{"on_term": s}   replied when SIGTERM ends the fake
@@ -78,12 +80,14 @@ const (
 )
 
 type step struct {
-	Text     *string  `json:"text"`
-	Thinking *string  `json:"thinking"`
-	Sleep    *float64 `json:"sleep"`
-	Print    *string  `json:"print"`
-	Exit     *int     `json:"exit"`
-	APIError *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
+	Text *string `json:"text"`
+	// AfterStop writes the record of Text that many seconds after the Stop hook has returned.
+	AfterStop float64  `json:"after_stop"`
+	Thinking  *string  `json:"thinking"`
+	Sleep     *float64 `json:"sleep"`
+	Print     *string  `json:"print"`
+	Exit      *int     `json:"exit"`
+	APIError  *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
 	// Background makes a tool step a background task running for that many seconds. It is listed
 	// in every Stop hook until then, and reports back with a task notification.
 	Background float64        `json:"background"`
@@ -809,6 +813,7 @@ func (f *fake) runOne(prompt string, spec turnSpec, submitHook bool) string {
 	}
 	last := ""
 	interrupted := false
+	var held []func() // records written once the Stop hook has returned
 steps:
 	for i, s := range spec.Steps {
 		select {
@@ -847,7 +852,9 @@ steps:
 			replied = true
 			last = *s.Text
 			line := assistant(map[string]any{"type": "text", "text": last})
-			if spec.LateFlush > 0 {
+			if after := time.Duration(s.AfterStop * float64(time.Second)); after > 0 {
+				held = append(held, func() { time.AfterFunc(after, func() { f.write(line) }) })
+			} else if spec.LateFlush > 0 {
 				time.AfterFunc(time.Duration(spec.LateFlush*float64(time.Second)), func() { f.write(line) })
 			} else {
 				f.write(line)
@@ -874,6 +881,9 @@ steps:
 		f.hook("Stop", map[string]any{"last_assistant_message": last, "stop_hook_active": false,
 			"background_tasks": f.running(), "session_crons": []any{}})
 		f.write(map[string]any{"type": "system", "subtype": "stop_hook_summary", "hookCount": 1})
+		for _, write := range held {
+			write()
+		}
 	}
 	f.emit("\r\n" + footerText + "\r\n")
 	return f.next(spec)
@@ -923,6 +933,16 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 		_ = os.MkdirAll(filepath.Dir(path), 0o755)
 		_ = os.WriteFile(path, []byte(s.Persisted), 0o600)
 		line["toolUseResult"] = map[string]any{"persistedOutputPath": path}
+		if strings.HasPrefix(s.Tool, "mcp__") { // only the text of the result names the file
+			line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": id,
+				"content": "<persisted-output>\nOutput too large (60KB). Full output saved to: " + path + "\n\nPreview (first 2KB):\n" + result + "\n...\n</persisted-output>"}}}
+			line["toolUseResult"] = []any{map[string]any{"type": "text", "text": result}}
+			if strings.Contains(result, "$FILE") { // the result is the whole text, $FILE the file's path
+				text := strings.Replace(result, "$FILE", path, 1)
+				line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": text}}}
+				line["toolUseResult"] = text
+			}
+		}
 	}
 	f.write(line)
 	event, key := "PostToolUse", "tool_response"
