@@ -72,15 +72,14 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 		client: c, blank: func() *v1alpha1.AgentMcpServer { return &v1alpha1.AgentMcpServer{} },
 		conditions: func(o *v1alpha1.AgentMcpServer) *[]metav1.Condition { return &o.Status.Conditions },
 		check: func(_ context.Context, o *v1alpha1.AgentMcpServer) error {
-			_, err := render.ClusterHosts([]*v1alpha1.AgentMcpServer{o}, nil)
-			return err
+			return render.ValidateMcpServer(o)
 		},
 	}
 	egresses := accepted[*v1alpha1.AgentHttpEgress]{
 		client: c, blank: func() *v1alpha1.AgentHttpEgress { return &v1alpha1.AgentHttpEgress{} },
 		conditions: func(o *v1alpha1.AgentHttpEgress) *[]metav1.Condition { return &o.Status.Conditions },
 		check: func(_ context.Context, o *v1alpha1.AgentHttpEgress) error {
-			_, err := render.ClusterHosts(nil, []*v1alpha1.AgentHttpEgress{o})
+			_, err := render.ClusterHosts([]*v1alpha1.AgentHttpEgress{o})
 			return err
 		},
 	}

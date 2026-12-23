@@ -49,6 +49,8 @@ type Input struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// Gateway serves the MCP servers; a run without any needs none.
+	Gateway Gateway
 }
 
 // Objects of one run. PVCs outlive it.
@@ -58,8 +60,10 @@ type Objects struct {
 	AgentConfig *corev1.ConfigMap
 	CACert      *corev1.ConfigMap
 	CASecret    *corev1.Secret
-	Policy      *unstructured.Unstructured
-	PVCs        []*corev1.PersistentVolumeClaim
+	// KeySecret holds the gateway key of the run; nil without MCP servers.
+	KeySecret *corev1.Secret
+	Policy    *unstructured.Unstructured
+	PVCs      []*corev1.PersistentVolumeClaim
 }
 
 // RunName names the Job and the policy of a run and prefixes its other objects. The piece of
@@ -77,6 +81,7 @@ const (
 	SuffixAgentConfig = "-agent"
 	SuffixCACert      = "-ca-cert"
 	SuffixCASecret    = "-ca"
+	SuffixMCPKey      = "-mcp"
 )
 
 // Run renders the objects of run in.Run of in.Session. Errors name the field that is refused.
@@ -88,7 +93,12 @@ func Run(in Input) (Objects, error) {
 	if err := validateMounts(in); err != nil {
 		return out, fmt.Errorf("session %s: %w", in.Session.Name, err)
 	}
-	egress, err := compileEgress(in.MCPServers, in.Egresses)
+	keySecret, gateway, err := in.gateway()
+	if err != nil {
+		return out, err
+	}
+	out.KeySecret = keySecret
+	egress, err := compileEgress(in.Egresses, gateway...)
 	if err != nil {
 		return out, err
 	}
@@ -96,7 +106,7 @@ func Run(in Input) (Objects, error) {
 	if err != nil {
 		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
 	}
-	mcp, err := mcpConfig(in.MCPServers)
+	mcp, err := in.mcpConfig()
 	if err != nil {
 		return out, err
 	}

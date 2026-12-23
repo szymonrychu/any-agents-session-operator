@@ -17,6 +17,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -48,6 +49,7 @@ type Options struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	Gateway           render.Gateway
 
 	// Namespaces the manager is limited to; empty means all.
 	Namespaces []string
@@ -114,6 +116,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		OperatorNamespace: o.OperatorNamespace,
 		OperatorLabels:    o.OperatorLabels,
 		ProxyImage:        o.ProxyImage,
+		Gateway:           o.Gateway,
 		StartTimeout:      o.StartTimeout,
 		Workers:           o.SessionWorkers,
 		Finalizers:        []string{cleanupFinalizer},

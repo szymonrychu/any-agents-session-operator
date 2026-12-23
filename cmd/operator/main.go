@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
@@ -55,6 +58,7 @@ func runController(args []string) error {
 	proxyImage := flags.String("proxy-image", render.DefaultProxyImage, "iron-proxy image of the sidecar")
 	selector := flags.String("operator-labels", "app.kubernetes.io/name=any-agents-session-operator",
 		"labels of the operator's pods; only they may reach session pods")
+	gatewayService := flags.String("mcp-gateway", "", "<service>:<port> of the MCP gateway in the operator's namespace")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to manage; empty manages all")
 	maxSessions := flags.Int("max-sessions", 10, "running Sessions overall, 0 for no limit")
 	startTimeout := flags.Duration("start-timeout", 10*time.Minute, "a run not Running by then fails, 0 waits for ever")
@@ -76,6 +80,10 @@ func runController(args []string) error {
 	operatorLabels, err := labels.ConvertSelectorToLabelsMap(*selector)
 	if err != nil || len(operatorLabels) == 0 {
 		return fmt.Errorf("operator-labels: want key=value pairs, got %q", *selector)
+	}
+	gateway, err := mcpGateway(*gatewayService, os.Getenv("MCP_GATEWAY_KEY"))
+	if err != nil {
+		return err
 	}
 	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 
@@ -120,6 +128,7 @@ func runController(args []string) error {
 		worker.Setup(mgr, worker.Options{
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{},
 			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
+			Gateway:    gateway,
 			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
 			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
@@ -130,4 +139,20 @@ func runController(args []string) error {
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+// mcpGateway is where runs reach the MCP servers; without a Service none can.
+func mcpGateway(service, key string) (render.Gateway, error) {
+	if service == "" {
+		return render.Gateway{}, nil
+	}
+	name, port, err := net.SplitHostPort(service)
+	number, perr := strconv.ParseUint(port, 10, 16)
+	if err != nil || perr != nil || name == "" || number == 0 {
+		return render.Gateway{}, fmt.Errorf("mcp-gateway: want <service>:<port>, got %q", service)
+	}
+	if len(key) < mcpkey.MinSecretLen {
+		return render.Gateway{}, fmt.Errorf("MCP_GATEWAY_KEY: want at least %d characters", mcpkey.MinSecretLen)
+	}
+	return render.Gateway{Service: name, Port: int32(number), Key: []byte(key)}, nil
 }
