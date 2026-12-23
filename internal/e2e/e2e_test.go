@@ -260,7 +260,7 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"WRAPPER_LISTEN=" + net.JoinHostPort(ip, "8080"), "WRAPPER_CLAUDE_BIN=" + k.claude,
 		"WRAPPER_WORKDIR=" + filepath.Join(dir, "work"), "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "config"),
 		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
-		"WRAPPER_EXIT_GRACE=2s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
+		"WRAPPER_STOP_GRACE=20s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -445,10 +445,14 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	})
 	var session string
 	eventually(t, "the session", func() bool {
-		session, _ = post("/v1/pools/"+ns+"/p/events", `{"id":"e1","prompt":"hello"}`)["session"].(string)
+		session, _ = post("/v1/messages", `{"namespace":"`+ns+`","pool":"p","id":"e1","text":"hello"}`)["session"].(string)
 		return session != ""
 	})
 	path := "/v1/sessions/" + ns + "/" + session
+	send := func(fields string) {
+		t.Helper()
+		post("/v1/messages", `{"namespace":"`+ns+`","session":"`+session+`",`+fields+`}`)
+	}
 	var res *http.Response
 	eventually(t, "the event stream", func() bool {
 		res, err = call(http.MethodGet, path+"/events", "")
@@ -477,7 +481,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	eventually(t, "the answer", answered("1", "echo: hello"))
 	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
 
-	post(path+"/messages", `{"id":"m1","text":"again"}`)
+	send(`"id":"m1","text":"again"`)
 	eventually(t, "the answer of the resumed run", answered("2", "echo: again"))
 	eventually(t, "the second idle exit", func() bool {
 		return phase() == v1alpha1.PhaseFinished &&
@@ -508,14 +512,14 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		t.Errorf("transcript: %s", saved)
 	}
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
-	post(path+"/messages", `{"id":"m2","text":"long job"}`)
+	send(`"id":"m2","text":"long job"`)
 	eventually(t, "the long turn", func() bool {
 		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "turn_started" && e.text == "long job" })
 	})
 	time.Sleep(2 * time.Second) // the tool is running
-	post(path+"/messages", `{"id":"m3","text":"later"}`)
+	send(`"id":"m3","text":"later"`)
 	time.Sleep(time.Second)
-	post(path+"/messages", `{"id":"m4","text":"now","lane":"interrupt"}`)
+	send(`"id":"m4","text":"now","lane":"interrupt"`)
 	asked := time.Now()
 	eventually(t, "the interrupt lane", func() bool {
 		res, err := call(http.MethodGet, path+"/messages", "")

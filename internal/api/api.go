@@ -94,7 +94,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		})
 	}
-	v1("POST /v1/pools/{ns}/{pool}/events", s.postEvent)
+	v1("POST /v1/messages", s.postMessage)
 	v1("GET /v1/pools/{ns}/{pool}/queue", s.getQueue)
 	v1("GET /v1/queue/{item}", s.getItem)
 	v1("PATCH /v1/queue/{item}", s.patchItem)
@@ -102,7 +102,6 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/sessions", s.listSessions)
 	v1("GET /v1/sessions/{ns}/{name}", s.getSession)
 	v1("DELETE /v1/sessions/{ns}/{name}", s.deleteSession)
-	v1("POST /v1/sessions/{ns}/{name}/messages", s.postMessage)
 	v1("GET /v1/sessions/{ns}/{name}/messages", s.getMessages)
 	v1("GET /v1/sessions/{ns}/{name}/events", s.getEvents)
 	v1("GET /v1/sessions/{ns}/{name}/transcript", s.getTranscript)
