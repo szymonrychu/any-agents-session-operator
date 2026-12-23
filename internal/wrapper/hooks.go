@@ -31,12 +31,16 @@ const (
 )
 
 // tail keeps the last hookKept bytes written to it.
-type tail struct{ b []byte }
+type tail struct {
+	b       []byte
+	dropped bool
+}
 
 func (t *tail) Write(p []byte) (int, error) {
 	t.b = append(t.b, p...)
 	if n := len(t.b) - hookKept; n > 0 {
 		t.b = append(t.b[:0], t.b[n:]...)
+		t.dropped = true
 	}
 	return len(p), nil
 }
@@ -119,6 +123,10 @@ func (r *Runtime) runHook(ctx context.Context, phase, file string, env []string)
 	}
 	// Redacted as a whole: a secret may span lines.
 	text := r.redactor.Redact(string(out.b))
+	if out.dropped {
+		// A secret cut at the head is not recognised: drop a margin it cannot reach beyond.
+		text = last(text, max(len(text)-hookText, 0))
+	}
 	if lines := strings.TrimSuffix(last(text, hookLog), "\n"); lines != "" {
 		for line := range strings.SplitSeq(lines, "\n") {
 			slog.Info("hook output", "phase", phase, "hook", name, "line", line)

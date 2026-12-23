@@ -909,7 +909,11 @@ func TestLifecycleHooksRunAroundClaude(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
 		ranLog = writeHooks(t, c, map[string]string{
 			"start-00-a": "echo token $MY_TOKEN; yes filler | head -c 100000; echo; echo token $MY_TOKEN; echo the end",
-			"stop-00-a":  "exit 3",
+			// The secret lies across the head of the kept output, and masking the many after it
+			// leaves less than is reported.
+			"start-01-b": fmt.Sprintf(`printf %%s "$MY_TOKEN"; yes "$MY_TOKEN" | head -n 4800 | tr -d '\n'; head -c %d /dev/zero | tr '\0' x`,
+				hookKept-8-4800*len(secret)),
+			"stop-00-a": "exit 3",
 		})
 		workdir, c.ExitGrace = c.Workdir, time.Second
 		c.Env = append(c.Env, "MY_TOKEN="+secret)
@@ -921,6 +925,11 @@ func TestLifecycleHooksRunAroundClaude(t *testing.T) {
 	if len(out) > 17<<10 || !strings.HasSuffix(out, "the end\n") || strings.Contains(out, secret) {
 		t.Fatalf("output (%d bytes): %.200q", len(out), out)
 	}
+	cut := ev.wait(t, "cut hook", hookDone("start", "b"))
+	half := secret[len(secret)-8:]
+	if text, _ := cut.Data["text"].(string); strings.Contains(text, half) || strings.Contains(logs.String(), half) {
+		t.Errorf("a cut secret shows: %.100q", text)
+	}
 	ev.wait(t, "completed", typed("turn_completed"))
 	g.cancel()
 	stopped := ev.wait(t, "stop hook", hookDone("stop", "a"))
@@ -930,7 +939,7 @@ func TestLifecycleHooksRunAroundClaude(t *testing.T) {
 	if code := g.exitCode(); code != 0 {
 		t.Fatalf("a failing stop hook changed the exit code to %d", code)
 	}
-	if got := ran(ranLog); !slices.Equal(got, []string{"start-00-a", "stop-00-a"}) {
+	if got := ran(ranLog); !slices.Equal(got, []string{"start-00-a", "start-01-b", "stop-00-a"}) {
 		t.Fatalf("ran %v", got)
 	}
 	for _, dir := range ran(ranLog + ".pwd") {
