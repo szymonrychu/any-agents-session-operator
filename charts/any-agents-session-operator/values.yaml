@@ -123,12 +123,20 @@ crds:
   install: true
 
 # Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
-# pods. The MCP gateway admits the session pods of the listed namespaces, and
-# mcpGatewayMetricsFrom to its metrics port.
+# pods. The MCP gateway admits the session pods of the listed namespaces. The metrics port of
+# the controller and the gateway admits metricsFrom only.
 networkPolicy:
   enabled: false
   apiIngressFrom: []
-  mcpGatewayMetricsFrom: []
+  metricsFrom: []
+
+# A ServiceMonitor of the Prometheus Operator, whose CRD must be there, for the aaso_ metrics
+# of the controller and the gateway. labels: what your Prometheus selects ServiceMonitors by.
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
 
 # A CloudNativePG Cluster in the release namespace.
 cnpg:
