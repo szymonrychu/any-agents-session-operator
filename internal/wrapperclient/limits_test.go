@@ -58,13 +58,25 @@ func TestEndlessAnswersStayFlat(t *testing.T) {
 			}
 			return err
 		},
+		"subagents": func(c *wrapperclient.Client, to wrapperclient.Target) error {
+			body, err := c.Subagents(context.Background(), to)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = body.Close() }()
+			n, err := io.Copy(io.Discard, body)
+			if n > 4<<20 {
+				t.Errorf("subagents: %d bytes passed the limit", n)
+			}
+			return err
+		},
 	} {
 		prefix := "data: "
 		if name == "state" {
 			prefix = `{"state":"`
 		}
 		c, to := client(t, endless(prefix))
-		c.MaxTranscript = 4 << 20
+		c.MaxTranscript, c.MaxSubagents = 4<<20, 4<<20
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		err := call(c, to)

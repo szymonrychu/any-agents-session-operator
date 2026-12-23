@@ -1,7 +1,6 @@
 package worker_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,10 +127,16 @@ type memory struct {
 	failPuts int
 	// slow delays every append of events.
 	slow time.Duration
+	// down refuses the events of the session of this name; most is the largest refused append.
+	down string
+	most int
+	// past is added to the size of every run.
+	past      int64
+	subagents map[string]string // by session name
 }
 
 func newMemory() *memory {
-	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}}
+	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}, subagents: map[string]string{}}
 }
 
 func (a *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, id string, r io.Reader) error {
@@ -163,6 +168,17 @@ func (a *memory) AppendEvents(_ context.Context, k archive.SessionKey, run int, 
 	time.Sleep(slow)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if k.Name == a.down {
+		size := 0
+		for _, e := range events {
+			size += len(e.Data)
+		}
+		a.most = max(a.most, size)
+		return errors.New("s3 is down")
+	}
+	if len(events) > archive.MaxChunkEvents || events[len(events)-1].Seq-events[0].Seq != int64(len(events)-1) {
+		a.broken = append(a.broken, fmt.Sprintf("%s: append of %d events from seq %d", k.Name, len(events), events[0].Seq))
+	}
 	for _, e := range events {
 		e.Run = run
 		if (e.Seq == archive.RunCompleteSeq || e.Seq == archive.OperatorSeq) && slices.ContainsFunc(a.events[k], func(have archive.Event) bool {
@@ -191,6 +207,29 @@ func (a *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 			}
 		}
 	}
+}
+
+func (a *memory) LastSeq(_ context.Context, k archive.SessionKey, run int) (seq, size int64, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	size = a.past
+	for _, e := range a.events[k] {
+		if e.Run == run && e.Seq != archive.RunCompleteSeq {
+			seq, size = max(seq, e.Seq), size+int64(len(e.Data))
+		}
+	}
+	return seq, size, nil
+}
+
+func (a *memory) PutSubagents(_ context.Context, k archive.SessionKey, _ int, r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.subagents[k.Name] = string(raw)
+	return nil
 }
 
 func (a *memory) Delete(_ context.Context, k archive.SessionKey) error {
@@ -310,9 +349,17 @@ type pod struct {
 	bootFails bool
 	// stuck keeps an exiting pod from saying that it ended.
 	stuck bool
+	// subagents is what the pod packs; hangs never ends that download. savedWith is what the
+	// archive had of it when the operator said it has everything.
+	subagents, savedWith string
+	hangs                bool
+	// deaf fails every POST /v1/saved.
+	deaf bool
 	// ended is the seq of the run.ended event, savedSeq what the operator said it has.
 	ended, savedSeq uint64
 	saved           chan struct{}
+	// wrote counts the bytes of the event stream that left the pod.
+	wrote atomic.Int64
 }
 
 func (p *pod) stateOf(id string) string {
@@ -596,9 +643,26 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(202, map[string]any{"disposition": "started", "turn_id": "t-" + in.ID,
 				"state": p.stateOf(in.ID), "confirmed": p.stateOf(in.ID) == "confirmed"})
 		}
+	case "GET /v1/subagents":
+		files, hangs := p.subagents, p.hangs
+		p.mu.Unlock()
+		switch {
+		case hangs:
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case files == "":
+			reply(404, map[string]string{"error": "no_subagents"})
+		default:
+			_, _ = io.WriteString(w, files)
+		}
+		return
 	case "POST /v1/saved":
 		var in struct{ Seq uint64 }
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if p.deaf {
+			reply(500, map[string]string{"error": "deaf"})
+			break
+		}
 		if p.ended == 0 || in.Seq < p.ended {
 			reply(409, map[string]string{"error": "not_ended"})
 			break
@@ -606,6 +670,9 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.c.archive.holds(p.c.t, p.session, p.run, p.ended, p.transcript)
 		if p.savedSeq == 0 {
 			close(p.saved)
+			p.c.archive.mu.Lock()
+			p.savedWith = p.c.archive.subagents[p.session]
+			p.c.archive.mu.Unlock()
 		}
 		p.savedSeq = in.Seq
 	case "GET /v1/events":
@@ -628,15 +695,20 @@ func (p *pod) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	for {
 		p.mu.Lock()
-		var out bytes.Buffer
-		for ; next < len(p.events); next++ {
-			e := p.events[next]
-			fmt.Fprintf(&out, "id: %d\nevent: %s\ndata: %s\n\n", e.id, e.kind, e.data)
-		}
+		pending := p.events[min(next, len(p.events)):]
 		changed, exited := p.changed, p.exited
 		p.mu.Unlock()
+		// One at a time, as a wrapper: a follower that stops reading stops the writes.
+		for _, e := range pending {
+			n, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.id, e.kind, e.data)
+			if err != nil {
+				return
+			}
+			p.wrote.Add(int64(n))
+			next++
+		}
 		sent := next
-		if _, err := w.Write(out.Bytes()); err != nil || flush.Flush() != nil || exited {
+		if flush.Flush() != nil || exited {
 			return
 		}
 		p.mu.Lock()

@@ -38,6 +38,7 @@ const (
 	maxLine   = 1 << 20
 
 	defaultMaxTranscript   = 256 << 20
+	defaultMaxSubagents    = 256 << 20
 	defaultCallTimeout     = time.Minute
 	defaultTransferTimeout = 5 * time.Minute
 	// defaultIdleTimeout is three heartbeats of the wrapper.
@@ -81,6 +82,9 @@ var direct = &http.Client{Transport: &http.Transport{
 
 // ErrNoTranscript means the wrapper has none yet.
 var ErrNoTranscript = errors.New("no transcript")
+
+// ErrNoSubagents means the run has no subagent files.
+var ErrNoSubagents = errors.New("no subagent files")
 
 // Error is a refusal of the wrapper.
 type Error struct {
@@ -156,7 +160,10 @@ type Client struct {
 	Port int
 	// MaxTranscript bounds a downloaded transcript (256 MiB).
 	MaxTranscript int64
-	// CallTimeout bounds a small call (1m), TransferTimeout a transcript either way (5m).
+	// MaxSubagents bounds the downloaded subagent files (256 MiB).
+	MaxSubagents int64
+	// CallTimeout bounds a small call (1m), TransferTimeout a transcript either way or the
+	// subagent files (5m).
 	CallTimeout, TransferTimeout time.Duration
 	// IdleTimeout ends an event stream that says nothing, heartbeats included (45s).
 	IdleTimeout time.Duration
@@ -297,7 +304,7 @@ func (c *Client) Saved(ctx context.Context, to Target, seq uint64) error {
 	return c.call(ctx, http.MethodPost, to, "/v1/saved", map[string]uint64{"seq": seq}, nil)
 }
 
-// download is a transcript body with its limits.
+// download is a file of the pod with its limits.
 type download struct {
 	io.ReadCloser
 	left   int64
@@ -310,7 +317,7 @@ func (d *download) Read(p []byte) (int, error) {
 	}
 	n, err := d.ReadCloser.Read(p)
 	if int64(n) > d.left {
-		return int(d.left), violation("transcript above its limit")
+		return int(d.left), violation("download above its limit")
 	}
 	d.left -= int64(n)
 	return n, err
@@ -324,18 +331,30 @@ func (d *download) Close() error {
 // Transcript returns the current transcript (JSONL) and its session id. Reading it fails past
 // MaxTranscript and TransferTimeout.
 func (c *Client) Transcript(ctx context.Context, to Target) (io.ReadCloser, string, error) {
+	body, header, err := c.fetch(ctx, to, "/v1/transcript", cmp.Or(c.MaxTranscript, defaultMaxTranscript), ErrNoTranscript)
+	return body, header.Get(sessionHeader), err
+}
+
+// Subagents returns the files of the run's subagents as a gzipped tar. Reading it fails past
+// MaxSubagents and TransferTimeout.
+func (c *Client) Subagents(ctx context.Context, to Target) (io.ReadCloser, error) {
+	body, _, err := c.fetch(ctx, to, "/v1/subagents", cmp.Or(c.MaxSubagents, defaultMaxSubagents), ErrNoSubagents)
+	return body, err
+}
+
+// fetch downloads at most limit bytes of path; none is the error of a 404.
+func (c *Client) fetch(ctx context.Context, to Target, path string, limit int64, none error) (io.ReadCloser, http.Header, error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(c.TransferTimeout, defaultTransferTimeout))
-	res, err := c.do(ctx, http.MethodGet, to, "/v1/transcript", nil, nil)
+	res, err := c.do(ctx, http.MethodGet, to, path, nil, nil)
 	if err != nil {
 		cancel()
 		var refusal *Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
-			return nil, "", ErrNoTranscript
+			return nil, nil, none
 		}
-		return nil, "", err
+		return nil, nil, err
 	}
-	body := &download{ReadCloser: res.Body, left: cmp.Or(c.MaxTranscript, defaultMaxTranscript), cancel: cancel}
-	return body, res.Header.Get(sessionHeader), nil
+	return &download{ReadCloser: res.Body, left: limit, cancel: cancel}, res.Header, nil
 }
 
 // check refuses what a wrapper never sends; after is the seq the stream is past.

@@ -32,8 +32,11 @@ import (
 )
 
 const (
-	chunkEvents = 200
-	chunkAge    = 5 * time.Second
+	// chunkBytes closes a chunk early: full events would not fit the operator's memory.
+	chunkBytes = 4 << 20
+	chunkAge   = 5 * time.Second
+	// maxRunBytes of events a run archives before what an agent writes without end is dropped.
+	maxRunBytes = 2 << 30
 	// drainAfter is how long the stream of an ended pod may still take.
 	drainAfter  = 5 * time.Second
 	reconnect   = 500 * time.Millisecond
@@ -148,8 +151,13 @@ type chunk struct {
 	ref    controller.SessionRef
 	mu     sync.Mutex
 	events []archive.Event
+	// size is the bytes of events, total those of the whole run.
+	size   int
+	total  int64
 	claude string
 	timer  *time.Timer
+	// next found no room before the stream ended.
+	next *archive.Event
 }
 
 // flush archives the events in order; on failure they stay for the next try.
@@ -170,17 +178,41 @@ func (c *chunk) flush() bool {
 		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
 		return false
 	}
-	c.events = nil
+	c.events, c.size = nil, 0
 	if err := c.f.touch(ctx, c.ref, c.claude); err != nil {
 		slog.Warn("updating the Session failed", "namespace", c.ref.Namespace, "session", c.ref.Name, "run", c.ref.Run, "err", err)
 	}
 	return true
 }
 
-func (c *chunk) add(e archive.Event) {
+func (c *chunk) full() bool {
+	return len(c.events) >= archive.MaxChunkEvents || c.size >= chunkBytes
+}
+
+// takes tells whether e may join the chunk.
+func (c *chunk) takes(e archive.Event) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.events)
+	return n == 0 || !c.full() && e.Seq == c.events[n-1].Seq+1
+}
+
+// add puts e in the chunk. While a chunk that takes no more cannot be stored it waits, so the
+// stream of this pod stops and its ring fills. When ctx ends first, e is kept as next.
+func (c *chunk) add(ctx context.Context, e archive.Event) bool {
+	for !c.takes(e) && !c.flush() {
+		select {
+		case <-ctx.Done():
+			c.next = &e
+			return false
+		case <-time.After(reconnect):
+		}
+	}
 	c.mu.Lock()
 	c.events = append(c.events, e)
-	full := len(c.events) >= chunkEvents
+	c.size += len(e.Data)
+	c.total += int64(len(e.Data))
+	full := c.full()
 	if c.timer == nil {
 		c.timer = time.AfterFunc(chunkAge, func() { c.flush() })
 	}
@@ -188,27 +220,53 @@ func (c *chunk) add(e archive.Event) {
 	if full {
 		c.flush()
 	}
+	return true
 }
 
-// lastSeq is the last archived event of the run, following goes on after it, and whether that
-// one ended the run.
-func (f *follower) lastSeq(ctx context.Context, ref controller.SessionRef) (uint64, bool, error) {
-	var last uint64
-	ended := false
-	for e, err := range f.Archive.Events(ctx, key(ref), archive.Cursor{Run: int(ref.Run)}) {
+// drops tells whether an event of this type is left out: the run is past its limit and the agent
+// could write such events without end. Its seq is then missing, a gap to whoever reads.
+func (c *chunk) drops(kind string) bool {
+	return c.total >= maxRunBytes && (strings.HasPrefix(kind, "agent.") ||
+		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent."))
+}
+
+// lastSeq is the last archived event of the run, following goes on after it, the bytes of the
+// run's events, and whether that last one ended the run.
+func (f *follower) lastSeq(ctx context.Context, ref controller.SessionRef) (uint64, int64, bool, error) {
+	seq, size, err := f.Archive.LastSeq(ctx, key(ref), int(ref.Run))
+	if err != nil || seq == 0 {
+		return 0, size, false, err
+	}
+	// The first event past the one before it is the last: only its chunk is read.
+	for e, err := range f.Archive.Events(ctx, key(ref), archive.Cursor{Run: int(ref.Run), Seq: seq - 1}) {
 		if err != nil {
-			return 0, false, err
-		}
-		if e.Run != int(ref.Run) || e.Seq == archive.RunCompleteSeq {
-			continue
+			return 0, 0, false, err
 		}
 		var data struct{ Type events.Type }
 		if err := json.Unmarshal(e.Data, &data); err != nil {
-			return 0, false, err
+			return 0, 0, false, err
 		}
-		last, ended = uint64(e.Seq), data.Type == events.RunEnded
+		return uint64(seq), size, data.Type == events.RunEnded, nil
 	}
-	return last, ended, nil
+	return uint64(seq), size, false, nil
+}
+
+// saveSubagents stores the files of the subagents of a run that ended, while its pod still waits
+// to be told that it is saved. The events hold their content, so a failure holds nothing up.
+func (f *follower) saveSubagents(ctx context.Context, ref controller.SessionRef, to wrapperclient.Target) {
+	ctx, cancel := context.WithTimeout(ctx, f.SubagentTimeout)
+	defer cancel()
+	body, err := f.Wrapper.Subagents(ctx, to)
+	if errors.Is(err, wrapperclient.ErrNoSubagents) {
+		return
+	}
+	if err == nil {
+		defer func() { _ = body.Close() }()
+		err = f.Archive.PutSubagents(ctx, key(ref), int(ref.Run), body)
+	}
+	if err != nil {
+		slog.Warn("saving the subagent files failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+	}
 }
 
 func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip string, now <-chan struct{}) {
@@ -221,15 +279,15 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			return true
 		}
 	}
-	last, ended, err := f.lastSeq(ctx, ref)
+	last, size, ended, err := f.lastSeq(ctx, ref)
 	for err != nil {
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		if !wait() {
 			return
 		}
-		last, ended, err = f.lastSeq(ctx, ref)
+		last, size, ended, err = f.lastSeq(ctx, ref)
 	}
-	c := &chunk{f: f, ref: ref}
+	c := &chunk{f: f, ref: ref, total: size}
 	history := &history{f: f, ref: ref, to: to, stale: last > 0}
 	defer history.drop()
 	saving, stopSaving := context.WithCancel(ctx)
@@ -246,18 +304,21 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 		fetched := history.fetch(ctx)
 		history.note(fetched)
 		history.mu.Unlock()
-		if e != nil {
-			c.add(*e)
-		}
+		added := e == nil || c.add(ctx, *e)
 		flushed := c.flush()
 		history.mu.Lock()
 		defer history.mu.Unlock()
 		stored := history.store(ctx)
 		history.note(stored)
-		return fetched == nil && flushed && stored == nil
+		return fetched == nil && added && flushed && stored == nil
 	}
-	// saved lets an ended pod go.
-	release := func(seq uint64) {
+	// release lets an ended pod go.
+	release := func(seq uint64, saved bool) {
+		// The last moment the pod is sure to be there.
+		f.saveSubagents(ctx, ref, to)
+		if !saved {
+			return
+		}
 		if err := f.Wrapper.Saved(ctx, to, seq); err != nil {
 			slog.Warn("telling the pod that it is saved failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		}
@@ -265,9 +326,7 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	// An operator that restarted may have archived the end without telling the pod.
 	if ended {
 		history.changed()
-		if settle(nil) {
-			release(last)
-		}
+		release(last, settle(nil))
 	}
 	handle := func(e wrapperclient.Event) error {
 		var data struct {
@@ -305,23 +364,27 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			c.claude = data.ClaudeSessionID
 			c.mu.Unlock()
 		}
+		if c.drops(e.Type) {
+			return nil
+		}
 		event := archive.Event{Run: int(ref.Run), Seq: int64(seq), Data: e.Data}
 		switch events.Type(e.Type) {
 		case events.TurnStarted:
 			history.changed()
+			c.add(ctx, event)
 		case events.RunEnded:
 			// Claude may have written on while it ended, turn or none.
 			history.changed()
 			ended = true
-			if settle(&event) {
-				release(seq)
-			}
-			return nil
+			release(seq, settle(&event))
 		case events.RunClosing, events.TurnCompleted, events.TurnFailed, events.TurnInterrupted:
 			settle(&event)
-			return nil
+		default:
+			c.add(ctx, event)
 		}
-		c.add(event)
+		if c.next != nil {
+			return ctx.Err() // no more: saveEnd stores what is in hand
+		}
 		return nil
 	}
 	for {
@@ -346,8 +409,19 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 
 // saveEnd is the last save of a run. The pod may be gone by now; the events in hand must not be.
 func (f *follower) saveEnd(c *chunk) {
-	for !c.flush() && f.ctx.Err() == nil {
-		time.Sleep(reconnect)
+	for {
+		if c.flush() {
+			next := c.next
+			if next == nil {
+				return
+			}
+			c.next = nil
+			c.add(f.ctx, *next)
+		} else if f.ctx.Err() != nil {
+			return
+		} else {
+			time.Sleep(reconnect)
+		}
 	}
 }
 
