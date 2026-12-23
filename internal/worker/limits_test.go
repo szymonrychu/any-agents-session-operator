@@ -1,6 +1,7 @@
 package worker_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"runtime"
 	"slices"
@@ -21,12 +22,20 @@ func (p *pod) publish(kind string, n, size int) {
 	}
 }
 
-// count of the archived events of a session.
+// count of the archived events of a session. It parses none: that takes long for 100 MiB, under
+// the lock an append needs. The stand-in pod marshals a map, so the type is the last key.
 func (a *memory) count(session, kind string) (n int) {
-	types, _, _ := a.saved(session)
-	for _, t := range types {
-		if t == kind {
-			n++
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	suffix := []byte(`"type":"` + kind + `"}`)
+	for k, events := range a.events {
+		if k.Name != session {
+			continue
+		}
+		for _, e := range events {
+			if bytes.HasSuffix(e.Data, suffix) {
+				n++
+			}
 		}
 	}
 	return n
