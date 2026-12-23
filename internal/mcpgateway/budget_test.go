@@ -294,3 +294,51 @@ func TestAnswerThatDoesNotEnd(t *testing.T) {
 		})
 	}
 }
+
+// The idle GET streams of as many servers as an Agent may have leave room for calls.
+func TestIdleStreamsLeaveRoom(t *testing.T) {
+	const servers = 32
+	h := newHarness(t)
+	open := make(chan struct{}, servers)
+	h.mcp = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			open <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		empty(w)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	for range servers {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url+Path+"notes", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+h.token)
+		wg.Go(func() {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	for range servers {
+		<-open
+	}
+	if res := h.post(toolCall("items")); res.status != http.StatusOK {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestLongLineWithoutColon(t *testing.T) {
+	h := newHarness(t)
+	h.answer("text/event-stream", strings.Repeat("a", smallEvent+1)+"\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"after\"}\n\n")
+	if res := h.do(http.MethodGet, Path+"notes", nil); !strings.Contains(res.body, "after") {
+		t.Errorf("%+v", res)
+	}
+}

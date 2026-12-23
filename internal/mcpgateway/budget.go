@@ -29,7 +29,7 @@ const (
 	finishTimeout = time.Minute
 
 	// sessionCalls and sessionRequests bound what one Session has in flight.
-	sessionCalls    = 32
+	sessionCalls    = 128
 	sessionRequests = requestPool / 2
 
 	// smallEvent is the size up to which an event holds no share.

@@ -80,9 +80,6 @@ func readEvents(r io.Reader, h hooks, fn func(event) error) error {
 	// name ends the field name of the current line.
 	name := func() {
 		named = true
-		if len(field) > 0 {
-			begin()
-		}
 	}
 	space := false // a space right after the colon is not part of the value
 	// A byte order mark may start the stream.
@@ -130,6 +127,10 @@ func readEvents(r io.Reader, h hooks, fn func(event) error) error {
 			// Names that are longer than any known field stay unknown.
 			if room := 16 - len(field); room > 0 {
 				field = append(field, head[:min(room, len(head))]...)
+			}
+			// The event begins with the name, before any of it counts.
+			if len(field) > 0 {
+				begin()
 			}
 			if colon >= 0 {
 				name()
