@@ -21,7 +21,7 @@ import (
 func TestAllowedToolsKeepsEmptyApartFromUnset(t *testing.T) {
 	w := newWorld(t)
 	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("lists"), Spec: v1alpha1.AgentSpec{
-		Image: "img:1", McpServerRefs: []v1alpha1.McpServerRef{
+		Harness: v1alpha1.Harness{Image: "img:1"}, McpServerRefs: []v1alpha1.McpServerRef{
 			{Name: "all"}, {Name: "none", AllowedTools: &[]v1alpha1.ToolName{}},
 		},
 	}})

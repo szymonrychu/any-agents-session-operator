@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/settings"
@@ -17,20 +19,50 @@ import (
 const (
 	fileSettings = "managed-settings.json"
 	fileMCP      = "mcp.json"
+	// dirHooks holds the hooks below dirAgent.
+	dirHooks = "hooks"
 )
 
-// scriptFiles maps the file of each set script to its text. A text without a shebang is shell.
-func scriptFiles(s v1alpha1.Scripts) map[string]string {
-	out := map[string]string{}
-	for name, text := range map[string]string{"start": s.Start, "resume": s.Resume, "stop": s.Stop} {
-		if text != "" {
-			if !strings.HasPrefix(text, "#!") {
-				text = "#!/bin/sh\n" + text
+type hookList struct {
+	phase, field string
+	hooks        []v1alpha1.Hook
+}
+
+func hookLists(spec v1alpha1.AgentSpec) []hookList {
+	return []hookList{{"start", "startHooks", spec.StartHooks}, {"resume", "resumeHooks", spec.ResumeHooks}, {"stop", "stopHooks", spec.StopHooks}}
+}
+
+// hookFile is the name the wrapper sorts by, so that the hooks of a phase run in list order.
+func hookFile(phase string, i int, h v1alpha1.Hook) string {
+	return fmt.Sprintf("%s-%02d-%s", phase, i, h.Name)
+}
+
+// configVolume is /etc/aaso: the MCP list and the hooks of the run's ConfigMap, then the
+// hooks kept in ConfigMaps of the user.
+func configVolume(spec v1alpha1.AgentSpec, run string) corev1.Volume {
+	own := &corev1.ConfigMapProjection{
+		LocalObjectReference: corev1.LocalObjectReference{Name: run},
+		Items:                []corev1.KeyToPath{{Key: fileMCP, Path: fileMCP}},
+	}
+	sources := []corev1.VolumeProjection{{ConfigMap: own}}
+	for _, l := range hookLists(spec) {
+		for i, h := range l.hooks {
+			file := hookFile(l.phase, i, h)
+			item := corev1.KeyToPath{Key: file, Path: dirHooks + "/" + file}
+			if ref := h.ConfigMapRef; ref != nil {
+				item.Key = ref.Key
+				sources = append(sources, corev1.VolumeProjection{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: ref.Name}, Items: []corev1.KeyToPath{item},
+				}})
+				continue
 			}
-			out[name+".sh"] = text
+			own.Items = append(own.Items, item)
 		}
 	}
-	return out
+	// The wrapper executes the hooks.
+	return corev1.Volume{Name: volAgentConfig, VolumeSource: corev1.VolumeSource{
+		Projected: &corev1.ProjectedVolumeSource{Sources: sources, DefaultMode: ptr.To[int32](0o555)},
+	}}
 }
 
 // managedSettings merges the user's settings under the fixed ones of the wrapper.

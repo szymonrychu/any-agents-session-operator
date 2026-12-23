@@ -19,7 +19,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       shareProcessNamespace: false
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: 180
       imagePullSecrets:
       - name: registry-credentials
       nodeSelector:
@@ -66,6 +66,15 @@ spec:
         - {name: cred-model, mountPath: /creds/model, readOnly: true}
         - {name: cred-git, mountPath: /creds/git, readOnly: true}
         - {name: cred-gateway, mountPath: /creds/gateway, readOnly: true}
+      # The Agent's own, copied as they are; a sidecar restarts always.
+      - name: fetch
+        image: tools:1
+        command: ["fetch"]
+      - name: database
+        image: db:1
+        restartPolicy: Always
+        ports:
+        - {containerPort: 5432}
       containers:
       - name: agent
         image: ${IMAGE}
@@ -102,6 +111,9 @@ spec:
         - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
         - {name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1"}
         - {name: WRAPPER_IDLE_TIMEOUT, value: "${IDLE}"}
+        - {name: WRAPPER_HOOK_DIR, value: /etc/aaso/hooks}
+        - {name: WRAPPER_STOP_MESSAGE, value: "Wrap up."}
+        - {name: WRAPPER_STOP_GRACE, value: 3m0s}
         - {name: GIT_TERMINAL_PROMPT, value: "0"}
         - {name: GIT_CONFIG_COUNT, value: "1"}
         - {name: GIT_CONFIG_KEY_0, value: "http.https://github.com/.extraHeader"}
@@ -114,6 +126,7 @@ spec:
         - {name: ca-cert, mountPath: /etc/aaso-ca, readOnly: true}
         - {name: workspace, mountPath: /workspace}
         - {name: home, mountPath: /home/agent}
+        - {name: agent-config, mountPath: /etc/aaso, readOnly: true}
       volumes:
       - name: proxy-config
         configMap:
@@ -146,6 +159,20 @@ spec:
           defaultMode: 0440
           items:
           - {key: key, path: token}
+      - name: agent-config
+        projected:
+          defaultMode: 0555
+          sources:
+          - configMap:
+              name: s1-uid1-1-agent
+              items:
+              - {key: mcp.json, path: mcp.json}
+              - {key: start-00-clone, path: hooks/start-00-clone}
+              - {key: stop-00-push, path: hooks/stop-00-push}
+          - configMap:
+              name: shared-hooks
+              items:
+              - {key: pull.sh, path: hooks/resume-00-pull}
       - name: workspace
         emptyDir: {}
       - name: home
