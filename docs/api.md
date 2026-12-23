@@ -63,7 +63,8 @@ and there no method or path rule applies.
 `GET /v1/events?namespace=<ns>&session=<name>[&after=<run>.<seq>][&follow=false][&agent=main]`
 
 Each event has the id `<run>.<seq>`, its type as `event:` and one JSON object as `data:`. The
-stream starts with the history and follows the Session, also into later runs. Resume with
+stream starts with the history and follows the Session, also into later runs. The token is
+checked when the stream opens only: an open one goes on after the token changed. Resume with
 `Last-Event-ID` or `after`; the header wins. `follow=false` ends after what exists now.
 `agent=main` leaves out every event of a subagent (those with `agent_id`); they leave no gap,
 and a stream resumed by id neither misses nor repeats one. Another value of `agent` is 400.
@@ -76,7 +77,8 @@ One API copy serves at most 32 streams at once, at most 16 of them with the toke
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
 
 Every object has `type`, `id` and `run`, set by the API; a pod cannot choose them. Events of
-the pod and of the operator also have `time` (RFC 3339, UTC), those of the pod `seq`. Further
+the pod and of the operator also have `time` (RFC 3339, UTC; `run.complete` has none), those of
+the pod `seq`. Further
 fields are there only when they say something:
 
 | `type` | Fields |
@@ -106,7 +108,7 @@ fields are there only when they say something:
 | `agent.tool_use` | `tool_use_id`, `name`, `input`, `turn_id` |
 | `agent.tool_result` | `tool_use_id`, `name`, `text`, `is_error`, `turn_id` |
 | `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `turn_id` |
-| `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth` |
+| `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth`, `model` |
 | `gap` | `seq`, the last one lost |
 
 A record of the main agent outside a turn has no `turn_id`.
@@ -123,13 +125,15 @@ a child can show before the call that started it.
 ### What is cut or missing
 
 - An event is at most 768 KiB: the end of `text` is cut, a too large `input` becomes a string
-  with the start of its JSON, and `truncated` with `bytes`, the full size, say so.
+  with the start of its JSON, and `truncated` with `bytes`, the full size, say so. An
+  `agent.tool_result` whose whole output could not be read has `truncated` without `bytes`.
+- The `text` of `hook.finished` is the last 16 KiB of the hook's output.
 - A failed command keeps about 10,000 characters: Claude Code stores no more.
 - `agent.thinking` is a summary of the thinking, and is there only when the model thinks.
 - A run that sends more than 2 GiB loses its later `agent.*`, `user.*` and `subagent.*`
   events, which show as a `gap`.
-- The files of subagents are saved at the end of a run only; a killed pod loses them. Their
-  events up to then are in the log.
+- The files of subagents are saved at the end of a run only; a killed pod loses them, and so
+  can a save that takes more than 15s. Their events up to then are in the log.
 - The log is a record of what Claude wrote, not proof against an agent that edits its own
   files.
 
