@@ -54,7 +54,7 @@ type Options struct {
 
 // Gateway serves the MCP requests of session pods.
 type Gateway struct {
-	kube              client.Client
+	kube, direct      client.Client
 	key               []byte
 	serviceNamespaces map[string]bool
 	logins            *logins
@@ -70,7 +70,7 @@ type Gateway struct {
 // New returns a Gateway.
 func New(o Options) *Gateway {
 	g := &Gateway{
-		kube: o.Client, key: o.Key, closing: make(chan struct{}),
+		kube: o.Client, direct: o.Direct, key: o.Key, closing: make(chan struct{}),
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aaso_mcp_gateway_requests_total", Help: "Requests of session pods.",
 		}, []string{"method", "result"}),

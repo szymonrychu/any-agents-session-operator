@@ -134,6 +134,7 @@ func runGateway(args []string) error {
 	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Direct: direct, Key: key, ServiceNamespaces: serviceNamespaces})
 	server := &gatewayServer{listen: *listen, gateway: gateway}
 	if err := errors.Join(
+		mcpgateway.SetupDiscovery(mgr, gateway),
 		metrics.Registry.Register(gateway.Requests),
 		mgr.Add(server),
 		mgr.AddHealthzCheck("healthz", healthz.Ping),
