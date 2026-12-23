@@ -103,7 +103,7 @@ kubectl -n any-agents-session-operator port-forward svc/aaso-any-agents-session-
 auth() { printf 'Authorization: Bearer %s\n' "$(kubectl -n sessions get secret quickstart-pool-token -o jsonpath='{.data.token}' | base64 --decode)"; }
 api=http://127.0.0.1:8080/v1
 
-curl -sS -H @<(auth) -d '{"id":"hello-1","prompt":"Say hello"}' $api/pools/sessions/quickstart/events
+curl -sS -H @<(auth) -d '{"id":"hello-1","namespace":"sessions","pool":"quickstart","text":"Say hello"}' $api/messages
 name=$(curl -sS -H @<(auth) $api/sessions | jq -r '.sessions[0].name')   # empty for a moment
 curl -sN -H @<(auth) $api/sessions/sessions/$name/events                  # the answer: turn_completed
 ```

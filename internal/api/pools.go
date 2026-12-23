@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -31,50 +33,104 @@ func checkText(id, text string) error {
 	return nil
 }
 
-func (s *Server) postEvent(w http.ResponseWriter, r *http.Request, token string) error {
-	ctx, ns, pool := r.Context(), r.PathValue("ns"), r.PathValue("pool")
-	if err := s.allow(ctx, token, ns, pool); err != nil {
-		return err
-	}
-	if _, err := s.pool(ctx, ns, pool); err != nil {
-		return err
-	}
-	var body struct {
-		ID       string            `json:"id"`
-		Prompt   string            `json:"prompt"`
-		Priority int32             `json:"priority"`
-		Labels   map[string]string `json:"labels"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		return err
-	}
-	if err := checkText(body.ID, body.Prompt); err != nil {
-		return err
-	}
-	// The limits of the Session the labels end up in.
-	if len(body.Labels) > maxLabels {
+// messageRequest is a message for a pool, where it starts a Session, or for a Session.
+type messageRequest struct {
+	ID        string            `json:"id"`
+	Namespace string            `json:"namespace"`
+	Pool      string            `json:"pool"`
+	Session   string            `json:"session"`
+	Text      string            `json:"text"`
+	Priority  *int32            `json:"priority"`
+	Labels    map[string]string `json:"labels"`
+	Lane      queue.Lane        `json:"lane"`
+}
+
+type messageAnswer struct {
+	ID        string    `json:"id"` // the caller's
+	Duplicate bool      `json:"duplicate"`
+	State     string    `json:"state"`
+	Position  int       `json:"position"`
+	Session   string    `json:"session"`
+	Item      uuid.UUID `json:"item,omitzero"` // pool target only: what /v1/queue takes
+	Reason    string    `json:"reason,omitempty"`
+}
+
+// check refuses a request by its own content: nothing it says depends on what exists.
+func (m messageRequest) check() error {
+	name := m.Pool + m.Session
+	// A cache would read a "/" in a name as the namespace.
+	if (m.Pool == "") == (m.Session == "") || len(validation.IsDNS1123Subdomain(m.Namespace)) > 0 ||
+		len(validation.IsDNS1123Subdomain(name)) > 0 {
 		return errBadRequest
 	}
-	for k, v := range body.Labels {
+	if m.Pool != "" && m.Lane != "" || m.Session != "" && (m.Priority != nil || m.Labels != nil) {
+		return errBadRequest
+	}
+	if m.Lane != "" && m.Lane != queue.LaneRegular && m.Lane != queue.LaneInterrupt {
+		return errBadRequest
+	}
+	// The limits of the Session the labels end up in.
+	if len(m.Labels) > maxLabels {
+		return errBadRequest
+	}
+	for k, v := range m.Labels {
 		if len(k) > maxLabelBytes || len(v) > maxLabelBytes || strings.ContainsRune(k+v, 0) {
 			return errBadRequest
 		}
 	}
-	item, created, err := s.Queue.Enqueue(ctx, queue.Event{
-		Pool: queue.PoolRef{Namespace: ns, Name: pool}, DedupID: body.ID, Prompt: body.Prompt,
-		Priority: int(body.Priority), Labels: body.Labels,
-	})
+	return checkText(m.ID, m.Text)
+}
+
+func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, token string) error {
+	var body messageRequest
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	if err := body.check(); err != nil {
+		return err
+	}
+	send := s.toSession
+	if body.Pool != "" {
+		send = s.toPool
+	}
+	out, err := send(r.Context(), token, body)
 	if err != nil {
 		return err
 	}
-	out := map[string]any{
-		"item": item.ID, "position": item.Position, "session": item.Session.Name, "duplicate": !created,
-		"state": item.State,
-	}
-	if item.Reason != "" {
-		out["reason"] = item.Reason
-	}
 	return reply(w, http.StatusAccepted, out)
+}
+
+func (s *Server) toPool(ctx context.Context, token string, m messageRequest) (messageAnswer, error) {
+	if err := s.allow(ctx, token, m.Namespace, m.Pool); err != nil {
+		return messageAnswer{}, err
+	}
+	if _, err := s.pool(ctx, m.Namespace, m.Pool); err != nil {
+		return messageAnswer{}, err
+	}
+	var priority int32
+	if m.Priority != nil {
+		priority = *m.Priority
+	}
+	item, created, err := s.Queue.Enqueue(ctx, queue.Event{
+		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Prompt: m.Text,
+		Priority: int(priority), Labels: m.Labels,
+	})
+	return messageAnswer{ID: m.ID, Duplicate: !created, State: string(item.State), Position: item.Position,
+		Session: item.Session.Name, Item: item.ID, Reason: item.Reason}, err
+}
+
+func (s *Server) toSession(ctx context.Context, token string, m messageRequest) (messageAnswer, error) {
+	sess, err := s.sessionOf(ctx, token, m.Namespace, m.Session)
+	if err != nil {
+		return messageAnswer{}, err
+	}
+	lane := m.Lane
+	if lane == "" {
+		lane = queue.LaneRegular
+	}
+	msg, created, err := s.Queue.AddMessage(ctx, ref(sess), m.ID, m.Text, lane)
+	return messageAnswer{ID: m.ID, Duplicate: !created, State: string(msg.State),
+		Position: int(sess.Status.QueuePosition), Session: sess.Name, Reason: msg.Reason}, err
 }
 
 type itemView struct {

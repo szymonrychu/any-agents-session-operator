@@ -9,14 +9,13 @@ its pool, items and Sessions only; everything else answers 404. There are no que
 
 | Method and path | Does |
 |---|---|
-| `POST /v1/pools/{ns}/{pool}/events` | `{id, prompt, priority, labels}` to the queue. `id` dedupes. 202 `{item, position, session, duplicate, state}`; `session` is empty while it waits. |
+| `POST /v1/messages` | A message for a pool or a Session, see below. 202. |
 | `GET /v1/pools/{ns}/{pool}/queue` | `waiting` (with position), `running`, `counts`, `maxSessions`. |
 | `GET /v1/queue/{item}` | One item with `state` and `reason`. |
 | `PATCH /v1/queue/{item}` | `{"before": "<item>"}` or `{"first": true}`. 409 once claimed. |
 | `DELETE /v1/queue/{item}` | 204; 409 once claimed. |
 | `GET /v1/sessions?ns=&pool=&phase=` | `sessions`. |
 | `GET /v1/sessions/{ns}/{name}` | `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
-| `POST /v1/sessions/{ns}/{name}/messages` | `{id, text, lane}`, lane `next` or `interrupt`. 202 `{id, duplicate, state}`: stored, delivered later. |
 | `GET /v1/sessions/{ns}/{name}/messages` | `messages` with `state` (`pending`, `delivered`, `unconfirmed`), `turnId` and, when a message was closed without running, `reason`. |
 | `GET /v1/sessions/{ns}/{name}/events` | Server-sent events, see below. |
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |
@@ -25,6 +24,24 @@ its pool, items and Sessions only; everything else answers 404. There are no que
 | `DELETE /v1/sessions/{ns}/{name}` | 202, deletes the Session and, through its finalizer, its data. |
 | `GET /healthz`, `/readyz`, `/metrics` | No token. |
 
+## Messages
+
+`POST /v1/messages` takes `{id, namespace, text}` and exactly one target:
+
+| Target | Does | Further fields |
+|---|---|---|
+| `pool` | Queues the message; it starts a Session, with `text` as its prompt. | `priority`, `labels` |
+| `session` | Stores the message for the Session; it is delivered later. | `lane`: `next` (default) or `interrupt` |
+
+A field of the other target is 400. 202 answers `{id, duplicate, state, position, session}`,
+and `reason` when there is one. `id` is the caller's and dedupes: a repeat stores nothing and
+answers with `duplicate: true`.
+
+| Target | `state` | `session`, `position` |
+|---|---|---|
+| `pool` | Of the queue item: `queued`, `claimed`, `done`, `removed`. | `session` is empty while it waits; `position` is in the pool's queue, 0 once it left. The answer also has `item`, the id `/v1/queue` takes. |
+| `session` | Of the message: `pending`, `delivered`, `unconfirmed`. | The Session and its queue position, 0 when it does not wait. |
+
 Removing what a Session waits for: a Session created as a CR that never ran becomes
 `Finished` with the message `removed from the queue` (it is not deleted). A removed resume
 stays removed, and the messages sent before the removal stay pending. In both cases a newer
@@ -32,7 +49,7 @@ message queues the Session again.
 
 Refusals are `{"error": "<code>"}`. Unknown body fields are 400: a sender cannot choose
 MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
-with `aaso:` (400). `prompt` and `text` are at most 256 KiB (413);
+with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 
 ## What a Session can reach
@@ -55,8 +72,8 @@ A client that stops reading is disconnected.
 
 | What | Guarantee |
 |---|---|
-| Event of a pool (`id`) | One item and one Session; a repeat answers with the first, until 720h after its Session is gone. |
-| Message (`id`) | One message of its Session; a repeat stores nothing. |
+| Message to a pool (`id`) | One item and one Session; a repeat answers with the first, until 720h after its Session is gone. |
+| Message to a Session (`id`) | One message of its Session; a repeat stores nothing. |
 | Starting prompt | The first message of its Session, with the guarantees of a message. |
 | Message that is `pending` | Sent until Claude has recorded it. It stays `pending` until then; a pod that may have it is asked, the message is not typed twice. One typed during a long tool call waits for its end, and later messages wait behind it; the `interrupt` lane does not. |
 | Message that is `delivered` | Claude recorded it; a resumed conversation has it. If its run dies before the transcript is saved, it is `pending` again and runs again. |
@@ -108,7 +125,7 @@ resumes from older history` when the last transcript could not be saved.
 
 ## Items
 
-`GET /v1/queue/{item}` and the answer to a repeated event give the item's `state` (`queued`,
+`GET /v1/queue/{item}` and the answer to a repeated message to a pool give the item's `state` (`queued`,
 `claimed`, `done`, `removed`). `reason` is set when the operator removed it: `pool_deleted`,
 `namespace_not_watched` or `invalid_session`. Items of a pool that is not `Accepted` wait.
 
@@ -118,12 +135,12 @@ resumes from older history` when the last transcript could not be saved.
 API=https://operator.example
 AUTH="Authorization: Bearer $POOL_TOKEN"
 
-item=$(curl -sf -H "$AUTH" "$API/v1/pools/team/reviews/events" \
-  -d '{"id":"ticket-42","prompt":"Summarise the open tickets"}' | jq -r .item)
+MESSAGE='{"id":"ticket-42","namespace":"team","pool":"reviews","text":"Summarise the open tickets"}'
+
+item=$(curl -sf -H "$AUTH" "$API/v1/messages" -d "$MESSAGE" | jq -r .item)
 
 # The Session exists once the item leaves the queue: repeating the request returns its name.
-until session=$(curl -sf -H "$AUTH" "$API/v1/pools/team/reviews/events" \
-  -d '{"id":"ticket-42","prompt":"Summarise the open tickets"}' | jq -r .session) && [ -n "$session" ]; do
+until session=$(curl -sf -H "$AUTH" "$API/v1/messages" -d "$MESSAGE" | jq -r .session) && [ -n "$session" ]; do
   sleep 2
 done
 
