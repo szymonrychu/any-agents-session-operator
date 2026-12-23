@@ -47,7 +47,12 @@ How a prompt travels:
 - Through the MCP gateway a request is at most 4 MiB, an answer or an event of a server 8 MiB,
   and each holds at most 300000 values. An answer, or an event that has begun, has 60 seconds to
   end.
-- A session has at most 32 requests in flight at the gateway, and 32 MiB of request bodies.
+- A session has at most 128 requests in flight at the gateway, open streams included, and 32 MiB
+  of request bodies.
+- A server that sends a large answer very slowly can make small answers of other sessions wait
+  about twice the 60 seconds; nothing is lost.
+- A large request holds its share of the gateway until the tool answers. While a few sessions
+  fill it with calls to slow tools, others get 503 before their call is sent.
 - A busy gateway refuses a request with 503 before it sends it on; once sent, it waits. An answer
   that is left out for its size or time is an error that says the tool may already have run.
 - With the grant `ClientCredentials` each gateway copy holds its own token, so a login server
