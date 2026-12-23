@@ -1,5 +1,6 @@
 # An MCP server with a token, on top of quickstart.yaml. The token stays in the Secret my-mcp of
-# the Session namespace: the sidecar adds the header, the agent sees a placeholder.
+# the Session namespace: the sidecar adds the header, the agent sees a placeholder. Set the
+# wrapper image as in quickstart.yaml.
 apiVersion: any-agents.io/v1alpha1
 kind: AgentMcpServer
 metadata:
@@ -8,18 +9,28 @@ spec:
   # http carries a header only to a Service of the cluster; list its namespace in the chart's
   # serviceNamespaces.
   url: http://my-tools.tools.svc.cluster.local:8080/mcp
-  headers:
-    - name: Authorization
-      prefix: "Bearer "
-      secretKeyRef: {name: my-mcp, key: token}
+  # Sent as "Authorization: Bearer <value>".
+  auth:
+    token:
+      secretRef: {name: my-mcp, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: quickstart-mcp
+spec:
+  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.1.0
+  env:
+    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+  mcpServerRefs:
+    - name: my-tools
+  egressRefs: [anthropic]
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool
 metadata:
   name: quickstart-mcp
 spec:
-  agentRef: quickstart
-  mcpServerRefs: [my-tools]
-  egressRefs: [anthropic]
+  agentRef: quickstart-mcp
   maxSessions: 1
   accessTokenSecretRef: {name: quickstart-pool-token, key: token}

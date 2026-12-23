@@ -619,3 +619,23 @@ func TestCredentialsNeedTLSOutsideTheCluster(t *testing.T) {
 		t.Error("a credential over plain http left the cluster")
 	}
 }
+
+// Until there is a gateway the sidecar sends a token login, and no other kind.
+func TestMcpLogin(t *testing.T) {
+	in := goldenInput()
+	server := in.MCPServers[0]
+	server.Spec.Headers = []v1alpha1.McpHeader{{Name: "X-Name", Value: "plain"}}
+	server.Spec.Auth = &v1alpha1.McpAuth{Token: &v1alpha1.McpTokenAuth{SecretRef: secret("tools", "token")}}
+	out := mustRender(t, in)
+	if got := out.AgentConfig.Data["mcp.json"]; !strings.Contains(got, `"Authorization": "Bearer placeholder"`) ||
+		!strings.Contains(got, `"X-Name": "plain"`) {
+		t.Errorf("mcp.json: %s", got)
+	}
+	if got := out.ProxyConfig.Data["iron.yaml"]; !strings.Contains(got, "header: Authorization") {
+		t.Errorf("iron.yaml: %s", got)
+	}
+	server.Spec.Auth = &v1alpha1.McpAuth{UserPassword: &v1alpha1.McpUserPasswordAuth{}}
+	if _, err := render.Run(in); err == nil || !strings.Contains(err.Error(), "need the gateway") {
+		t.Errorf("userPassword: %v", err)
+	}
+}

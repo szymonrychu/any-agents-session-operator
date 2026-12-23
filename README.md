@@ -11,10 +11,11 @@ This project is not made, endorsed or supported by Anthropic.
 
 | Kind | What it says |
 |---|---|
-| `Agent` | what a session pod looks like: image, resources, environment, Claude settings |
-| `AgentMcpServer` | an MCP server, and the headers the sidecar adds to reach it |
+| `Agent` | what a session pod looks like: image, resources, environment, Claude settings; its MCP servers and egress |
+| `AgentMcpServer` | an MCP server, its login and extra headers |
+| `AgentMcpServerToolOverride` | another name or description for one tool of a server (not applied yet) |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
-| `SessionPool` | an Agent with its servers and egress, a limit of running sessions and an access token |
+| `SessionPool` | an Agent, mounts, a limit of running sessions and an access token |
 | `Session` | one conversation; the operator makes it from a prompt and runs it, again when needed |
 
 How a prompt travels:
@@ -33,7 +34,10 @@ How a prompt travels:
 - Injected tokens are not renewed. A token that expires stays expired until someone updates its
   Secret.
 - There are no per-tool limits for MCP servers: a session may call every tool of a server it is
-  given. Do not connect a server whose tools can do harm.
+  given. The `allowedTools` and `deniedTools` of an Agent are not enforced yet. Do not connect a
+  server whose tools can do harm.
+- Of the logins of an `AgentMcpServer` only `token` works yet: `userPassword` and `oidc` are
+  refused.
 - Who may write an `Agent` may set pod labels, and other NetworkPolicies of the cluster may trust
   those labels.
 - `serviceNamespaces` opens whole namespaces: MCP servers and egress rules may point at any
