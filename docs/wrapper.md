@@ -11,6 +11,7 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `next` or `interrupt` |
 | `GET /v1/messages/{id}` | the state of a message |
 | `POST /v1/interrupt` | stop the running turn |
+| `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `exited` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
 | `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
 
@@ -97,8 +98,21 @@ marked `truncated`.
 | 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever); the idle timeout does not run before the start |
 | 5 | `interrupted` | SIGTERM cut a running turn or a message short |
 
-The process keeps answering for `WRAPPER_EXIT_GRACE` (5s) before it exits. A turn may run as
-long as it likes unless `WRAPPER_TURN_MAX` (a duration, default `0`: off) says otherwise.
+A turn may run as long as it likes unless `WRAPPER_TURN_MAX` (a duration, default `0`: off) says
+otherwise.
+
+## Closing
+
+From the moment it closes (`exiting`), messages and interrupts are refused with 409. On SIGTERM,
+when claude was ready and `WRAPPER_STOP_MESSAGE` is set, that text is typed into the
+conversation on the interrupt lane, without an Escape, with the id `aaso:stop:<uuid>`. The
+wrapper waits for claude to record it and be ready again, or for a dialog or claude's end. Then
+it ends the turn that still runs and claude with its background work, runs the stop hooks,
+publishes `exited` and waits for `POST /v1/saved`.
+
+`WRAPPER_STOP_GRACE` (`180s`) is the time for all of that, G, counted from the signal: the message
+has until 2/3 G, the hooks until 8/9 G, `saved` until G minus 2s (G/15 when that is less). Without
+a message the hooks have 2/9 G and `saved` until G/3. Give the pod a grace period of G.
 
 ## What the operator accepts from a pod
 
@@ -133,9 +147,8 @@ failure ends the list and fails the boot; all of them together have `WRAPPER_HOO
 
 `stop` runs after claude stopped, on every exit of a process that was started, with
 `AASO_STOP_REASON` set to `idle_timeout`, `signal` or `failed`. Every one runs, and their
-failures change nothing else. All of them together have `WRAPPER_STOP_TIMEOUT` (`30s`): each gets
-the time left divided by the hooks left. Give the pod a grace period above the stop timeout plus
-`WRAPPER_EXIT_GRACE` plus 5s.
+failures change nothing else. All of them share the time until the end of the hooks (see
+Closing): each gets the time left divided by the hooks left.
 
 The output of a hook also goes to the log, one line per output line (`hook output` with `phase`,
 `hook` and `line`), redacted, the last 64 KiB at most.

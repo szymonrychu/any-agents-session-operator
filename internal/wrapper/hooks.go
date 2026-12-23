@@ -112,6 +112,10 @@ func (r *Runtime) runHook(ctx context.Context, phase, file string, env []string)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = pipeWait
+	// A stop hook's leftover processes may not eat the time of the hooks after it.
+	if deadline, ok := ctx.Deadline(); ok && phase == phaseStop {
+		cmd.WaitDelay = max(min(pipeWait, time.Until(deadline)/4), 10*time.Millisecond)
+	}
 	at := time.Now()
 	err := cmd.Run()
 	took := time.Since(at)

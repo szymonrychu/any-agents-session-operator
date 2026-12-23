@@ -30,6 +30,10 @@
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
+//	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
+//	{"on_term": s}   replied when SIGTERM ends the fake
+//	{"ignore_term": true}  SIGTERM and the loss of the terminal do not end it
+//	{"deaf": true}   the terminal is not read any more, so writes to it block
 //
 // A tool step runs its tool without a permission hook.
 //
@@ -50,11 +54,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -84,6 +90,10 @@ type step struct {
 	Result     string         `json:"result"`
 	Fail       bool           `json:"fail"`
 	Permission bool           `json:"permission"`
+	Spawn      bool           `json:"spawn"`
+	OnTerm     string         `json:"on_term"`
+	IgnoreTerm bool           `json:"ignore_term"`
+	Deaf       bool           `json:"deaf"`
 }
 
 type turnSpec struct {
@@ -162,6 +172,13 @@ type fake struct {
 	panel       atomic.Bool
 	wakeCh      chan struct{}
 	seq         int
+
+	deaf       atomic.Bool
+	termed     atomic.Bool // SIGTERM is handled: the end of the input does not end the fake
+	ignoreTerm atomic.Bool
+	termOnce   sync.Once
+	children   []*exec.Cmd // guarded by stateMu
+	lastWords  string      // guarded by stateMu
 }
 
 func main() {
@@ -292,6 +309,9 @@ func (f *fake) boot() error {
 				close(in)
 				return
 			}
+			if f.deaf.Load() {
+				select {}
+			}
 		}
 	}()
 	start := time.Now()
@@ -339,7 +359,51 @@ wait:
 		f.hook("SessionStart", map[string]any{"source": "startup"})
 	}
 	f.inputLoop(in)
+	if f.termed.Load() {
+		select {}
+	}
 	return nil
+}
+
+// onTerm takes over SIGTERM, and the SIGHUP of the terminal going away.
+func (f *fake) onTerm() {
+	f.termOnce.Do(func() {
+		f.termed.Store(true)
+		signals := make(chan os.Signal, 4)
+		signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP)
+		go func() {
+			for s := range signals {
+				if s != syscall.SIGTERM || f.ignoreTerm.Load() {
+					continue
+				}
+				f.stateMu.Lock()
+				children, words := f.children, f.lastWords
+				f.stateMu.Unlock()
+				for _, c := range children {
+					_ = c.Process.Kill()
+					_ = c.Wait()
+				}
+				if words != "" {
+					f.assistantLine(map[string]any{"type": "text", "text": words})
+				}
+				os.Exit(143)
+			}
+		}()
+	})
+}
+
+func (f *fake) spawn() {
+	f.onTerm()
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		f.log(map[string]any{"event": "spawn", "err": err.Error()})
+		return
+	}
+	f.stateMu.Lock()
+	f.children = append(f.children, cmd)
+	f.stateMu.Unlock()
+	f.log(map[string]any{"event": "spawn", "pid": cmd.Process.Pid})
 }
 
 // restore puts text back into the input box.
@@ -748,6 +812,18 @@ steps:
 		default:
 		}
 		switch {
+		case s.Spawn:
+			f.spawn()
+		case s.OnTerm != "":
+			f.onTerm()
+			f.stateMu.Lock()
+			f.lastWords = s.OnTerm
+			f.stateMu.Unlock()
+		case s.IgnoreTerm:
+			f.ignoreTerm.Store(true)
+			f.onTerm()
+		case s.Deaf:
+			f.deaf.Store(true)
 		case s.Exit != nil:
 			os.Exit(*s.Exit)
 		case s.Print != nil:

@@ -82,6 +82,7 @@ type broker struct {
 	max      int
 	maxBytes int
 	last     uint64
+	end      uint64        // seq of the exited event: nothing follows it
 	changed  chan struct{} // closed and replaced on every change
 	closed   bool
 }
@@ -93,7 +94,7 @@ func newBroker(max, maxBytes int) *broker {
 func (b *broker) publish(e Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed || b.end > 0 {
 		return
 	}
 	e.Seq, e.Time = b.last+1, time.Now().UTC().Format(timeFormat)
@@ -107,6 +108,9 @@ func (b *broker) publish(e Event) {
 		return
 	}
 	b.last++
+	if e.Type == eventExited {
+		b.end = b.last
+	}
 	b.items = append(b.items, item{id: b.last, kind: e.Type, data: data})
 	b.size += len(data)
 	for len(b.items) > 1 && (len(b.items) > b.max || b.size > b.maxBytes) {
@@ -135,6 +139,13 @@ func (b *broker) close() {
 		b.closed = true
 		b.wake()
 	}
+}
+
+// endSeq is the seq of the last event, 0 before it.
+func (b *broker) endSeq() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.end
 }
 
 func (b *broker) lastSeq() uint64 {

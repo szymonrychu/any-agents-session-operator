@@ -128,7 +128,7 @@ func (s *Server) Handle(event string, h Handler) {
 // Close stops the server, cancelling blocked requests.
 func (s *Server) Close() {
 	s.cancel()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		_ = s.srv.Close()

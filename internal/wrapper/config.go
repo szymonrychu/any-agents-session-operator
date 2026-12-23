@@ -17,14 +17,13 @@ const (
 	envPrefix          = "WRAPPER_"
 	defaultListen      = ":8080"
 	defaultIdleTimeout = time.Hour
-	defaultExitGrace   = 5 * time.Second
 
 	defaultStartTimeout   = 15 * time.Minute
 	defaultConfirmTimeout = 30 * time.Second
 
 	defaultBackgroundMax = 4 * time.Hour
 	defaultHookTimeout   = 10 * time.Minute
-	defaultStopTimeout   = 30 * time.Second
+	defaultStopGrace     = 180 * time.Second
 	defaultWorkdir       = "/workspace"
 	// projectDir pins where claude keeps the transcripts of the workdir.
 	projectDir = "workdir"
@@ -49,11 +48,13 @@ type Config struct {
 	// MCPConfig is a {"mcpServers":{...}} file passed to claude.
 	MCPConfig string
 	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
-	// hooks together, StopTimeout all stop hooks; 0 no limit.
-	HookDir                  string
-	HookTimeout, StopTimeout time.Duration
-	// ExitGrace keeps the events and the transcript readable after claude stopped.
-	ExitGrace time.Duration
+	// hooks together; 0 no limit.
+	HookDir     string
+	HookTimeout time.Duration
+	// StopMessage is typed to claude when the process is told to stop; empty types nothing.
+	StopMessage string
+	// StopGrace is the time the process has from then on; 0 is the default.
+	StopGrace time.Duration
 	// Env is claude's environment.
 	Env     []string
 	Timings session.Timings
@@ -85,6 +86,8 @@ func FromEnv(environ []string) (Config, error) {
 		RunID:     vars["WRAPPER_RUN_ID"],
 		MCPConfig: vars["WRAPPER_MCP_CONFIG"],
 		HookDir:   vars["WRAPPER_HOOK_DIR"],
+
+		StopMessage: vars["WRAPPER_STOP_MESSAGE"],
 	}
 	if cfg.ConfigDir == "" {
 		home, err := os.UserHomeDir()
@@ -98,14 +101,13 @@ func FromEnv(environ []string) (Config, error) {
 		fallback time.Duration
 	}{
 		"WRAPPER_IDLE_TIMEOUT":    {&cfg.IdleTimeout, defaultIdleTimeout},
-		"WRAPPER_EXIT_GRACE":      {&cfg.ExitGrace, defaultExitGrace},
+		"WRAPPER_STOP_GRACE":      {&cfg.StopGrace, defaultStopGrace},
 		"WRAPPER_START_TIMEOUT":   {&cfg.StartTimeout, defaultStartTimeout},
 		"WRAPPER_CONFIRM_TIMEOUT": {&cfg.ConfirmTimeout, defaultConfirmTimeout},
 		"WRAPPER_TURN_MAX":        {&cfg.Timings.TurnMax, 0},
 
 		"WRAPPER_BACKGROUND_MAX": {&cfg.BackgroundMax, defaultBackgroundMax},
 		"WRAPPER_HOOK_TIMEOUT":   {&cfg.HookTimeout, defaultHookTimeout},
-		"WRAPPER_STOP_TIMEOUT":   {&cfg.StopTimeout, defaultStopTimeout},
 	} {
 		*d.into = d.fallback
 		if v := vars[name]; v != "" {
