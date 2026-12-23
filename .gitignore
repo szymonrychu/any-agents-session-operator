@@ -5,3 +5,5 @@ dist/
 # Secret values for helmfile; scripts/make-secrets.sh writes it.
 secrets.yaml*
 !secrets.yaml.example
+.logs/
+.worktrees/

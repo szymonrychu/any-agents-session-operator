@@ -32,14 +32,14 @@ jobs:
         part: [controller, worker, services, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Tests with the race detector, no test may skip
         env:
           PART: ${{ matrix.part }}
+          # Here, not on the job: mise-action exports CGO_ENABLED=0 of mise.toml to the job.
+          CGO_ENABLED: "1"
         run: |
           set -o pipefail
           case "$PART" in
