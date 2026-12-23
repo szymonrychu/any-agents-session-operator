@@ -228,6 +228,10 @@ func assistantEvents(msg map[string]any, r *redact.Redactor) []Event {
 				Kind: ToolUse, ToolID: str(block["id"]), ToolName: str(block["name"]),
 				Input: r.RedactValue(input), MessageID: id,
 			})
+		case "":
+		default:
+			// Thinking and not text: it must not pass for the answer of the turn.
+			events = append(events, Event{Kind: Thinking, Text: r.Redact(placeholder(block)), MessageID: id})
 		}
 	}
 	for i := range events {

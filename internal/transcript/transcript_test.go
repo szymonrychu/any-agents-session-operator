@@ -167,6 +167,15 @@ func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
 	}
 }
 
+// An unknown block is named, as thinking: it is never the answer text of a turn.
+func TestParseNamesUnknownAssistantBlocks(t *testing.T) {
+	line := `{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"},{}],"usage":{"output_tokens":3}}}`
+	ev := ParseLine([]byte(line), nil)
+	if len(ev) != 2 || ev[0].Kind != Thinking || ev[0].Text != "[redacted_thinking]" || ev[1].Usage.OutputTokens != 3 {
+		t.Fatalf("events = %+v", ev)
+	}
+}
+
 func TestParseRedactsTextAndPayloads(t *testing.T) {
 	r := redact.New("hunter2-hunter2")
 	assistant := `{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"key hunter2-hunter2"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"echo hunter2-hunter2"}}]}}`
