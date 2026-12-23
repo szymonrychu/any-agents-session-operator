@@ -191,12 +191,9 @@ func TestRefusedByTheGateway(t *testing.T) {
 		change func(*v1alpha1.McpServerSpec)
 		want   string
 	}{
-		"login": {func(s *v1alpha1.McpServerSpec) {
-			s.Auth = &v1alpha1.McpAuth{Token: &v1alpha1.McpTokenAuth{SecretRef: v1alpha1.SecretKeyRef{Name: "s", Key: "k"}}}
-		}, errNoLogin.Error()},
-		"secret header": {func(s *v1alpha1.McpServerSpec) {
+		"missing secret": {func(s *v1alpha1.McpServerSpec) {
 			s.Headers = []v1alpha1.McpHeader{{Name: "X-Key", SecretRef: &v1alpha1.SecretKeyRef{Name: "s", Key: "k"}}}
-		}, errNoLogin.Error()},
+		}, errLogin},
 		"login over plain http": {func(s *v1alpha1.McpServerSpec) {
 			s.URL = "http://mcp.example.com/mcp"
 			s.Auth = &v1alpha1.McpAuth{Token: &v1alpha1.McpTokenAuth{SecretRef: v1alpha1.SecretKeyRef{Name: "s", Key: "k"}}}

@@ -42,13 +42,13 @@ const (
 type Options struct {
 	// Client reads the configuration objects; nothing here reads a Secret through it.
 	Client client.Client
+	// Direct reads and writes without a cache: Secrets and Leases, one at a time.
+	Direct client.Client
 	// Key signs the keys of the session pods.
 	Key []byte
 	// ServiceNamespaces are the namespaces whose Services a server may be; nil allows all.
 	ServiceNamespaces []string
-	// Login is nil while servers that need one are refused.
-	Login Login
-	// Transport to the servers; nil is the default.
+	// Transport to the servers and the token endpoints; nil is the default.
 	Transport http.RoundTripper
 }
 
@@ -57,7 +57,7 @@ type Gateway struct {
 	kube              client.Client
 	key               []byte
 	serviceNamespaces map[string]bool
-	login             Login
+	logins            *logins
 	client            *http.Client
 	// closing ends the streams a client keeps open for ever.
 	closing   chan struct{}
@@ -70,13 +70,10 @@ type Gateway struct {
 // New returns a Gateway.
 func New(o Options) *Gateway {
 	g := &Gateway{
-		kube: o.Client, key: o.Key, login: o.Login, closing: make(chan struct{}),
+		kube: o.Client, key: o.Key, closing: make(chan struct{}),
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aaso_mcp_gateway_requests_total", Help: "Requests of session pods.",
 		}, []string{"method", "result"}),
-	}
-	if g.login == nil {
-		g.login = noLogin{}
 	}
 	if o.ServiceNamespaces != nil {
 		g.serviceNamespaces = map[string]bool{}
@@ -92,10 +89,11 @@ func New(o Options) *Gateway {
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	g.logins = newLogins(o.Direct, g.client.Transport, g.serviceNamespaces, g.closing)
 	return g
 }
 
-// Close ends the GET streams, so a shutdown does not wait for them.
+// Close ends the GET streams and the retries, so a shutdown does not wait for them.
 func (g *Gateway) Close() { g.closeOnce.Do(func() { close(g.closing) }) }
 
 // call is one request of a session pod that passed the checks of its key.
@@ -428,10 +426,11 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if err != nil {
 		slog.Warn("no answer", "namespace", c.claims.Namespace, "server", c.server.Name, "err", err)
 		text := "the MCP server cannot be reached"
-		for _, known := range []error{errNoLogin, errPlainLogin} {
-			if errors.Is(err, known) {
-				text = known.Error()
-			}
+		// The details of a failed login stay in the log: they name Secrets.
+		if _, login := errors.AsType[loginError](err); login {
+			text = errLogin
+		} else if errors.Is(err, errPlainLogin) {
+			text = errPlainLogin.Error()
 		}
 		fail(http.StatusBadGateway, text)
 		return

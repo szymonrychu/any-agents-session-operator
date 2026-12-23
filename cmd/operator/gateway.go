@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -106,8 +105,6 @@ func runGateway(args []string) error {
 		LeaderElection:          *leader,
 		LeaderElectionID:        "any-agents-mcp-gateway",
 		LeaderElectionNamespace: namespace,
-		// Secrets are read one at a time and never listed or watched.
-		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	}
 	var serviceNamespaces []string
 	if len(namespaces) > 0 {
@@ -129,7 +126,12 @@ func runGateway(args []string) error {
 			return err
 		}
 	}
-	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Key: key, ServiceNamespaces: serviceNamespaces})
+	// Secrets and Leases are read one at a time, never listed or watched.
+	direct, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme, Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Direct: direct, Key: key, ServiceNamespaces: serviceNamespaces})
 	server := &gatewayServer{listen: *listen, gateway: gateway}
 	if err := errors.Join(
 		metrics.Registry.Register(gateway.Requests),

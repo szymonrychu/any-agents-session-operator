@@ -1,6 +1,7 @@
 package mcpgateway
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,22 +44,14 @@ func newPolicy(ref v1alpha1.McpServerRef, overrides []v1alpha1.McpToolOverrideSp
 	for _, t := range ref.DeniedTools {
 		p.denied[strings.ToLower(string(t))] = true
 	}
-	tools, names := map[string]int{}, map[string]int{}
-	for _, o := range overrides {
-		tools[strings.ToLower(string(o.Tool))]++
-		if o.Name != "" {
-			names[strings.ToLower(string(o.Name))]++
-		}
-	}
-	for _, o := range overrides {
+	for i, why := range conflicts(overrides, known) {
+		o := overrides[i]
 		tool, name := string(o.Tool), string(o.Name)
 		if name == "" {
 			name = tool
 		}
 		lowTool, lowName := strings.ToLower(tool), strings.ToLower(name)
-		taken := func(k string) bool { return k != tool && strings.EqualFold(k, name) }
-		if tools[lowTool] > 1 || !toolName.MatchString(name) || (name != tool &&
-			(names[lowName] > 1 || slices.ContainsFunc(known, taken) || (lowName != lowTool && tools[lowName] > 0))) {
+		if why != "" {
 			p.blocked[lowTool] = true
 			if !slices.Contains(known, name) {
 				p.reserved[lowName] = true
@@ -72,6 +65,39 @@ func newPolicy(ref v1alpha1.McpServerRef, overrides []v1alpha1.McpToolOverrideSp
 		}
 	}
 	return p
+}
+
+// conflicts says for each override of one server why it cannot be applied beside the others, or
+// nothing. known are the tools the server listed last.
+func conflicts(overrides []v1alpha1.McpToolOverrideSpec, known []string) []string {
+	tools, names := map[string]int{}, map[string]int{}
+	for _, o := range overrides {
+		tools[strings.ToLower(string(o.Tool))]++
+		if o.Name != "" {
+			names[strings.ToLower(string(o.Name))]++
+		}
+	}
+	out := make([]string, len(overrides))
+	for i, o := range overrides {
+		tool, name := string(o.Tool), string(o.Name)
+		if name == "" {
+			name = tool
+		}
+		lowTool, lowName := strings.ToLower(tool), strings.ToLower(name)
+		taken := func(k string) bool { return k != tool && strings.EqualFold(k, name) }
+		switch {
+		case tools[lowTool] > 1:
+			out[i] = fmt.Sprintf("two overrides for the tool %q", tool)
+		case !toolName.MatchString(name):
+			out[i] = fmt.Sprintf("%q cannot be the name of a tool", name)
+		case name == tool:
+		case names[lowName] > 1:
+			out[i] = fmt.Sprintf("two overrides give the name %q", name)
+		case slices.ContainsFunc(known, taken) || (lowName != lowTool && tools[lowName] > 0):
+			out[i] = fmt.Sprintf("the name %q is used by another tool", name)
+		}
+	}
+	return out
 }
 
 // offer returns the name and, if replaced, the description under which the agent sees the server

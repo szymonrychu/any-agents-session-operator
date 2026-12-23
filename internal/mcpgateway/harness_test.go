@@ -3,6 +3,7 @@ package mcpgateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -42,7 +44,7 @@ type harness struct {
 	read func(received)   // sees every request of the MCP server
 }
 
-func meta(name string) metav1.ObjectMeta {
+func objectMeta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Namespace: "sessions", Name: name}
 }
 
@@ -52,13 +54,13 @@ func names(n ...v1alpha1.ToolName) *[]v1alpha1.ToolName {
 }
 
 func override(name, tool, newName, description string) *v1alpha1.AgentMcpServerToolOverride {
-	return &v1alpha1.AgentMcpServerToolOverride{ObjectMeta: meta(name), Spec: v1alpha1.McpToolOverrideSpec{
+	return &v1alpha1.AgentMcpServerToolOverride{ObjectMeta: objectMeta(name), Spec: v1alpha1.McpToolOverrideSpec{
 		McpServerRef: "notes", Tool: v1alpha1.ToolName(tool), Name: v1alpha1.ToolName(newName), Description: description,
 	}}
 }
 
 func session(name, uid, agent string, phase v1alpha1.SessionPhase) *v1alpha1.Session {
-	s := &v1alpha1.Session{ObjectMeta: meta(name), Spec: v1alpha1.SessionSpec{AgentRef: v1alpha1.ObjectName(agent)}}
+	s := &v1alpha1.Session{ObjectMeta: objectMeta(name), Spec: v1alpha1.SessionSpec{AgentRef: v1alpha1.ObjectName(agent)}}
 	s.UID = types.UID(uid)
 	s.Status.Phase, s.Status.Run = phase, 2
 	return s
@@ -69,12 +71,12 @@ func session(name, uid, agent string, phase v1alpha1.SessionPhase) *v1alpha1.Ses
 func objects() []client.Object {
 	return []client.Object{
 		session("one", "uid-one", "helper", v1alpha1.PhaseRunning),
-		&v1alpha1.Agent{ObjectMeta: meta("helper"), Spec: v1alpha1.AgentSpec{
+		&v1alpha1.Agent{ObjectMeta: objectMeta("helper"), Spec: v1alpha1.AgentSpec{
 			McpServerRefs:       []v1alpha1.McpServerRef{{Name: "notes", DeniedTools: []v1alpha1.ToolName{"delete_note"}}},
 			McpToolOverrideRefs: []v1alpha1.ObjectName{"items", "noteslist"},
 		}},
 		&v1alpha1.AgentMcpServer{
-			ObjectMeta: meta("notes"),
+			ObjectMeta: objectMeta("notes"),
 			Spec: v1alpha1.McpServerSpec{
 				URL:     "http://fake.tools.svc:8080/mcp",
 				Headers: []v1alpha1.McpHeader{{Name: "X-Static", Value: "yes"}},
@@ -93,7 +95,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	}
 	h := &harness{t: t}
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
 	h.kube = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
@@ -132,7 +134,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	}))
 	t.Cleanup(upstream.Close)
 	h.gateway = New(Options{
-		Client: h.kube, Key: testKey, ServiceNamespaces: []string{"tools"},
+		Client: h.kube, Direct: h.kube, Key: testKey, ServiceNamespaces: []string{"tools"},
 		Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
 		}},

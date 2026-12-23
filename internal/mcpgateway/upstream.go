@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,28 +19,11 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 )
 
-// Login gives the headers that log the gateway in to a server, secret values included.
-type Login interface {
-	Headers(ctx context.Context, server *v1alpha1.AgentMcpServer) (http.Header, error)
-}
-
-// errNoLogin is the refusal of a server that needs a login while the gateway has none.
-var errNoLogin = errors.New("this MCP server needs a login, which the gateway does not support yet")
-
 var errPlainLogin = errors.New("a credential goes over http only to a Service of the cluster, use https")
 
 // hasCredential reports whether requests to s carry a secret.
 func hasCredential(s *v1alpha1.AgentMcpServer) bool {
 	return s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
-}
-
-type noLogin struct{}
-
-func (noLogin) Headers(_ context.Context, s *v1alpha1.AgentMcpServer) (http.Header, error) {
-	if hasCredential(s) {
-		return nil, errNoLogin
-	}
-	return http.Header{}, nil
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
@@ -48,32 +33,46 @@ func serviceHost(host string) bool {
 	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 }
 
-// serverURL is the address of a server. A Service must be in one of namespaces; nil allows all.
+// serverURL is the address of a server.
 func serverURL(s *v1alpha1.AgentMcpServer, namespaces map[string]bool) (string, error) {
 	u, err := url.Parse(s.Spec.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.RawQuery != "" {
 		return "", errors.New("spec.url must be a plain http or https URL")
+	}
+	if err := checkURL(u, namespaces, hasCredential(s)); err != nil {
+		return "", fmt.Errorf("spec.url: %w", err)
+	}
+	return u.String(), nil
+}
+
+// checkURL refuses the addresses the gateway does not call. A Service must be in one of
+// namespaces; nil allows all.
+func checkURL(u *url.URL, namespaces map[string]bool, credential bool) error {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
+		return errors.New("must be a plain http or https URL")
 	}
 	host := u.Hostname()
 	// A name of one label or an IP address would reach places no namespace list covers.
 	if !hostName.MatchString(host) || net.ParseIP(host) != nil {
-		return "", errors.New("spec.url: the host must be a lower case DNS name with a dot")
+		return errors.New("the host must be a lower case DNS name with a dot")
 	}
 	if serviceHost(host) {
 		parts := strings.Split(strings.TrimSuffix(host, ".cluster.local"), ".")
 		if len(parts) != 3 {
-			return "", errors.New("spec.url: want <service>.<namespace>.svc")
+			return errors.New("want <service>.<namespace>.svc")
 		}
 		if namespaces != nil && !namespaces[parts[1]] {
-			return "", fmt.Errorf("spec.url: namespace %s is not listed in serviceNamespaces", parts[1])
+			return fmt.Errorf("namespace %s is not listed in serviceNamespaces", parts[1])
 		}
-	} else if strings.HasSuffix(host, ".cluster.local") {
-		return "", errors.New("spec.url: want <service>.<namespace>.svc")
+		return nil
 	}
-	if u.Scheme == "http" && !serviceHost(host) && hasCredential(s) {
-		return "", errPlainLogin
+	if strings.HasSuffix(host, ".cluster.local") {
+		return errors.New("want <service>.<namespace>.svc")
 	}
-	return u.String(), nil
+	if u.Scheme == "http" && credential {
+		return errPlainLogin
+	}
+	return nil
 }
 
 func newTransport() *http.Transport {
@@ -93,16 +92,37 @@ func newTransport() *http.Transport {
 }
 
 // send sends one HTTP request to a server, with its static headers and its login. header holds
-// the headers of the MCP protocol. Redirects are not followed.
+// the headers of the MCP protocol. Redirects are not followed. A 401 is the only answer after
+// which a request is sent again: the server has not run it.
 func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method string, header http.Header, body []byte) (*http.Response, error) {
 	address, err := serverURL(s, g.serviceNamespaces)
 	if err != nil {
 		return nil, err
 	}
-	login, err := g.login.Headers(ctx, s)
+	login, err := g.logins.headers(ctx, s, nil)
 	if err != nil {
 		return nil, err
 	}
+	resp, err := g.sendOnce(ctx, s, method, address, header, login, body)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || len(login) == 0 {
+		return resp, err
+	}
+	fresh, err := g.logins.headers(ctx, s, login)
+	if err != nil {
+		slog.Warn("no new login after a 401", "namespace", s.Namespace, "server", s.Name, "err", err)
+		return resp, nil
+	}
+	if maps.EqualFunc(fresh, login, slices.Equal[[]string]) {
+		return resp, nil
+	}
+	if err := resp.Body.Close(); err != nil {
+		slog.Debug("closing the answer failed", "err", err)
+	}
+	return g.sendOnce(ctx, s, method, address, header, fresh, body)
+}
+
+func (g *Gateway) sendOnce(ctx context.Context, s *v1alpha1.AgentMcpServer, method, address string,
+	header, login http.Header, body []byte) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -116,7 +136,7 @@ func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method s
 			req.Header.Set(h.Name, h.Value)
 		}
 	}
-	for _, from := range []http.Header{header, login} {
+	for _, from := range []http.Header{login, header} {
 		for k, v := range from {
 			req.Header[http.CanonicalHeaderKey(k)] = v
 		}
