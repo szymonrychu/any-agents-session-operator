@@ -227,6 +227,23 @@ func TestLocateFindsSessionFileByGlob(t *testing.T) {
 	}
 }
 
+// Whoever opens what Locate returns must not hang: a pipe is no transcript.
+func TestLocateSkipsWhatIsNotARegularFile(t *testing.T) {
+	cfg := t.TempDir()
+	piped := filepath.Join(cfg, "projects", "-a")
+	mkdir(t, piped)
+	fifo(t, filepath.Join(piped, "abc.jsonl"))
+	if got := Locate(cfg, "abc", "workdir"); got != "" {
+		t.Fatalf("located %q", got)
+	}
+	file := filepath.Join(cfg, "projects", "-b", "abc.jsonl")
+	mkdir(t, filepath.Dir(file))
+	write(t, file, "")
+	if got := Locate(cfg, "abc", "workdir"); got != file {
+		t.Fatalf("got %q, want the file behind the pipe", got)
+	}
+}
+
 type collector struct {
 	mu     sync.Mutex
 	events []Event

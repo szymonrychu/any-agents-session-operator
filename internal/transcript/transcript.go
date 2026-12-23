@@ -100,8 +100,10 @@ func Locate(configDir, sessionID, projectDir string) string {
 		}
 	}
 	matches, _ := filepath.Glob(filepath.Join(configDir, "projects", "*", name))
-	if len(matches) > 0 {
-		return matches[0]
+	for _, match := range matches {
+		if fileExists(match) {
+			return match
+		}
 	}
 	return ""
 }
