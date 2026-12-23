@@ -271,6 +271,7 @@ func TestClientCredentials(t *testing.T) {
 	p.set(func() { p.status = http.StatusInternalServerError })
 	mustPing(t, g, s)
 	p.set(func() { p.status = 0 })
+	clk.advance(firstBackoff)
 	mustPing(t, g, s)
 	// A rejected token is renewed and the request sent once more.
 	p.set(func() { p.access = "cancelled" })
@@ -486,5 +487,85 @@ func TestRefreshTokenTwoCopies(t *testing.T) {
 	mustPing(t, copies[0], s)
 	if n, reused, _ := p.count(); reused != 0 || n != 4 {
 		t.Errorf("%d exchanges, %d with a used refresh token; want 4 and 0", n, reused)
+	}
+}
+
+func TestRefreshTokenChangedConfiguration(t *testing.T) {
+	p, moved, clk := newIdp(), newIdp(), &clock{}
+	kube := fakeKube(t, adminSecret("sessions"))
+	s := loginServer("sessions", "s", v1alpha1.GrantRefreshToken)
+	g := New(Options{Direct: kube, ServiceNamespaces: []string{"tools"}, Transport: serve(t, map[string]http.HandlerFunc{
+		"auth.tools.svc": p.token, "new.tools.svc": moved.token, "mcp.tools.svc": p.mcp,
+	})})
+	t.Cleanup(g.Close)
+	g.logins.now = clk.now
+	mustPing(t, g, s)
+
+	// Other scopes or another client secret renew at once, with the rotated refresh token: the
+	// admin's is used up.
+	s.Spec.Auth.Oidc.Scopes = []string{"narrow"}
+	mustPing(t, g, s)
+	setSecret(t, kube, "sessions", "clientSecret", "other")
+	clk.advance(secretTTL)
+	mustPing(t, g, s)
+	if n, reused, _ := p.count(); n != 3 || reused != 0 {
+		t.Fatalf("%d exchanges, %d with a used refresh token", n, reused)
+	}
+	// The rotated token does not go to another token endpoint.
+	s.Spec.Auth.Oidc.TokenURL = "http://new.tools.svc/token"
+	_, _ = ping(g, s)
+	if n, reused, _ := moved.count(); n != 1 || reused != 0 {
+		t.Errorf("%d exchanges, %d with a token of another endpoint", n, reused)
+	}
+}
+
+func TestFailedExchangeBacksOff(t *testing.T) {
+	p, clk := newIdp(), &clock{}
+	p.status, p.delay = http.StatusServiceUnavailable, 50*time.Millisecond
+	kube := fakeKube(t, adminSecret("sessions"))
+	s := loginServer("sessions", "s", v1alpha1.GrantClientCredentials)
+	g := gatewayOn(t, kube, p, clk)
+	exchanges := func(want int) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() { _, _ = ping(g, s) })
+		}
+		wg.Wait()
+		if n, _, _ := p.count(); n != want {
+			t.Errorf("%d exchanges, want %d", n, want)
+		}
+	}
+	exchanges(1)
+	clk.advance(firstBackoff)
+	exchanges(2)
+	clk.advance(firstBackoff) // the second pause is twice as long
+	exchanges(2)
+	// A changed Secret ends the pause.
+	setSecret(t, kube, "sessions", "clientSecret", "other")
+	clk.advance(secretTTL - 2*firstBackoff)
+	exchanges(3)
+}
+
+// Copy a has the admin's value of before while copy b already used up the new one.
+func TestRefreshTokenReplacedWhileCached(t *testing.T) {
+	p, clk := newIdp(), &clock{}
+	p.lifetime = 20
+	kube := fakeKube(t, adminSecret("sessions"))
+	s := loginServer("sessions", "s", v1alpha1.GrantRefreshToken)
+	a, b := gatewayOn(t, kube, p, clk), gatewayOn(t, kube, p, clk)
+	mustPing(t, a, s)
+	clk.advance(16 * time.Second)
+	p.lifetime = 3600
+	mustPing(t, a, s) // its token is read now
+	clk.advance(15 * time.Second)
+	mustPing(t, a, s) // and the admin's Secret now
+	setSecret(t, kube, "sessions", "refresh", "second")
+	p.set(func() { p.refresh = "second" })
+	mustPing(t, b, s)
+	clk.advance(16 * time.Second) // a reads its token again, not yet the admin's Secret
+	_, err := ping(a, s)
+	if _, reused, _ := p.count(); err != nil || reused != 0 {
+		t.Errorf("%v, %d used up refresh tokens sent", err, reused)
 	}
 }

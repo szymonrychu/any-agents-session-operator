@@ -46,8 +46,9 @@ var errSuperseded = errors.New("another copy stored a newer token")
 type token struct {
 	access, refresh         string
 	issued, renewAt, expiry time.Time
-	// source is a hash of what the admin gave: a new value replaces the token.
-	source string
+	// source is a hash of everything the admin gave: a change replaces the access token. origin
+	// is a hash of what a refresh token belongs to: it goes only where it came from.
+	source, origin string
 	// loaded is when it was read from its Secret.
 	loaded time.Time
 }
@@ -57,6 +58,36 @@ type token struct {
 type pending struct {
 	token *token
 	base  string
+}
+
+const (
+	firstBackoff = 2 * time.Second
+	maxBackoff   = time.Minute
+)
+
+// failure is the last failed exchange of a server.
+type failure struct {
+	source string
+	err    error
+	until  time.Time
+	pause  time.Duration
+}
+
+// pausing returns the error of a failed exchange while the next one has to wait. A changed
+// configuration or Secret does not wait.
+func (s *serverLogin) pausing(source string, now time.Time) error {
+	if s.failed.source == source && now.Before(s.failed.until) {
+		return s.failed.err
+	}
+	return nil
+}
+
+func (s *serverLogin) failure(source string, err error, now time.Time) {
+	pause := firstBackoff
+	if s.failed.source == source {
+		pause = min(2*s.failed.pause, maxBackoff)
+	}
+	s.failed = failure{source: source, err: err, until: now.Add(pause), pause: pause}
 }
 
 // usable reports whether t may still be sent.
@@ -105,15 +136,27 @@ func (l *logins) accessToken(ctx context.Context, s *serverLogin, server *v1alph
 		if tooSoon(s.token) && s.token.source == source {
 			return rejected, nil
 		}
-		t, err := l.exchange(ctx, spec, clientSecret, url.Values{"grant_type": {"client_credentials"}})
-		if err != nil {
+		// old is the token of before, while it still works.
+		old := func(err error) (string, error) {
 			if s.token.usable(source, rejected, l.now()) {
 				return s.token.access, nil
 			}
 			return "", err
 		}
+		if err := s.pausing(source, l.now()); err != nil {
+			return old(err)
+		}
+		t, err := l.exchange(ctx, spec, clientSecret, url.Values{"grant_type": {"client_credentials"}})
+		if err != nil {
+			// A request that ended tells nothing about the token endpoint.
+			if ctx.Err() == nil {
+				s.failure(source, err, l.now())
+				slog.Warn("renewing a token failed", "namespace", server.Namespace, "server", server.Name, "err", err)
+			}
+			return old(err)
+		}
 		t.source = source
-		s.token = t
+		s.token, s.failed = t, failure{}
 		return t.access, nil
 	case v1alpha1.GrantRefreshToken:
 		if spec.RefreshTokenRef == nil {
@@ -132,7 +175,13 @@ func (l *logins) accessToken(ctx context.Context, s *serverLogin, server *v1alph
 // Lease lets one copy at a time exchange the refresh token, which works once at many servers.
 func (l *logins) refreshed(ctx context.Context, s *serverLogin, server *v1alpha1.AgentMcpServer,
 	rejected, admin, clientSecret string, tooSoon func(*token) bool) (string, error) {
-	source := hashOf(admin)
+	spec := server.Spec.Auth.Oidc
+	var source, origin string
+	hash := func() {
+		source = hashOf(spec.TokenURL, spec.ClientID, clientSecret, strings.Join(spec.Scopes, " "), admin)
+		origin = hashOf(spec.TokenURL, spec.ClientID, admin)
+	}
+	hash()
 	if s.pending != nil {
 		if err := l.flush(ctx, s, server); err != nil {
 			return "", err
@@ -155,6 +204,15 @@ func (l *logins) refreshed(ctx context.Context, s *serverLogin, server *v1alpha1
 	}
 	if done() {
 		return stored.access, nil
+	}
+	old := func(err error) (string, error) {
+		if stored.usable(source, rejected, l.now()) {
+			return stored.access, nil
+		}
+		return "", err
+	}
+	if err := s.pausing(source, l.now()); err != nil {
+		return old(err)
 	}
 	deadline := time.NewTimer(exchangeTimeout + storeTimeout)
 	defer deadline.Stop()
@@ -193,7 +251,12 @@ func (l *logins) refreshed(ctx context.Context, s *serverLogin, server *v1alpha1
 			l.release(ctx, server)
 		}
 	}()
-	// The copy that held the Lease may have renewed since.
+	// Another copy may have used up the admin's value of a moment ago: it is read anew, and the
+	// copy that held the Lease may have renewed since.
+	if admin, err = l.secretValue(ctx, s, server.Namespace, *spec.RefreshTokenRef, true); err != nil {
+		return "", err
+	}
+	hash()
 	if stored, err = l.load(ctx, server); err != nil {
 		return "", err
 	}
@@ -203,22 +266,22 @@ func (l *logins) refreshed(ctx context.Context, s *serverLogin, server *v1alpha1
 	refresh, base := admin, ""
 	if stored != nil {
 		base = stored.refresh
-		if stored.source == source && stored.refresh != "" {
+		if stored.origin == origin && stored.refresh != "" {
 			refresh = stored.refresh
 		}
 	}
-	t, err := l.exchange(ctx, server.Spec.Auth.Oidc, clientSecret,
+	t, err := l.exchange(ctx, spec, clientSecret,
 		url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}})
 	if err != nil {
-		if stored.usable(source, rejected, l.now()) {
-			return stored.access, nil
-		}
-		return "", err
+		s.failure(source, err, l.now())
+		slog.Warn("renewing a token failed", "namespace", server.Namespace, "server", server.Name, "err", err)
+		return old(err)
 	}
+	s.failed = failure{}
 	if t.refresh == "" {
 		t.refresh = refresh
 	}
-	t.source = source
+	t.source, t.origin = source, origin
 	s.pending = &pending{token: t, base: base}
 	if err := l.flush(ctx, s, server); err != nil {
 		go l.retry(s, server.DeepCopy())
@@ -319,6 +382,7 @@ const (
 	keyRenewAt = "renewAt"
 	keyExpiry  = "expiry"
 	keySource  = "adminHash"
+	keyOrigin  = "originHash"
 )
 
 func (l *logins) load(ctx context.Context, server *v1alpha1.AgentMcpServer) (*token, error) {
@@ -335,6 +399,7 @@ func (l *logins) load(ctx context.Context, server *v1alpha1.AgentMcpServer) (*to
 	}
 	return &token{
 		access: string(secret.Data[keyAccess]), refresh: string(secret.Data[keyRefresh]), source: string(secret.Data[keySource]),
+		origin: string(secret.Data[keyOrigin]),
 		issued: at(keyIssued), renewAt: at(keyRenewAt), expiry: at(keyExpiry), loaded: l.now(),
 	}, nil
 }
@@ -347,7 +412,7 @@ func (l *logins) store(ctx context.Context, server *v1alpha1.AgentMcpServer, p *
 	t := p.token
 	format := func(at time.Time) []byte { return []byte(at.UTC().Format(time.RFC3339Nano)) }
 	data := map[string][]byte{
-		keyAccess: []byte(t.access), keyRefresh: []byte(t.refresh), keySource: []byte(t.source),
+		keyAccess: []byte(t.access), keyRefresh: []byte(t.refresh), keySource: []byte(t.source), keyOrigin: []byte(t.origin),
 		keyIssued: format(t.issued), keyRenewAt: format(t.renewAt), keyExpiry: format(t.expiry),
 	}
 	if secret == nil {

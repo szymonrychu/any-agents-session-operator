@@ -54,6 +54,7 @@ type serverLogin struct {
 	secrets map[string]cachedSecret
 	token   *token
 	pending *pending
+	failed  failure
 }
 
 type cachedSecret struct {
