@@ -103,7 +103,9 @@ func TestMessageLeftAtTurnEndRunsAsANewTurn(t *testing.T) {
 		t.Fatalf("delivered %+v, first turn %s", delivered, turnID)
 	}
 	second := h.wait("second turn", func(e Event) bool { return e.Type == events.TurnStarted && e.TurnID == delivered.TurnID })
-	if second.Text != "runs next" {
+	// The text of a turn is in user.message: turn.started carries only a slash command.
+	h.wait("its text", func(e Event) bool { return e.Type == events.UserMessage && strings.Contains(e.Text, "runs next") })
+	if second.Text != "" {
 		t.Fatalf("started %+v", second)
 	}
 	done := h.wait("second completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == delivered.TurnID })

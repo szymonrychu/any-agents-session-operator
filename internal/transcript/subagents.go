@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sync"
@@ -57,6 +58,7 @@ type Subagents struct {
 	known  map[[2]string]bool
 	looked bool
 	next   int // the agent a pass starts with, so that none takes every pass's budget
+	over   bool
 }
 
 type subagent struct {
@@ -74,6 +76,14 @@ type subagent struct {
 // NewSubagents returns a follower; call Flush.
 func NewSubagents(o SubagentOptions) *Subagents {
 	return &Subagents{o: o, now: time.Now, known: map[[2]string]bool{}}
+}
+
+// Final is Flush once claude has ended: no meta file is waited for any more.
+func (s *Subagents) Final() {
+	s.mu.Lock()
+	s.over = true
+	s.mu.Unlock()
+	s.Flush()
 }
 
 // Flush delivers what the subagents did since the last call, at most about passBytes of it.
@@ -110,19 +120,11 @@ func (s *Subagents) discover(dir string, history bool) {
 	}
 	defer func() { _ = d.Close() }()
 	var found []string
-	for entries := 0; entries < maxDirEntries; {
-		names, err := d.Readdirnames(256)
-		entries += len(names)
-		for _, name := range names {
-			if m := subagentFile.FindStringSubmatch(name); m != nil && !s.known[[2]string{dir, m[1]}] {
-				found = append(found, m[1])
-			}
-		}
-		if err != nil {
-			break
+	for _, id := range listAgents(d) {
+		if !s.known[[2]string{dir, id}] {
+			found = append(found, id)
 		}
 	}
-	slices.Sort(found)
 	for _, id := range found {
 		if len(s.agents) >= maxAgents {
 			slog.Warn("too many subagents, not following more", "path", dir)
@@ -131,6 +133,74 @@ func (s *Subagents) discover(dir string, history bool) {
 		s.known[[2]string{dir, id}] = true
 		s.agents = append(s.agents, &subagent{dir: dir, id: id, history: history, since: s.now()})
 	}
+}
+
+// SubagentFile is one file of a subagent, opened with the checks Flush makes.
+type SubagentFile struct {
+	Session string // id of the conversation
+	Name    string
+	Size    int64
+	Time    time.Time
+}
+
+// WalkSubagentFiles calls fn for the transcript and the meta file of every subagent in dirs.
+// A meta file without a transcript, or above its limit, is left out. The reader may be shorter
+// than Size when the file shrank.
+func WalkSubagentFiles(dirs []string, fn func(SubagentFile, io.Reader) error) error {
+	for _, dir := range dirs {
+		if err := walk(dir, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walk(dir string, fn func(SubagentFile, io.Reader) error) error {
+	d, err := openDir(dir, 3)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = d.Close() }()
+	session := filepath.Base(filepath.Dir(dir))
+	for _, id := range listAgents(d) {
+		for _, suffix := range []string{".jsonl", ".meta.json"} {
+			name := "agent-" + id + suffix
+			f, st, err := openIn(d, name)
+			if err != nil {
+				if suffix == ".jsonl" {
+					break
+				}
+				continue
+			}
+			if suffix == ".jsonl" || st.Size() <= maxMetaBytes {
+				err = fn(SubagentFile{Session: session, Name: name, Size: st.Size(), Time: st.ModTime()}, io.LimitReader(f, st.Size()))
+			}
+			_ = f.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// listAgents returns the ids that have a transcript in the open directory, sorted.
+func listAgents(d *os.File) []string {
+	var ids []string
+	for entries := 0; entries < maxDirEntries; {
+		names, err := d.Readdirnames(256)
+		entries += len(names)
+		for _, name := range names {
+			if m := subagentFile.FindStringSubmatch(name); m != nil {
+				ids = append(ids, m[1])
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func (s *Subagents) follow(a *subagent, budget *int64) {
@@ -151,7 +221,7 @@ func (s *Subagents) follow(a *subagent, budget *int64) {
 		a.at = cursor{file: st, offset: st.Size(), seen: st.Size()}
 		return
 	}
-	if a.meta == nil && !a.started && s.now().Sub(a.since) < metaWait {
+	if a.meta == nil && !a.started && !s.over && s.now().Sub(a.since) < metaWait {
 		return
 	}
 	events, caughtUp := s.read(f, st, a, budget)

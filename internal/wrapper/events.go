@@ -1,8 +1,10 @@
 package wrapper
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,12 +14,11 @@ import (
 )
 
 const (
-	ringEvents = 4096
-	ringBytes  = 16 << 20
+	ringEvents = 16384
+	ringBytes  = 64 << 20
 
 	// maxEventData keeps one event below the line limit of wrapperclient.
 	maxEventData = 768 << 10
-	cutText      = 32 << 10
 
 	timeFormat = "2006-01-02T15:04:05.000Z"
 )
@@ -27,6 +28,9 @@ func wireEvent(e session.Event) events.Event {
 		Type: e.Type, TurnID: e.TurnID, Source: e.Source, MessageID: e.MessageID,
 		ClaudeSessionID: e.ClaudeSessionID, Text: e.Text, Reason: e.Reason, ToolUseID: e.ToolID,
 		Name: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
+		AgentID: e.AgentID, ParentToolUseID: e.ParentToolUseID, ParentAgentID: e.ParentAgentID,
+		AgentType: e.AgentType, Description: e.Description, Depth: e.Depth, DurationMS: e.DurationMS,
+		Truncated: e.Truncated, Bytes: e.Bytes,
 	}
 	if e.Type == events.AgentUsage {
 		out.Usage = &e.Usage
@@ -64,11 +68,7 @@ func (b *broker) publish(e events.Event) {
 		return
 	}
 	e.Seq, e.Time = b.last+1, time.Now().UTC().Format(timeFormat)
-	data, err := json.Marshal(e)
-	if err == nil && len(data) > maxEventData {
-		e.Text, e.Reason, e.Input, e.Truncated = cut(e.Text), cut(e.Reason), nil, true
-		data, err = json.Marshal(e)
-	}
+	data, err := encodeBounded(e)
 	if err != nil {
 		slog.Error("event not encodable", "type", e.Type, "err", err)
 		return
@@ -86,11 +86,61 @@ func (b *broker) publish(e events.Event) {
 	b.wake()
 }
 
-func cut(text string) string {
-	if len(text) <= cutText {
-		return text
+// encodeBounded encodes e below maxEventData. One that is too large keeps the start of its
+// input, as a string of JSON, or else of its text.
+func encodeBounded(e events.Event) ([]byte, error) {
+	data, err := encode(e)
+	if err != nil || len(data) <= maxEventData {
+		return data, err
 	}
-	return strings.ToValidUTF8(text[:cutText], "")
+	e.Truncated = true
+	var input string
+	if e.Input != nil {
+		raw, err := encode(e.Input)
+		if err != nil {
+			return nil, err
+		}
+		input = string(raw)
+		e.Input = input
+		e.Bytes = max(e.Bytes, int64(len(input)))
+	} else {
+		e.Bytes = max(e.Bytes, int64(len(e.Text)))
+	}
+	fits := func() bool {
+		data, err = encode(e)
+		return err != nil || len(data) <= maxEventData
+	}
+	// longest sets the longest start of text that fits, found by the encoded size: an escape
+	// takes up to six bytes.
+	longest := func(text string, set func(string)) {
+		n := sort.Search(min(len(text), maxEventData), func(n int) bool {
+			set(strings.ToValidUTF8(text[:n+1], ""))
+			return !fits()
+		})
+		set(strings.ToValidUTF8(text[:n], ""))
+	}
+	if input != "" {
+		longest(input, func(v string) { e.Input = v })
+	}
+	if !fits() {
+		longest(e.Text, func(v string) { e.Text = v })
+	}
+	if !fits() {
+		longest(e.Reason, func(v string) { e.Reason = v })
+	}
+	fits()
+	return data, err
+}
+
+// encode is json.Marshal without HTML escaping, which would make code several times longer.
+func encode(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 func (b *broker) wake() {

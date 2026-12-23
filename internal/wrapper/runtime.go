@@ -268,9 +268,16 @@ func (r *Runtime) OnEvent(e session.Event) {
 		out.MessageID = r.messageIDs[e.MessageID]
 		r.sendMu.Unlock()
 	}
-	out.Text = r.redactor.Redact(out.Text)
+	// The agent writes the records these come from, ids and names included.
+	for _, field := range []*string{&out.Text, &out.Name, &out.ToolUseID, &out.AgentID, &out.ParentToolUseID,
+		&out.ParentAgentID, &out.AgentType, &out.Description, &out.Model} {
+		*field = r.redactor.Redact(*field)
+	}
 	r.mu.Lock()
-	r.activity = time.Now()
+	// Subagent files can be written by anyone for ever: they do not put off the idle end.
+	if e.AgentID == "" {
+		r.activity = time.Now()
+	}
 	first := e.Type == events.SessionStarted && !r.ready
 	r.ready = r.ready || first
 	r.mu.Unlock()

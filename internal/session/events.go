@@ -27,7 +27,16 @@ type Event struct {
 	Input           any
 	IsError         bool
 	Model           string
-	NewTurn         bool // message.delivered: the message ran as a turn of its own (TurnID is that turn)
+	NewTurn         bool   // message.delivered: the message ran as a turn of its own (TurnID is that turn)
+	AgentID         string // a subagent's event; empty for the main agent
+	ParentToolUseID string
+	ParentAgentID   string // subagent.started and subagent.finished, as AgentType, Description and Depth
+	AgentType       string
+	Description     string
+	Depth           int
+	DurationMS      *int64 // the end of a turn
+	Truncated       bool
+	Bytes           int64 // size of the whole text, when Truncated
 	Usage           transcript.TokenUsage
 }
 

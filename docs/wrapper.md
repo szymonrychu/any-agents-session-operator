@@ -13,6 +13,7 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `POST /v1/interrupt` | stop the running turn |
 | `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `run.ended` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
+| `GET /v1/subagents` | the subagent files of this run, `application/gzip`: a tar of `<claude session id>/agent-<id>.jsonl` and `.meta.json`; 404 `no_subagents` |
 | `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
 
 `WRAPPER_PROTOCOL` must be `3`, the protocol of this wrapper, or the process does not start. Every
@@ -85,8 +86,28 @@ say that it failed.
 
 `run.ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
 (`/v1/start` answers before the boot). `run.ended` is the last event, with `reason` and
-`exit_code`. An event above 768 KiB is sent without its `input` and with a shortened `text`,
-marked `truncated`.
+`exit_code`.
+
+The log holds every record claude writes to its transcripts, secrets masked:
+
+- `user.message`: `text` without the markers, `source` `user` (sent over the API or a slash
+  command), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
+  notifications, interrupt notes and what claude writes itself). `turn.started` carries `text`
+  only for a slash command, which claude may not record; `message.queued` carries it too.
+- `agent.message`, `agent.thinking` (a summary, when the model thinks at all), `agent.tool_use`,
+  `agent.tool_result` with the tool's `name` and the whole output (of a failed command claude
+  keeps about 10,000 characters), `session.compacted`.
+- `agent.usage`: once per message, with its highest counts, when the next message of that agent
+  follows or the turn, the subagent or the run ends.
+- `subagent.started` and `subagent.finished`, more than once for one that is woken again, with
+  `parent_agent_id`, `agent_type`, `description` and `depth`. Every event of a subagent has
+  `agent_id` and `parent_tool_use_id`, the call that started it, and no `turn_id`.
+
+A record of the main agent outside a turn has no `turn_id`. The ends of a turn have
+`duration_ms`. An event above 768 KiB loses the end of its `text`, or has as `input` a string
+with the start of its JSON; `truncated` is set and `bytes` is the full size. The wrapper keeps
+the last 16384 events or 64 MiB. Once claude has ended, what it wrote last is read for at most
+the time it had to end.
 
 ## Exit codes
 

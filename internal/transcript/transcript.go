@@ -164,7 +164,7 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 
 func promptEvents(text string, r *redact.Redactor) []Event {
 	if strings.HasPrefix(text, InterruptPrefix) {
-		return []Event{{Kind: Interrupted}}
+		return []Event{{Kind: Interrupted, Text: r.Redact(text)}}
 	}
 	ev := Event{Kind: UserPrompt, Text: r.Redact(text)}
 	ev.TurnMarker, ev.MessageMarker = Markers(text)
