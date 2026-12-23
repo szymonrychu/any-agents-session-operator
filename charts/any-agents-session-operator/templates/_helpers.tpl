@@ -249,11 +249,11 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
+            - name: MEMORY_LIMIT
+              valueFrom: {resourceFieldRef: {resource: limits.memory}}
             {{- if $gateway }}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: MEMORY_LIMIT
-              valueFrom: {resourceFieldRef: {resource: limits.memory}}
             {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
             {{- with $v.extraEnv }}
             {{- toYaml . | nindent 12 }}

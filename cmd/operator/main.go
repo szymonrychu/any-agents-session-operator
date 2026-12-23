@@ -96,6 +96,9 @@ func runController(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := limitMemory(os.Getenv("MEMORY_LIMIT")); err != nil {
+		return err
+	}
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		return err
