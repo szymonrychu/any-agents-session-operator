@@ -1,13 +1,11 @@
 package wrapper
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -457,23 +455,9 @@ func (r *Runtime) loadSeen(resume string) error {
 	defer func() { _ = f.Close() }()
 	done := make(chan struct{})
 	close(done)
-	for lines := bufio.NewReader(f); ; {
-		line, err := lines.ReadBytes('\n')
-		for _, e := range transcript.ParseLine(line, nil) {
-			if e.Kind != transcript.UserPrompt || e.Sidechain || e.Meta {
-				continue
-			}
-			for _, id := range transcript.MarkerIDs(e.Text) {
-				r.messages[id] = &message{done: done, settled: done, state: wrapperclient.MessageConfirmed}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
+	return transcript.ReadMarkers(f, func(id string) {
+		r.messages[id] = &message{done: done, settled: done, state: wrapperclient.MessageConfirmed}
+	})
 }
 
 // deliver types text into the running turn or as a new one. id is the caller's message id, which

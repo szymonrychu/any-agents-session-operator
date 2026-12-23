@@ -16,3 +16,8 @@ func Report(ctx context.Context, o Options, ref controller.SessionRef) (controll
 func Resume(ctx context.Context, o Options, s *v1alpha1.Session) error {
 	return (&dispatcher{Options: o}).resume(ctx, s)
 }
+
+// Recover is what the follower settles when a run ends.
+func Recover(ctx context.Context, o Options, ref controller.SessionRef) (bool, error) {
+	return (&follower{Options: o}).Recover(ctx, ref, false)
+}
