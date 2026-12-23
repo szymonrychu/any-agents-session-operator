@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -74,6 +75,8 @@ type Options struct {
 	ContinueBackoff time.Duration
 	DefaultTTL      time.Duration
 	DedupRetention  time.Duration
+	// Registry gets the business metrics; without one they are not served.
+	Registry prometheus.Registerer
 	// Poll is how often the queue is looked at without a notification.
 	Poll time.Duration
 }
@@ -131,7 +134,12 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		Finalizers:        []string{cleanupFinalizer},
 		Wake:              wake,
 	}
+	var registered error
+	if o.Registry != nil {
+		registered = o.Registry.Register(newCollector(o.Queue, mgr.GetClient(), mgr.Elected()))
+	}
 	return errors.Join(
+		registered,
 		sessions.SetupWithManager(mgr),
 		controller.SetupConditions(mgr, o.OperatorLabels),
 		setupCleanup(mgr, o),

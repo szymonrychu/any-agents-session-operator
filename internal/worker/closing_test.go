@@ -13,6 +13,8 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
+	names "github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
 
@@ -138,6 +140,17 @@ func TestAClosingPodDoesNotHoldOthers(t *testing.T) {
 	}
 }
 
+// folded is a queue that has every event of the run counted.
+type folded struct {
+	worker.Queue
+	state metrics.RunState
+	seq   int64
+}
+
+func (f folded) RunState(context.Context, string, int32) (metrics.RunState, int64, error) {
+	return f.state, f.seq, nil
+}
+
 // The handover of a closing run is no work: cut, it does not make an idle session look open.
 func TestReportOfAClosingRun(t *testing.T) {
 	const (
@@ -164,13 +177,17 @@ func TestReportOfAClosingRun(t *testing.T) {
 		},
 	} {
 		a := newMemory()
+		var state metrics.RunState
 		ref := controller.SessionRef{Name: "s", Run: 1}
 		var events []archive.Event
 		for i, data := range c.events {
 			events = append(events, archive.Event{Seq: int64(i + 1), Data: json.RawMessage(data)})
+			var e names.Event
+			must(t, json.Unmarshal([]byte(data), &e))
+			metrics.Fold(&state, metrics.Run{}, nil, e)
 		}
 		must(t, a.AppendEvents(t.Context(), archive.SessionKey{Name: "s"}, 1, events))
-		got, err := worker.Report(t.Context(), worker.Options{Archive: a}, ref)
+		got, err := worker.Report(t.Context(), worker.Options{Archive: a, Queue: folded{state: state, seq: int64(len(events))}}, ref)
 		must(t, err)
 		if got != c.want {
 			t.Errorf("%s: %+v", name, got)
