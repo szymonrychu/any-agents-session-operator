@@ -126,7 +126,11 @@ type Queue interface {
 	// Enqueue returns false and the first item for a DedupID already seen in the pool.
 	Enqueue(ctx context.Context, e Event) (Item, bool, error)
 	EnqueueSession(ctx context.Context, s SessionRef, p PoolRef, priority int) (Item, error)
-	EnqueueResume(ctx context.Context, s SessionRef, p PoolRef) (Item, error)
+	// Finished is to be read before deciding that a resume is due, and handed to EnqueueResume.
+	Finished(ctx context.Context, s SessionRef) (int, error)
+	// EnqueueResume returns the open resume of the session, or queues one. It queues none, and
+	// returns a zero Item, if an item of the session ended since Finished answered finished.
+	EnqueueResume(ctx context.Context, s SessionRef, p PoolRef, finished int) (Item, error)
 	// Claim returns nil when nothing can start.
 	Claim(ctx context.Context, l Limits) (*Item, error)
 	Assigned(ctx context.Context, s SessionRef) (*Item, error)

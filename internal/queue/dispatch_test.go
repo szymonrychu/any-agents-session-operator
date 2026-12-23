@@ -21,7 +21,7 @@ func TestARunHoldsItsOwnSlot(t *testing.T) {
 		}
 	}
 	check(t, q.ReleaseRun(ctx, s, 1))
-	must(q.EnqueueResume(ctx, s, PoolRef{}))(t)
+	must(q.EnqueueResume(ctx, s, PoolRef{}, must(q.Finished(ctx, s))(t)))(t)
 	must(q.Claim(ctx, wide))(t)
 	check(t, q.ReleaseRun(ctx, s, 1)) // a repeated release of the last run
 	open := must(q.Active(ctx))(t)
@@ -130,7 +130,7 @@ func TestWhatResumesASession(t *testing.T) {
 	_, _, err = q.AddMessage(ctx, s, "2", "late", LaneRegular)
 	check(t, err)
 	resumes(true, true)
-	resume := must(q.EnqueueResume(ctx, s, PoolRef{}))(t)
+	resume := must(q.EnqueueResume(ctx, s, PoolRef{}, must(q.Finished(ctx, s))(t)))(t)
 	check(t, q.Remove(ctx, resume.ID))
 	resumes(false, false)
 	_, _, err = q.AddMessage(ctx, s, "3", "again", LaneRegular)

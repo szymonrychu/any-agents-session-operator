@@ -442,11 +442,17 @@ func (d *dispatcher) unconfirm(ctx context.Context, ref queue.SessionRef) error 
 
 // resume queues a new run of an ended Session if it is due.
 func (d *dispatcher) resume(ctx context.Context, s *v1alpha1.Session) error {
+	ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
+	// Read first: an item that ends from here on voids the decision, the next pass takes it anew.
+	finished, err := d.Queue.Finished(ctx, ref)
+	if err != nil {
+		return err
+	}
 	due, err := d.resumes(ctx, d.client, s)
 	if err != nil || !due {
 		return err
 	}
-	_, err = d.Queue.EnqueueResume(ctx, queue.SessionRef{Namespace: s.Namespace, Name: s.Name}, poolOf(s))
+	_, err = d.Queue.EnqueueResume(ctx, ref, poolOf(s), finished)
 	return err
 }
 
