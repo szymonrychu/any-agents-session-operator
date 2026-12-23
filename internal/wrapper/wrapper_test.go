@@ -2,10 +2,13 @@ package wrapper
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -838,20 +841,24 @@ func TestMCPConfigIsPassedOrFailsTheBoot(t *testing.T) {
 	}
 }
 
-// scripts writes the three lifecycle scripts; each appends its name to the returned log.
-func scripts(t *testing.T, c *Config, body map[string]string) string {
+// writeHooks writes the named hook files; each appends its name to the returned log, then runs its body.
+func writeHooks(t *testing.T, c *Config, bodies map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "ran")
-	for name, into := range map[string]*string{"start": &c.ScriptStart, "resume": &c.ScriptResume, "stop": &c.ScriptStop} {
-		*into = filepath.Join(dir, name)
-		script := "#!/bin/sh\necho " + name + " >>" + log + "\npwd >>" + log + ".pwd\n" + body[name] + "\n"
-		if err := os.WriteFile(*into, []byte(script), 0o700); err != nil {
+	c.HookDir = t.TempDir()
+	log := filepath.Join(t.TempDir(), "ran")
+	for file, body := range bodies {
+		script := "#!/bin/sh\necho " + file + " >>" + log + "\npwd >>" + log + ".pwd\n" + body + "\n"
+		if err := os.WriteFile(filepath.Join(c.HookDir, file), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c.ScriptTimeout, c.StopTimeout = 10*time.Second, 10*time.Second
+	c.HookTimeout, c.StopTimeout = 10*time.Second, 10*time.Second
 	return log
+}
+
+// allHooks is one hook of each phase.
+func allHooks(t *testing.T, c *Config) string {
+	return writeHooks(t, c, map[string]string{"start-00-a": "", "resume-00-a": "", "stop-00-a": ""})
 }
 
 func ran(log string) []string {
@@ -859,62 +866,186 @@ func ran(log string) []string {
 	return strings.Fields(string(b))
 }
 
-func scriptDone(name string) func(sse) bool {
-	return func(e sse) bool { return e.Type == "script_finished" && e.Data["script"] == name }
+func hookDone(phase, name string) func(sse) bool {
+	return func(e sse) bool {
+		return e.Type == "script_finished" && e.Data["script"] == phase && e.Data["hook"] == name
+	}
 }
 
-func TestLifecycleScriptsRunAroundClaude(t *testing.T) {
-	const secret = "script-secret-12345"
-	var log, workdir string
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func captureLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	buf := &syncBuffer{}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
+	return buf
+}
+
+func TestLifecycleHooksRunAroundClaude(t *testing.T) {
+	const secret = "hook-secret-12345"
+	logs := captureLogs(t)
+	var ranLog, workdir string
 	g := newRig(t, "", func(c *Config) {
-		log = scripts(t, c, map[string]string{"start": "echo token $MY_TOKEN; yes filler | head -c 100000; echo the end", "stop": "exit 3"})
+		ranLog = writeHooks(t, c, map[string]string{
+			"start-00-a": "echo token $MY_TOKEN; yes filler | head -c 100000; echo; echo token $MY_TOKEN; echo the end",
+			"stop-00-a":  "exit 3",
+		})
 		workdir, c.ExitGrace = c.Workdir, time.Second
 		c.Env = append(c.Env, "MY_TOKEN="+secret)
 	})
 	ev := g.events("")
 	g.start("x")
-	started := ev.wait(t, "start script", scriptDone("start"))
+	started := ev.wait(t, "start hook", hookDone("start", "a"))
 	out, _ := started.Data["text"].(string)
 	if len(out) > 17<<10 || !strings.HasSuffix(out, "the end\n") || strings.Contains(out, secret) {
 		t.Fatalf("output (%d bytes): %.200q", len(out), out)
 	}
 	ev.wait(t, "completed", typed("turn_completed"))
 	g.cancel()
-	stopped := ev.wait(t, "stop script", scriptDone("stop"))
+	stopped := ev.wait(t, "stop hook", hookDone("stop", "a"))
 	if stopped.Data["is_error"] != true {
 		t.Fatalf("stop = %v", stopped.Data)
 	}
 	if code := g.exitCode(); code != 0 {
-		t.Fatalf("a failing stop script changed the exit code to %d", code)
+		t.Fatalf("a failing stop hook changed the exit code to %d", code)
 	}
-	if got := ran(log); !slices.Equal(got, []string{"start", "stop"}) {
+	if got := ran(ranLog); !slices.Equal(got, []string{"start-00-a", "stop-00-a"}) {
 		t.Fatalf("ran %v", got)
 	}
-	for _, dir := range ran(log + ".pwd") {
+	for _, dir := range ran(ranLog + ".pwd") {
 		if dir != workdir {
 			t.Errorf("ran in %s", dir)
 		}
 	}
+	var lines []string
+	size := 0
+	for _, raw := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var rec struct{ Msg, Phase, Hook, Line string }
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+			t.Fatalf("log line %q: %v", raw, err)
+		}
+		if rec.Msg == "hook output" && rec.Phase == "start" && rec.Hook == "a" {
+			lines = append(lines, rec.Line)
+			size += len(rec.Line) + 1
+		}
+	}
+	if size <= 17<<10 || size > 64<<10 || lines[len(lines)-1] != "the end" || !strings.HasPrefix(lines[len(lines)-2], "token ") {
+		t.Errorf("logged %d bytes in %d lines", size, len(lines))
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Error("the secret is in the log")
+	}
 }
 
-func TestResumeRunsTheResumeScriptAndIdleExitTheStopScript(t *testing.T) {
+func TestHooksRunInOrderAndTheFirstFailureStopsTheBoot(t *testing.T) {
+	var ranLog string
+	g := newRig(t, "", func(c *Config) {
+		ranLog = writeHooks(t, c, map[string]string{"start-02-c": "", "start-00-z": ""})
+		c.ExitGrace = time.Second
+		// No "#!" and no execute bit: /bin/sh runs it.
+		body := "echo start-01-b >>" + ranLog + "\nexit 7\n"
+		if err := os.WriteFile(filepath.Join(c.HookDir, "start-01-b"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ev := g.events("")
+	g.start("x")
+	ev.wait(t, "boot failed", typed("boot_failed"))
+	if code := g.exitCode(); code != ExitBootFailed || len(g.fakeLog("start")) != 0 {
+		t.Fatalf("exit %d, launches %d", code, len(g.fakeLog("start")))
+	}
+	if got := ran(ranLog); !slices.Equal(got, []string{"start-00-z", "start-01-b"}) {
+		t.Fatalf("ran %v", got)
+	}
+	if n := ev.count("script_finished"); n != 2 {
+		t.Fatalf("%d hook events", n)
+	}
+	failed := ev.wait(t, "the failure", hookDone("start", "b"))
+	if failed.Data["is_error"] != true || failed.Data["reason"] != "exit status 7" || failed.Data["duration_ms"] == nil {
+		t.Errorf("failed hook = %v", failed.Data)
+	}
+}
+
+func TestEveryStopHookRunsBesideAHangingOne(t *testing.T) {
+	g := newRig(t, "", func(c *Config) {
+		writeHooks(t, c, map[string]string{"stop-00-one": "", "stop-01-two": "sleep 60", "stop-02-three": ""})
+		c.StopTimeout, c.ExitGrace = 3*time.Second, time.Second
+	})
+	ev := g.events("")
+	g.start("")
+	g.cancel()
+	for name, hangs := range map[string]bool{"one": false, "two": true, "three": false} {
+		done := ev.wait(t, name, hookDone("stop", name))
+		if reason, _ := done.Data["reason"].(string); (done.Data["is_error"] == true) != hangs || hangs != strings.HasPrefix(reason, "timed out") {
+			t.Errorf("%s = %v", name, done.Data)
+		}
+	}
+}
+
+func TestStopHooksLearnTheReason(t *testing.T) {
+	for reason, end := range map[string]func(*rig){
+		"signal":       func(g *rig) { g.cancel() },
+		"idle_timeout": func(*rig) {},
+		"failed":       func(g *rig) { g.message("m1", "die") },
+	} {
+		t.Run(reason, func(t *testing.T) {
+			g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"exit": 3}]}]}`, func(c *Config) {
+				writeHooks(t, c, map[string]string{"stop-00-a": "echo $AASO_STOP_REASON"})
+				c.ExitGrace = time.Second
+				if reason == "idle_timeout" {
+					c.IdleTimeout = 500 * time.Millisecond
+				}
+			})
+			ev := g.events("")
+			g.start("")
+			end(g)
+			done := ev.wait(t, "stop hook", hookDone("stop", "a"))
+			if done.Data["text"] != reason+"\n" {
+				t.Errorf("stop = %v", done.Data)
+			}
+		})
+	}
+}
+
+func TestResumeRunsTheResumeHooksAndIdleExitTheStopHooks(t *testing.T) {
 	const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	var log string
 	g := newRig(t, "", func(c *Config) {
-		log = scripts(t, c, nil)
+		log = allHooks(t, c)
 		c.IdleTimeout = 500 * time.Millisecond
 	})
 	g.do("PUT", "/v1/transcript?claude_session_id="+id, "{}\n")
 	g.do("POST", "/v1/start", `{"resume":"`+id+`"}`)
-	if code := g.exitCode(); code != 0 || !slices.Equal(ran(log), []string{"resume", "stop"}) {
+	if code := g.exitCode(); code != 0 || !slices.Equal(ran(log), []string{"resume-00-a", "stop-00-a"}) {
 		t.Fatalf("exit %d, ran %v", code, ran(log))
 	}
 }
 
-func TestNoScriptRunsWhenNothingWasStarted(t *testing.T) {
+func TestNoHookRunsWhenNothingWasStarted(t *testing.T) {
 	var log string
 	g := newRig(t, "", func(c *Config) {
-		log = scripts(t, c, nil)
+		log = allHooks(t, c)
 		c.StartTimeout = 200 * time.Millisecond
 	})
 	if code := g.exitCode(); code != ExitNeverStarted || len(ran(log)) != 0 {
@@ -922,12 +1053,12 @@ func TestNoScriptRunsWhenNothingWasStarted(t *testing.T) {
 	}
 }
 
-func TestFailingOrHangingStartScriptFailsTheBoot(t *testing.T) {
+func TestFailingOrHangingStartHookFailsTheBoot(t *testing.T) {
 	for name, body := range map[string]string{"exit": "echo broken; exit 7", "timeout": "sleep 60"} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, "", func(c *Config) {
-				scripts(t, c, map[string]string{"start": body})
-				c.ScriptTimeout, c.ExitGrace = 500*time.Millisecond, time.Second
+				writeHooks(t, c, map[string]string{"start-00-a": body})
+				c.HookTimeout, c.ExitGrace = 500*time.Millisecond, time.Second
 			})
 			ev := g.events("")
 			g.start("x")

@@ -35,7 +35,9 @@ type Event struct {
 	Seq             uint64                 `json:"seq"`  // the SSE id
 	Time            string                 `json:"time"` // UTC, set on publish
 	Type            string                 `json:"type"`
-	Script          string                 `json:"script,omitempty"`
+	Script          string                 `json:"script,omitempty"` // script_finished: the hook's phase
+	Hook            string                 `json:"hook,omitempty"`
+	DurationMS      *int64                 `json:"duration_ms,omitempty"`
 	TurnID          string                 `json:"turn_id,omitempty"`
 	Source          string                 `json:"source,omitempty"`
 	MessageID       string                 `json:"message_id,omitempty"`
