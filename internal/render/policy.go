@@ -153,7 +153,7 @@ func policy(in Input, set egressSet) (*unstructured.Unstructured, error) {
 					"key": "app.kubernetes.io/component", "operator": "In", "values": []any{"controller", "api"},
 				}},
 			}},
-			"toPorts":       tcp(strconv.Itoa(WrapperPort)),
+			"toPorts": tcp(strconv.Itoa(WrapperPort)),
 		}},
 		"egress": egress,
 	}}}

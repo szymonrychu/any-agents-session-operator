@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +49,8 @@ type Options struct {
 	Key []byte
 	// ServiceNamespaces are the namespaces whose Services a server may be; nil allows all.
 	ServiceNamespaces []string
+	// DeniedCIDRs are addresses no host that is not a Service may resolve to.
+	DeniedCIDRs []netip.Prefix
 	// Transport to the servers and the token endpoints; nil is the default.
 	Transport http.RoundTripper
 }
@@ -83,7 +86,7 @@ func New(o Options) *Gateway {
 	}
 	transport := o.Transport
 	if transport == nil {
-		transport = newTransport()
+		transport = newTransport(o.DeniedCIDRs)
 	}
 	g.client = &http.Client{
 		Transport:     transport,

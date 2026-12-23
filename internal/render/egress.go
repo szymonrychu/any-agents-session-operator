@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,19 +87,40 @@ func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
 	return rule{origin: "agentmcpserver " + s.Name, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
 }
 
+var mcpHostName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
+
+// McpHost is the one rule for the hosts of MCP servers and their token endpoints, here and in
+// the gateway. It returns the namespace of a Service, or nothing for any other DNS name.
+func McpHost(host string) (string, error) {
+	// A name of one label or an IP address would reach places no namespace list covers.
+	if !mcpHostName.MatchString(host) || net.ParseIP(host) != nil {
+		return "", errors.New("the host must be a lower case DNS name with a dot")
+	}
+	if inCluster(host) {
+		parts := strings.Split(strings.TrimSuffix(host, ".cluster.local"), ".")
+		if len(parts) != 3 {
+			return "", errors.New("want <service>.<namespace>.svc")
+		}
+		return parts[1], nil
+	}
+	if strings.HasSuffix(host, ".cluster.local") {
+		return "", errors.New("want <service>.<namespace>.svc")
+	}
+	return "", nil
+}
+
 // ValidateMcpServer reports a server the gateway could not be asked to reach.
 func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
 	r, err := mcpURL(s)
 	if err != nil {
 		return err
 	}
-	// A name of one label would be looked up in the search domains of the gateway.
-	if !strings.Contains(r.host, ".") || !inCluster(r.host) && strings.HasSuffix(r.host, ".cluster.local") {
-		return fmt.Errorf("%s: spec.url: want <service>.<namespace>.svc or a full DNS name", r.origin)
+	namespace, err := McpHost(r.host)
+	if err != nil {
+		return fmt.Errorf("%s: spec.url: %w", r.origin, err)
 	}
-	if inCluster(r.host) {
-		_, err = clusterHost(r)
-		return err
+	if namespace != "" {
+		return nil
 	}
 	secret := s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
 	if r.scheme == "http" && secret {

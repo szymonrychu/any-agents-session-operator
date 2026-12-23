@@ -231,6 +231,7 @@ spec:
             {{- else if $gateway }}
             - --listen=:{{ $c.port }}
             - --service-namespaces={{ without $v.serviceNamespaces "" | join "," }}
+            - --denied-cidrs={{ join "," $c.deniedCIDRs }}
             {{- else }}
             - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -80,6 +81,7 @@ func runGateway(args []string) error {
 	leader := flags.Bool("leader-elect", true, "elect one replica for the work only one may do")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to serve; empty serves all")
 	serviceList := flags.String("service-namespaces", "", "comma separated namespaces, besides -namespaces, whose Services may be MCP servers")
+	deniedList := flags.String("denied-cidrs", "", "comma separated ranges no MCP server or token endpoint outside the Services may resolve to, such as those of the pods and Services")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -98,6 +100,14 @@ func runGateway(args []string) error {
 	}
 	comma := func(r rune) bool { return r == ',' }
 	namespaces := strings.FieldsFunc(*namespaceList, comma)
+	var denied []netip.Prefix
+	for _, cidr := range strings.FieldsFunc(*deniedList, comma) {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return fmt.Errorf("denied-cidrs: %w", err)
+		}
+		denied = append(denied, prefix)
+	}
 	options := ctrl.Options{
 		Scheme:                  scheme,
 		Metrics:                 metricsserver.Options{BindAddress: *metricsAddress},
@@ -131,7 +141,7 @@ func runGateway(args []string) error {
 	if err != nil {
 		return err
 	}
-	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Direct: direct, Key: key, ServiceNamespaces: serviceNamespaces})
+	gateway := mcpgateway.New(mcpgateway.Options{Client: mgr.GetClient(), Direct: direct, Key: key, ServiceNamespaces: serviceNamespaces, DeniedCIDRs: denied})
 	server := &gatewayServer{listen: *listen, gateway: gateway}
 	if err := errors.Join(
 		mcpgateway.SetupDiscovery(mgr, gateway),

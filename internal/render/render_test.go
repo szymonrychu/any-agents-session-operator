@@ -689,3 +689,11 @@ func TestWithoutMcpServersThereIsNoKeyAndNoGateway(t *testing.T) {
 		t.Errorf("%+v %s", out.KeySecret, all)
 	}
 }
+
+// The controller accepts no host the gateway would refuse.
+func TestMcpServerHostRule(t *testing.T) {
+	server := &v1alpha1.AgentMcpServer{Spec: v1alpha1.McpServerSpec{URL: "https://a_b.example.com/mcp"}}
+	if err := render.ValidateMcpServer(server); err == nil {
+		t.Error("a_b.example.com is accepted")
+	}
+}

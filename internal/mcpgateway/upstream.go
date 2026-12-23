@@ -10,13 +10,14 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"regexp"
 	"slices"
-	"strings"
+	"syscall"
 	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 var errPlainLogin = errors.New("a credential goes over http only to a Service of the cluster, use https")
@@ -26,11 +27,32 @@ func hasCredential(s *v1alpha1.AgentMcpServer) bool {
 	return s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
 }
 
-var hostName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
-
 // serviceHost reports whether host names a Service of the cluster.
 func serviceHost(host string) bool {
-	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
+	namespace, err := render.McpHost(host)
+	return err == nil && namespace != ""
+}
+
+var errAddress = errors.New("the address is not allowed")
+
+// metadata6 is where clouds serve instance metadata over IPv6.
+var metadata6 = netip.MustParseAddr("fd00:ec2::254")
+
+// checkAddress refuses the addresses no server is at, and for a host that is no Service the
+// denied ranges too.
+func checkAddress(address string, service bool, denied []netip.Prefix) error {
+	at, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return errAddress
+	}
+	ip := at.Addr().Unmap().WithZone("")
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || ip == metadata6 {
+		return errAddress
+	}
+	if !service && slices.ContainsFunc(denied, func(p netip.Prefix) bool { return p.Contains(ip) }) {
+		return errAddress
+	}
+	return nil
 }
 
 // serverURL is the address of a server.
@@ -51,31 +73,21 @@ func checkURL(u *url.URL, namespaces map[string]bool, credential bool) error {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
 		return errors.New("must be a plain http or https URL")
 	}
-	host := u.Hostname()
-	// A name of one label or an IP address would reach places no namespace list covers.
-	if !hostName.MatchString(host) || net.ParseIP(host) != nil {
-		return errors.New("the host must be a lower case DNS name with a dot")
-	}
-	if serviceHost(host) {
-		parts := strings.Split(strings.TrimSuffix(host, ".cluster.local"), ".")
-		if len(parts) != 3 {
-			return errors.New("want <service>.<namespace>.svc")
-		}
-		if namespaces != nil && !namespaces[parts[1]] {
-			return fmt.Errorf("namespace %s is not listed in serviceNamespaces", parts[1])
-		}
-		return nil
-	}
-	if strings.HasSuffix(host, ".cluster.local") {
-		return errors.New("want <service>.<namespace>.svc")
-	}
-	if u.Scheme == "http" && credential {
+	namespace, err := render.McpHost(u.Hostname())
+	switch {
+	case err != nil:
+		return err
+	case namespace != "" && namespaces != nil && !namespaces[namespace]:
+		return fmt.Errorf("namespace %s is not listed in serviceNamespaces", namespace)
+	case namespace == "" && u.Scheme == "http" && credential:
 		return errPlainLogin
 	}
 	return nil
 }
 
-func newTransport() *http.Transport {
+// newTransport checks every address it connects to after the name is resolved, so no other
+// answer of a DNS server can differ from the one checked.
+func newTransport(denied []netip.Prefix) *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		DisableCompression: true, IdleConnTimeout: 90 * time.Second, MaxResponseHeaderBytes: 64 << 10,
@@ -83,10 +95,17 @@ func newTransport() *http.Transport {
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			// A rooted name is not tried in the search domains of the pod, so a short name cannot
 			// reach a Service of a namespace that is not listed.
-			if host, port, err := net.SplitHostPort(address); err == nil && !serviceHost(host) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, fmt.Errorf("address: %w", err)
+			}
+			service := serviceHost(host)
+			if !service && net.ParseIP(host) == nil {
 				address = net.JoinHostPort(host+".", port)
 			}
-			return dialer.DialContext(ctx, network, address)
+			checked := *dialer
+			checked.Control = func(_, address string, _ syscall.RawConn) error { return checkAddress(address, service, denied) }
+			return checked.DialContext(ctx, network, address)
 		},
 	}
 }
