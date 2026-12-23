@@ -31,7 +31,7 @@ spec:
         dns:
         - matchName: api.anthropic.com
         - matchName: github.com
-        - matchName: tools.sessions.svc.cluster.local
+        - matchName: aaso-mcp-gateway.aaso-system.svc.cluster.local
   - toFQDNs:
     - matchName: api.anthropic.com
     - matchName: github.com
@@ -40,8 +40,9 @@ spec:
       - {port: "443", protocol: TCP}
   - toEndpoints:
     - matchLabels:
-        k8s:io.kubernetes.pod.namespace: sessions
-        app.kubernetes.io/name: tools
+        k8s:io.kubernetes.pod.namespace: aaso-system
+        app.kubernetes.io/name: any-agents-session-operator
+        app.kubernetes.io/component: mcp-gateway
     toPorts:
     - ports:
       - {port: "8080", protocol: TCP}

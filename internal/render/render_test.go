@@ -15,16 +15,18 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 const (
 	repo    = "/example/project.git"
 	mcpHost = "tools.sessions.svc.cluster.local"
+
+	gatewayKey = "0123456789abcdef0123456789abcdef"
 )
 
 var repoPaths = []v1alpha1.Path{repo + "/info/refs", repo + "/git-upload-pack", repo + "/git-receive-pack"}
@@ -66,10 +68,8 @@ func goldenInput() render.Input {
 				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Basic ", SecretKeyRef: secret("git-credentials", "GIT_BASIC")},
 			}),
 		},
-		Run: 1,
-		Services: map[string]render.Service{
-			mcpHost + ":8080": {Namespace: "sessions", Selector: map[string]string{"app.kubernetes.io/name": "tools"}, TargetPort: intstr.FromInt32(8080)},
-		},
+		Run:               1,
+		Gateway:           render.Gateway{Service: "aaso-mcp-gateway", Port: 8080, Key: []byte(gatewayKey)},
 		OperatorNamespace: "aaso-system",
 		OperatorLabels:    map[string]string{"app.kubernetes.io/name": "any-agents-session-operator"},
 	}
@@ -617,5 +617,69 @@ func TestCredentialsNeedTLSOutsideTheCluster(t *testing.T) {
 	in.Egresses = []*v1alpha1.AgentHttpEgress{egress(rule)}
 	if _, err := render.Run(in); err == nil {
 		t.Error("a credential over plain http left the cluster")
+	}
+}
+
+// whole is everything rendered of a run.
+func whole(t *testing.T, out render.Objects) string {
+	t.Helper()
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The URL, login and headers of a server are the gateway's to use: no pod learns of them.
+func TestNothingOfAnMcpServerReachesThePod(t *testing.T) {
+	in := goldenInput()
+	spec := &in.MCPServers[0].Spec
+	spec.Auth = &v1alpha1.McpAuth{UserPassword: &v1alpha1.McpUserPasswordAuth{
+		UsernameRef: secret("login", "user"), PasswordRef: secret("login", "password"),
+	}}
+	spec.Headers = append(spec.Headers, v1alpha1.McpHeader{Name: "X-Plain", Value: "plain-value"})
+	out := mustRender(t, in)
+	all := whole(t, out)
+	for _, s := range []string{mcpHost, "/docs/mcp", "login", "tool-keys", "X-Agent-Key", "X-Plain", "plain-value"} {
+		if strings.Contains(all, s) {
+			t.Errorf("rendered: %s", s)
+		}
+	}
+	if got := out.AgentConfig.Data["mcp.json"]; !strings.Contains(got, `"Authorization": "Bearer placeholder"`) ||
+		!strings.Contains(got, `"http://aaso-mcp-gateway.aaso-system.svc.cluster.local:8080/v1/servers/docs"`) {
+		t.Errorf("mcp.json: %s", got)
+	}
+}
+
+func TestGatewayKeyIsTheSidecarsOnly(t *testing.T) {
+	out := mustRender(t, goldenInput())
+	key := string(out.KeySecret.Data["key"])
+	claims, err := mcpkey.Verify([]byte(gatewayKey), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "claims", claims, mcpkey.Claims{Namespace: "sessions", Session: "s1", UID: "uid-1", Run: 1})
+	if len(out.KeySecret.OwnerReferences) != 1 || out.KeySecret.OwnerReferences[0].Name != "s1" {
+		t.Errorf("owner: %+v", out.KeySecret.OwnerReferences)
+	}
+	spec := out.Job.Spec.Template.Spec
+	mounted := func(c corev1.Container) bool {
+		return strings.Contains(strings.Join(mounts(spec, c), ";"), "secret "+out.KeySecret.Name+" ")
+	}
+	if !mounted(spec.InitContainers[0]) || mounted(spec.Containers[0]) {
+		t.Error("the key is not mounted into the sidecar alone")
+	}
+	out.KeySecret = nil
+	if all := whole(t, out); strings.Contains(all, key) {
+		t.Error("the key is outside its Secret")
+	}
+}
+
+func TestWithoutMcpServersThereIsNoKeyAndNoGateway(t *testing.T) {
+	in := goldenInput()
+	in.MCPServers = nil
+	out := mustRender(t, in)
+	if all := whole(t, out); out.KeySecret != nil || strings.Contains(all, "aaso-mcp-gateway") || strings.Contains(all, "-mcp\"") {
+		t.Errorf("%+v %s", out.KeySecret, all)
 	}
 }

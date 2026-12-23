@@ -20,8 +20,8 @@ commonLabels: {}
 # Namespaces where Sessions may live. They must exist. Required.
 namespaces: []
 
-# Other namespaces holding a Service an MCP or egress entry points at: the controller may get
-# Services there.
+# Other namespaces holding a Service an MCP or egress entry points at: the MCP gateway reaches
+# in-cluster servers there, and the controller may get Services there for egress rules.
 serviceNamespaces: []
 
 # SessionPool access tokens; the API may get exactly these Secrets. Either
@@ -32,6 +32,12 @@ poolTokens: []
 
 # The admin token (secretFrom: a Secret of the release namespace). Required.
 adminToken:
+  value: ""
+  secretFrom: {name: "", value: ""}
+
+# Signs what a session pod shows the MCP gateway; at least 32 characters, random. Controller
+# and gateway read it. Required.
+mcpGatewayKey:
   value: ""
   secretFrom: {name: "", value: ""}
 
@@ -90,6 +96,15 @@ api:
     requests: {cpu: 20m, memory: 48Mi}
     limits: {memory: 256Mi}
 
+# The gateway between the sessions and the MCP servers.
+mcpGateway:
+  replicas: 2
+  port: 8080
+  extraArgs: []
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
 extraEnv: []
 nodeSelector: {}
 tolerations: []
@@ -98,10 +113,13 @@ affinity: {}
 crds:
   install: true
 
-# Ingress policy for the API pods. An empty list admits nothing from other pods.
+# Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
+# pods. The MCP gateway admits the session pods of the listed namespaces, and
+# mcpGatewayMetricsFrom to its metrics port.
 networkPolicy:
   enabled: false
   apiIngressFrom: []
+  mcpGatewayMetricsFrom: []
 
 # A CloudNativePG Cluster in the release namespace.
 cnpg:

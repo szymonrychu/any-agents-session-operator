@@ -86,6 +86,8 @@ type SessionReconciler struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// Gateway serves the MCP servers of the Agents.
+	Gateway render.Gateway
 	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
 	// assigned a slot to a Finished or Failed one.
 	Wake <-chan event.GenericEvent
@@ -659,7 +661,11 @@ func (r *SessionReconciler) createRun(ctx context.Context, s *v1alpha1.Session) 
 	for _, pvc := range out.PVCs {
 		objects = append(objects, pvc)
 	}
-	objects = append(objects, out.CASecret, out.CACert, out.ProxyConfig, out.AgentConfig, out.Policy, out.Job)
+	objects = append(objects, out.CASecret)
+	if out.KeySecret != nil {
+		objects = append(objects, out.KeySecret)
+	}
+	objects = append(objects, out.CACert, out.ProxyConfig, out.AgentConfig, out.Policy, out.Job)
 	for _, o := range objects {
 		err := r.Client.Create(ctx, o)
 		// A Secret is not ours to read: the error sends the next pass to delete and make it anew.
@@ -705,8 +711,8 @@ func refused(err error) error {
 }
 
 // cleanup deletes the objects of a run that the Session owns; PVCs stay. foreign names one of
-// them that it does not own. The CA Secret is deleted by name, unread: the name carries the
-// Session UID, so it is this Session's.
+// them that it does not own. The CA and key Secrets are deleted by name, unread: their names
+// carry the Session UID, so they are this Session's.
 func (r *SessionReconciler) cleanup(ctx context.Context, s *v1alpha1.Session, run int32) (foreign, err error) {
 	if run < 1 {
 		return nil, nil
@@ -742,8 +748,12 @@ func (r *SessionReconciler) cleanup(ctx context.Context, s *v1alpha1.Session, ru
 			return foreign, err
 		}
 	}
-	secret := &corev1.Secret{ObjectMeta: meta(render.SuffixCASecret)}
-	return foreign, client.IgnoreNotFound(r.Client.Delete(ctx, secret))
+	for _, suffix := range []string{render.SuffixCASecret, render.SuffixMCPKey} {
+		if err := r.Client.Delete(ctx, &corev1.Secret{ObjectMeta: meta(suffix)}); client.IgnoreNotFound(err) != nil {
+			return foreign, err
+		}
+	}
+	return foreign, nil
 }
 
 // input reads what render needs.
@@ -751,6 +761,7 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 	in := render.Input{
 		Session: s, Agent: &v1alpha1.Agent{}, Run: s.Status.Run, Services: map[string]render.Service{},
 		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage,
+		Gateway: r.Gateway,
 	}
 	get := func(name v1alpha1.ObjectName, o client.Object) error {
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(name)}, o)
@@ -776,7 +787,7 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 		}
 		in.Egresses = append(in.Egresses, o)
 	}
-	hosts, err := render.ClusterHosts(in.MCPServers, in.Egresses)
+	hosts, err := render.ClusterHosts(in.Egresses)
 	if err != nil {
 		return in, refusal{err}
 	}

@@ -40,6 +40,8 @@ trap 'rm -f "$tmp"' EXIT
 {
   printf 'adminToken:\n  value: "'
   token
+  printf '"\nmcpGatewayKey:\n  value: "'
+  token
   printf '"\n'
   if [ ${#pools[@]} -gt 0 ]; then
     printf 'poolTokens:\n'

@@ -117,27 +117,14 @@ func merge(user, fixed map[string]any) map[string]any {
 // placeholder stands for a header value the sidecar replaces.
 const placeholder = "placeholder"
 
-func mcpConfig(servers []*v1alpha1.AgentMcpServer) (string, error) {
+// mcpConfig points claude at the gateway, one address per linked server.
+func (in Input) mcpConfig() (string, error) {
 	out := map[string]any{}
-	for _, s := range servers {
-		entry := map[string]any{"type": "http", "url": s.Spec.URL}
-		secret, err := mcpSecretHeaders(s)
-		if err != nil {
-			return "", err
+	for _, s := range in.MCPServers {
+		out[s.Name] = map[string]any{
+			"type": "http", "url": "http://" + in.gatewayAddress() + serverPath(s.Name),
+			"headers": map[string]string{"Authorization": "Bearer " + placeholder},
 		}
-		headers := map[string]string{}
-		for _, h := range s.Spec.Headers {
-			if h.SecretRef == nil {
-				headers[h.Name] = h.Value
-			}
-		}
-		for _, h := range secret {
-			headers[h.Name] = h.Prefix + placeholder
-		}
-		if len(headers) > 0 {
-			entry["headers"] = headers
-		}
-		out[s.Name] = entry
 	}
 	return toJSON(map[string]any{"mcpServers": out})
 }

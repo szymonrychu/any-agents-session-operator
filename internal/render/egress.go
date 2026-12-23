@@ -86,55 +86,36 @@ func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
 	return rule{origin: "agentmcpserver " + s.Name, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
 }
 
-// mcpRules are the rules an MCP server implies: its URL, with its Secret headers injected.
-func mcpRules(s *v1alpha1.AgentMcpServer) ([]rule, error) {
-	base, err := mcpURL(s)
+// ValidateMcpServer reports a server the gateway could not be asked to reach.
+func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
+	r, err := mcpURL(s)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	base.methods = []string{"GET", "POST", "DELETE"}
-	injected, err := mcpSecretHeaders(s)
-	if err != nil {
-		return nil, err
+	// A name of one label would be looked up in the search domains of the gateway.
+	if !strings.Contains(r.host, ".") || !inCluster(r.host) && strings.HasSuffix(r.host, ".cluster.local") {
+		return fmt.Errorf("%s: spec.url: want <service>.<namespace>.svc or a full DNS name", r.origin)
 	}
-	if len(injected) == 0 {
-		return []rule{base}, nil
+	if inCluster(r.host) {
+		_, err = clusterHost(r)
+		return err
 	}
-	var out []rule
-	for i := range injected {
-		r := base
-		r.inject = &injected[i]
-		out = append(out, r)
+	secret := s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
+	if r.scheme == "http" && secret {
+		return fmt.Errorf("%s: a credential goes over http only to a Service of the cluster, not to %s", r.origin, r.host)
 	}
-	return out, nil
-}
-
-// mcpSecretHeaders are the headers of a server whose values come from Secrets.
-func mcpSecretHeaders(s *v1alpha1.AgentMcpServer) ([]v1alpha1.Header, error) {
-	var out []v1alpha1.Header
-	if a := s.Spec.Auth; a != nil {
-		if a.Token == nil {
-			return nil, fmt.Errorf("agentmcpserver %s: spec.auth: userPassword and oidc need the gateway", s.Name)
-		}
-		out = append(out, v1alpha1.Header{Name: "Authorization", Prefix: "Bearer ", SecretKeyRef: a.Token.SecretRef})
-	}
-	for _, h := range s.Spec.Headers {
-		if h.SecretRef != nil {
-			out = append(out, v1alpha1.Header{Name: h.Name, SecretKeyRef: *h.SecretRef})
-		}
-	}
-	return out, nil
+	return nil
 }
 
 // ValidateEgress reports rules of one object that cannot be enforced.
 func ValidateEgress(e *v1alpha1.AgentHttpEgress) error {
-	_, err := compileEgress(nil, []*v1alpha1.AgentHttpEgress{e})
+	_, err := compileEgress([]*v1alpha1.AgentHttpEgress{e})
 	return err
 }
 
 // compileEgress merges every rule and takes the denied requests out of the allowed ones,
 // because the allowlist of iron-proxy can only allow.
-func compileEgress(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHttpEgress) (egressSet, error) {
+func compileEgress(egresses []*v1alpha1.AgentHttpEgress, gateway ...rule) (egressSet, error) {
 	var allow, deny []rule
 	for _, e := range egresses {
 		for i, r := range e.Spec.Rules {
@@ -149,13 +130,7 @@ func compileEgress(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHt
 			}
 		}
 	}
-	for _, s := range mcps {
-		rules, err := mcpRules(s)
-		if err != nil {
-			return egressSet{}, err
-		}
-		allow = append(allow, rules...)
-	}
+	allow = append(allow, gateway...)
 
 	var set egressSet
 	for _, a := range allow {

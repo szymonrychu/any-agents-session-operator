@@ -42,8 +42,8 @@ func clusterHost(r rule) (ClusterHost, error) {
 }
 
 // ClusterHosts lists the destinations whose Services Run needs.
-func ClusterHosts(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
-	set, err := compileEgress(mcps, egresses)
+func ClusterHosts(egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
+	set, err := compileEgress(egresses)
 	if err != nil {
 		return nil, err
 	}

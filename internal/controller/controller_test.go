@@ -598,6 +598,26 @@ func TestManager(t *testing.T) {
 		p := &v1alpha1.SessionPool{}
 		return w.get("p", p) == nil && meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.ConditionAccepted)
 	})
+
+	// An Agent and its pools are refused while something it links is missing.
+	agent := &v1alpha1.Agent{}
+	must(t, w.get("a", agent))
+	agent.Spec.McpToolOverrideRefs = []v1alpha1.ObjectName{"rename"}
+	must(t, k8s.Update(context.Background(), agent))
+	accepted := func(want metav1.ConditionStatus) func() bool {
+		return func() bool {
+			a, p := &v1alpha1.Agent{}, &v1alpha1.SessionPool{}
+			if w.get("a", a) != nil || w.get("p", p) != nil {
+				return false
+			}
+			return meta.IsStatusConditionPresentAndEqual(a.Status.Conditions, v1alpha1.ConditionAccepted, want) &&
+				meta.IsStatusConditionPresentAndEqual(p.Status.Conditions, v1alpha1.ConditionAccepted, want)
+		}
+	}
+	eventually(t, "the missing override", accepted(metav1.ConditionFalse))
+	w.create(&v1alpha1.AgentMcpServerToolOverride{ObjectMeta: w.meta("rename"),
+		Spec: v1alpha1.McpToolOverrideSpec{McpServerRef: "docs", Tool: "t", Name: "n"}})
+	eventually(t, "the override", accepted(metav1.ConditionTrue))
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
