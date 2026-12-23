@@ -131,3 +131,50 @@ func TestDroppedEventsAreStillCounted(t *testing.T) {
 		t.Errorf("totals %v", got)
 	}
 }
+
+// uncounted stands for a database that does not say what was counted.
+type uncounted struct {
+	worker.Queue
+	fail *atomic.Bool
+}
+
+func (u uncounted) RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error) {
+	if u.fail.Load() {
+		return metrics.RunState{}, 0, errors.New("the database is down")
+	}
+	return u.Queue.RunState(ctx, uid, run)
+}
+
+func TestARunIsFollowedWithoutItsCounts(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var fail atomic.Bool
+	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail} }
+	stop := w.operate()
+	s, p := w.running("p")
+	stop()
+
+	fail.Store(true)
+	w.operate()
+	p.uses(10)
+	p.say("turn.completed", nil)
+	p.exit()
+	w.eventually("all of it archived", func() bool {
+		return w.archive.count(s, "agent.usage") == 1 && w.archive.count(s, "run.ended") == 1
+	})
+	fail.Store(false)
+	want := map[string]float64{
+		"aaso_tokens_total a claude-a-1 input": 10,
+		"aaso_turns_total p a completed":       1,
+		"aaso_runs_total p a idle":             1,
+	}
+	var got map[string]float64
+	w.eventually("counted", func() bool {
+		got = w.totals()
+		return got["aaso_runs_total p a idle"]+got["aaso_runs_total p a lost"] > 0
+	})
+	if !maps.Equal(got, want) {
+		t.Errorf("totals %v", got)
+	}
+	w.clean()
+}

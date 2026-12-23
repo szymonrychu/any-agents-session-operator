@@ -319,6 +319,13 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 		if err == nil {
 			break
 		}
+		if errors.Is(err, errNoCounts) {
+			// The pod may be gone before the database is back: its events come first, and
+			// Ended counts them from the archive.
+			slog.Warn("following without counting", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+			t = &tally{}
+			break
+		}
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 		if !wait() {
 			return
