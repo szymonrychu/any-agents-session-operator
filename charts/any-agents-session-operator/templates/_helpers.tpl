@@ -6,7 +6,7 @@
 {{- end -}}
 {{- end -}}
 
-{{/* The labels the controller admits to session pods: both Deployments carry them. */}}
+{{/* The labels the controller admits to session pods: every Deployment carries them. */}}
 {{- define "aaso.selector" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -79,9 +79,10 @@ the Secret to read, with "value" when the chart has to make it.
 {{- $sk := include "aaso.secretRef" (dict "path" "s3.secretKey" "entry" $v.s3.secretKey "name" (printf "%s-s3" $full) "key" "AWS_SECRET_ACCESS_KEY" "fallback" $secret) | fromJson -}}
 {{- $ca := include "aaso.secretRef" (dict "path" "s3.ca" "entry" $v.s3.ca "name" (printf "%s-s3-ca" $full) "key" "ca.crt" "optional" true) | fromJson -}}
 {{- if and $ca $v.s3.ca.configMap }}{{ fail "s3.ca: set one of value, secretFrom and configMap" }}{{ end -}}
+{{- $mcp := include "aaso.secretRef" (dict "path" "mcpGatewayKey" "entry" $v.mcpGatewayKey "name" (printf "%s-mcp-key" $full) "key" "key") | fromJson -}}
 {{- $pull := include "aaso.secretRef" (dict "path" "imagePullSecret" "entry" $v.imagePullSecret "name" (printf "%s-pull" $full) "key" ".dockerconfigjson" "optional" true) | fromJson -}}
 {{- if and $pull (ne $pull.key ".dockerconfigjson") }}{{ fail "imagePullSecret.secretFrom.value: a pull Secret has the key .dockerconfigjson" }}{{ end -}}
-{{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "pull" $pull | toJson -}}
+{{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "mcp" $mcp "pull" $pull | toJson -}}
 {{- end -}}
 
 {{/* {"<namespace>": [{name, key, value?}]} of the SessionPool tokens. */}}
@@ -109,7 +110,7 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- define "aaso.checksum" -}}
 {{- $s := include "aaso.secrets" . | fromJson -}}
 {{- $values := dict -}}
-{{- range $name := list "database" "accessKey" "secretKey" "ca" -}}
+{{- range $name := list "database" "accessKey" "secretKey" "ca" "mcp" -}}
 {{- with (get $s $name).value }}{{ $_ := set $values $name . }}{{ end -}}
 {{- end -}}
 {{- if $values }}{{ printf "%s%s" (include "aaso.salt" .) (toJson $values) | sha256sum }}{{ end -}}
@@ -122,6 +123,13 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- $_ := set .Values "checksumSalt" (dig "data" "salt" "" ($old | default dict) | default (randAlphaNum 48 | b64enc)) -}}
 {{- end -}}
 {{- .Values.checksumSalt -}}
+{{- end -}}
+
+{{/* The key that signs what a session pod shows the MCP gateway: controller and gateway. */}}
+{{- define "aaso.mcpKeyEnv" -}}
+{{- $s := include "aaso.secrets" . | fromJson -}}
+- name: MCP_GATEWAY_KEY
+  valueFrom: {secretKeyRef: {name: {{ $s.mcp.name }}, key: {{ $s.mcp.key }}}}
 {{- end -}}
 
 {{- define "aaso.env" -}}
@@ -174,8 +182,9 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- $root := .root -}}
 {{- $v := $root.Values -}}
 {{- $api := eq .component "api" -}}
+{{- $gateway := eq .component "mcp-gateway" -}}
 {{- $s := include "aaso.secrets" $root | fromJson -}}
-{{- $c := index $v .component -}}
+{{- $c := index $v (ternary "mcpGateway" .component $gateway) -}}
 {{- $name := printf "%s-%s" (include "aaso.fullname" $root) .component -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -219,7 +228,11 @@ spec:
             - --namespaces={{ include "aaso.namespaces" $root }}
             {{- if $api }}
             - --listen=:{{ $c.port }}
+            {{- else if $gateway }}
+            - --listen=:{{ $c.port }}
+            - --service-namespaces={{ without $v.serviceNamespaces "" | join "," }}
             {{- else }}
+            - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
             {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
             {{- if ne (toString $value) "" }}
@@ -231,15 +244,28 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
+            {{- if $gateway }}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
+            {{- with $v.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- else }}
             {{- include "aaso.env" $root | nindent 12 }}
+            {{- if not $api }}
+            {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
+            {{- end }}
+            {{- end }}
             {{- if $api }}
             - name: ADMIN_TOKEN_FILE
               value: /etc/aaso/admin/token
             {{- end }}
           ports:
-            {{- if $api }}
+            {{- if or $api $gateway }}
             - {name: http, containerPort: {{ $c.port }}}
-            {{- else }}
+            {{- end }}
+            {{- if not $api }}
             - {name: metrics, containerPort: 8081}
             - {name: health, containerPort: 8082}
             {{- end }}
@@ -253,6 +279,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          {{- if not $gateway }}
           volumeMounts:
             {{- if $api }}
             - {name: admin-token, mountPath: /etc/aaso/admin, readOnly: true}
@@ -263,6 +290,8 @@ spec:
             {{- if or $v.s3.ca.configMap $s.ca }}
             - {name: s3-ca, mountPath: /etc/aaso/s3-ca, readOnly: true}
             {{- end }}
+          {{- end }}
+      {{- if not $gateway }}
       volumes:
         {{- if not $api }}
         - name: tmp
@@ -285,6 +314,7 @@ spec:
             secretName: {{ $s.ca.name }}
             items: [{key: {{ $s.ca.key }}, path: ca.crt}]
         {{- end }}
+      {{- end }}
       {{- with $v.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

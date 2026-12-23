@@ -14,11 +14,13 @@ import (
 )
 
 // The controller creates and deletes Secrets and never reads them: in a namespace shared with
-// others it would open every token there.
+// others it would open every token there. The MCP gateway has to read them, so its roles may
+// only be bound to it.
 func TestTheControllerCannotReadSecrets(t *testing.T) {
 	chart, err := exec.Command("helm", "template", "r", "../../charts/any-agents-session-operator",
 		"--set", "namespaces={one,two}", "--set", "serviceNamespaces={other}", "--set", "image.repository=i",
-		"--set", "adminToken.value=x", "--set", "cnpg.enabled=true", "--set", "objectBucket.enabled=true",
+		"--set", "adminToken.value=x", "--set", "mcpGatewayKey.value=0123456789abcdef0123456789abcdef",
+		"--set", "cnpg.enabled=true", "--set", "objectBucket.enabled=true",
 		"--set", "objectBucket.storageClassName=c").Output()
 	if err != nil {
 		var failed *exec.ExitError
@@ -35,13 +37,25 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 	for _, manifest := range []string{string(chart), string(generated)} {
 		documents := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 		for {
-			var role rbacv1.Role
+			// Holds a Role and a RoleBinding alike.
+			var role struct {
+				rbacv1.Role `json:",inline"`
+				RoleRef     rbacv1.RoleRef   `json:"roleRef"`
+				Subjects    []rbacv1.Subject `json:"subjects"`
+			}
 			if err := documents.Decode(&role); errors.Is(err, io.EOF) {
 				break
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.HasSuffix(role.Kind, "Role") || strings.HasSuffix(role.Name, "-api") {
+			if strings.HasSuffix(role.RoleRef.Name, "-mcp-gateway") {
+				for _, subject := range role.Subjects {
+					if !strings.HasSuffix(subject.Name, "-mcp-gateway") {
+						t.Errorf("%s/%s binds the role of the gateway to %s", role.Namespace, role.Name, subject.Name)
+					}
+				}
+			}
+			if !strings.HasSuffix(role.Kind, "Role") || strings.HasSuffix(role.Name, "-api") || strings.HasSuffix(role.Name, "-mcp-gateway") {
 				continue
 			}
 			checked++

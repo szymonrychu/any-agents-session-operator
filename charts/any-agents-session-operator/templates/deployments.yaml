@@ -2,6 +2,37 @@
 ---
 {{ include "aaso.deployment" (dict "root" $ "component" "api") }}
 ---
+{{ include "aaso.deployment" (dict "root" $ "component" "mcp-gateway") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aaso.fullname" . }}-mcp-gateway
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+spec:
+  selector:
+    {{- include "aaso.selector" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+  ports:
+    # The network policy of a session pod names this port: keep targetPort the same number.
+    - {name: http, port: {{ .Values.mcpGateway.port }}, targetPort: {{ .Values.mcpGateway.port }}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "aaso.fullname" . }}-mcp-gateway
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "aaso.selector" . | nindent 6 }}
+      app.kubernetes.io/component: mcp-gateway
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,7 +46,7 @@ spec:
     app.kubernetes.io/component: api
   ports:
     - {name: http, port: {{ .Values.api.port }}, targetPort: http}
-{{- range list "controller" "api" }}
+{{- range list "controller" "api" "mcp-gateway" }}
 ---
 apiVersion: v1
 kind: ServiceAccount
