@@ -15,6 +15,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
 const (
@@ -24,6 +25,8 @@ const (
 	writeTimeout  = 10 * time.Second
 	sessionHeader = "X-Claude-Session-Id"
 	runHeader     = "X-Aaso-Run"
+
+	protocolHeader = "X-Aaso-Protocol"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -61,6 +64,7 @@ func (r *Runtime) Handler() http.Handler {
 // addresses are reused. Without the header anyone is served, for manual use.
 func (r *Runtime) identified(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set(protocolHeader, wrapperclient.Protocol)
 		if r.cfg.RunID != "" {
 			w.Header().Set(runHeader, r.cfg.RunID)
 		}

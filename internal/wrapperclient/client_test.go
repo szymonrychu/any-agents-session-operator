@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
@@ -18,6 +19,7 @@ func client(t *testing.T, h http.HandlerFunc) (*wrapperclient.Client, wrappercli
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
+		w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -55,6 +57,30 @@ func TestAnotherRunIsRefused(t *testing.T) {
 	c, to := client(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusMisdirectedRequest) })
 	if err := c.Interrupt(context.Background(), to); !errors.Is(err, wrapperclient.ErrWrongRun) {
 		t.Errorf("421: %v", err)
+	}
+}
+
+// An image of another release answers: nothing of it is used.
+func TestAnotherProtocolIsAViolation(t *testing.T) {
+	for _, header := range []string{"", "2", wrapperclient.Protocol} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
+			if header != "" {
+				w.Header().Set("X-Aaso-Protocol", header)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		c, to := dial(srv)
+		err := c.Ready(context.Background(), to)
+		if header == wrapperclient.Protocol {
+			if err != nil {
+				t.Errorf("own protocol: %v", err)
+			}
+			continue
+		}
+		if !errors.Is(err, wrapperclient.ErrViolation) || !strings.Contains(err.Error(), "spec.harness.image") {
+			t.Errorf("protocol %q: %v", header, err)
+		}
 	}
 }
 

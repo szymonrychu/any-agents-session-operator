@@ -74,6 +74,7 @@ func (in Input) env() []corev1.EnvVar {
 	add("127.0.0.1,localhost", noProxy...)
 	// Whatever uses the proxy sees certificates of this CA only.
 	add(dirCACert+"/ca.crt", caEnv...)
+	add(wrapperclient.Protocol, "WRAPPER_PROTOCOL")
 	add(wrapperclient.RunID(string(in.Session.UID), in.Run), "WRAPPER_RUN_ID")
 	add(spec.IdleTimeout.Duration.String(), "WRAPPER_IDLE_TIMEOUT")
 	add(spec.BackgroundMax.Duration.String(), "WRAPPER_BACKGROUND_MAX")
@@ -251,7 +252,7 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 					EnableServiceLinks:            ptr.To(false),
 					ShareProcessNamespace:         ptr.To(false),
 					TerminationGracePeriodSeconds: grace,
-					ImagePullSecrets:              own.ImagePullSecrets,
+					ImagePullSecrets:              in.pullSecrets(),
 					NodeSelector:                  own.NodeSelector,
 					Affinity:                      own.Affinity,
 					Tolerations:                   own.Tolerations,
@@ -297,6 +298,16 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 			},
 		},
 	}
+}
+
+// pullSecrets are those of the Agent and then the operator's.
+func (in Input) pullSecrets() []corev1.LocalObjectReference {
+	own := in.Agent.Spec.Pod.ImagePullSecrets
+	added := corev1.LocalObjectReference{Name: in.PullSecret}
+	if in.PullSecret == "" || slices.Contains(own, added) {
+		return own
+	}
+	return append(slices.Clone(own), added)
 }
 
 func podMeta(labels, annotations map[string]string) metav1.ObjectMeta {

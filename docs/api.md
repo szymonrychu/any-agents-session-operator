@@ -16,7 +16,7 @@ its pool, items and Sessions only; everything else answers 404. There are no que
 | `DELETE /v1/queue/{item}` | 204; 409 once claimed. |
 | `GET /v1/sessions?ns=&pool=&phase=` | `sessions`. |
 | `GET /v1/sessions/{ns}/{name}` | `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
-| `POST /v1/sessions/{ns}/{name}/messages` | `{id, text, lane}`, lane `regular` or `interrupt`. 202 `{id, duplicate, state}`: stored, delivered later. |
+| `POST /v1/sessions/{ns}/{name}/messages` | `{id, text, lane}`, lane `next` or `interrupt`. 202 `{id, duplicate, state}`: stored, delivered later. |
 | `GET /v1/sessions/{ns}/{name}/messages` | `messages` with `state` (`pending`, `delivered`, `unconfirmed`), `turnId` and, when a message was closed without running, `reason`. |
 | `GET /v1/sessions/{ns}/{name}/events` | Server-sent events, see below. |
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |

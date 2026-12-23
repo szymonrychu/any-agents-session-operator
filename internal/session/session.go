@@ -44,7 +44,7 @@ type Lane string
 
 const (
 	// LaneRegular queues the message: Claude takes it at the next tool boundary (Enter).
-	LaneRegular Lane = "regular"
+	LaneRegular Lane = "next"
 	// LaneInterrupt hands it over now (Ctrl+Enter).
 	LaneInterrupt Lane = "interrupt"
 )

@@ -212,6 +212,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dead, busy, run, newest := p.dead, p.busy, p.run, p.last
 	p.mu.Unlock()
 	w.Header().Set("X-Aaso-Run", run)
+	w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 	switch {
 	case dead:
 		w.WriteHeader(http.StatusServiceUnavailable)

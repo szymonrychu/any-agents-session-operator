@@ -86,6 +86,8 @@ type SessionReconciler struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// SessionPullSecret is an image pull secret every session pod gets.
+	SessionPullSecret string
 	// Gateway serves the MCP servers of the Agents.
 	Gateway render.Gateway
 	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
@@ -523,7 +525,15 @@ func (r *SessionReconciler) starting(ctx context.Context, s *v1alpha1.Session) (
 	call, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	to := wrapperclient.Target{IP: ip, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)}
-	if ip == "" || r.Wrapper.Ready(call, to) != nil {
+	var notReady error
+	if ip != "" {
+		notReady = r.Wrapper.Ready(call, to)
+	}
+	// An image that speaks another protocol never gets better.
+	if errors.Is(notReady, wrapperclient.ErrViolation) {
+		return r.setAbort(ctx, s, "Protocol", notReady.Error())
+	}
+	if ip == "" || notReady != nil {
 		message, err := r.podProblem(ctx, pod)
 		if err == nil && r.overdue(s) {
 			return r.timeout(ctx, s, message)
@@ -760,7 +770,7 @@ func (r *SessionReconciler) cleanup(ctx context.Context, s *v1alpha1.Session, ru
 func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (render.Input, error) {
 	in := render.Input{
 		Session: s, Agent: &v1alpha1.Agent{}, Run: s.Status.Run, Services: map[string]render.Service{},
-		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage,
+		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage, PullSecret: r.SessionPullSecret,
 		Gateway: r.Gateway,
 	}
 	get := func(name v1alpha1.ObjectName, o client.Object) error {

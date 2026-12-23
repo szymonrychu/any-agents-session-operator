@@ -468,6 +468,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Aaso-Run", p.run)
+	w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 	p.mu.Lock()
 	if p.exited {
 		p.mu.Unlock()

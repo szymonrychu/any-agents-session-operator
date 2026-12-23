@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
 const (
@@ -67,6 +68,11 @@ func FromEnv(environ []string) (Config, error) {
 		if !strings.HasPrefix(name, envPrefix) {
 			env = append(env, kv)
 		}
+	}
+	// An image of another release than the operator would ignore settings without a word.
+	if got := vars["WRAPPER_PROTOCOL"]; got != wrapperclient.Protocol {
+		return Config{}, fmt.Errorf("WRAPPER_PROTOCOL is %q, this wrapper speaks %q: set Agent spec.harness.image to the image of the operator's release",
+			got, wrapperclient.Protocol)
 	}
 	cfg := Config{
 		Listen:    cmp.Or(vars["WRAPPER_LISTEN"], defaultListen),

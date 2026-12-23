@@ -58,6 +58,7 @@ func runController(args []string) error {
 	health := flags.String("health-address", ":8082", "health listener")
 	leader := flags.Bool("leader-elect", true, "elect one active controller")
 	proxyImage := flags.String("proxy-image", render.DefaultProxyImage, "iron-proxy image of the sidecar")
+	pullSecret := flags.String("session-pull-secret", "", "image pull secret added to every session pod")
 	selector := flags.String("operator-labels", "app.kubernetes.io/name=any-agents-session-operator",
 		"labels of the operator's pods; only they may reach session pods")
 	gatewayService := flags.String("mcp-gateway", "", "<service>:<port> of the MCP gateway in the operator's namespace")
@@ -134,6 +135,7 @@ func runController(args []string) error {
 			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
 			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
+			SessionPullSecret: *pullSecret,
 		}),
 		mgr.AddHealthzCheck("healthz", healthz.Ping),
 		mgr.AddReadyzCheck("readyz", healthz.Ping),
