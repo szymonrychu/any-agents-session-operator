@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -318,6 +317,13 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			t, err = f.tallyOf(ctx, ref, int64(last), true)
 		}
 		if err == nil {
+			break
+		}
+		if errors.Is(err, errNoCounts) {
+			// The pod may be gone before the database is back: its events come first, and
+			// Ended counts them from the archive.
+			slog.Warn("following without counting", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+			t = &tally{}
 			break
 		}
 		slog.Error("reading the event log failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
@@ -714,7 +720,7 @@ func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died 
 	if len(typed) == 0 {
 		return false, nil
 	}
-	recorded, err := f.recorded(ctx, ref)
+	recorded, err := f.recorded(ctx, ref, typed)
 	if err != nil {
 		return false, err
 	}
@@ -740,9 +746,13 @@ func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died 
 	return lost, nil
 }
 
-// recorded are the messages the saved transcript of a session holds.
-func (f *follower) recorded(ctx context.Context, ref controller.SessionRef) (map[string]bool, error) {
+// recorded says which of the messages the saved transcript of a session holds. Only their ids
+// are kept: the agent can write any number of others.
+func (f *follower) recorded(ctx context.Context, ref controller.SessionRef, typed []queue.Message) (map[string]bool, error) {
 	out := map[string]bool{}
+	for _, m := range typed {
+		out[m.ID.String()] = false
+	}
 	body, _, err := f.Archive.Transcript(ctx, key(ref))
 	if errors.Is(err, archive.ErrNotFound) {
 		return out, nil
@@ -751,24 +761,13 @@ func (f *follower) recorded(ctx context.Context, ref controller.SessionRef) (map
 		return nil, err
 	}
 	defer func() { _ = body.Close() }()
-	lines := bufio.NewReader(body)
-	for {
-		line, err := lines.ReadBytes('\n')
-		for _, e := range transcript.ParseLine(line, nil) {
-			if e.Kind == transcript.UserPrompt && !e.Sidechain && !e.Meta {
-				for _, id := range transcript.MarkerIDs(e.Text) {
-					id, _, _ = strings.Cut(id, ".")
-					out[id] = true
-				}
-			}
+	err = transcript.ReadMarkers(body, func(id string) {
+		id, _, _ = strings.Cut(id, ".")
+		if _, ok := out[id]; ok {
+			out[id] = true
 		}
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
+	})
+	return out, err
 }
 
 // touch records that the run of the Session is alive.

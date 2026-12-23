@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -59,13 +61,16 @@ func (f *follower) describe(ctx context.Context, ref controller.SessionRef, t *t
 	return nil
 }
 
+// errNoCounts is a database that does not say what was counted of a run.
+var errNoCounts = errors.New("reading the counts")
+
 // tallyOf reads what was counted of a run and folds what the archive holds beyond that, up to
 // seq last: a crash between the two writes left it uncounted. live asks for the labels even if
 // there is nothing to fold yet.
 func (f *follower) tallyOf(ctx context.Context, ref controller.SessionRef, last int64, live bool) (*tally, error) {
 	state, counted, err := f.Queue.RunState(ctx, string(ref.UID), ref.Run)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoCounts, err)
 	}
 	t := &tally{state: state, counted: counted, upTo: counted}
 	if live || last > counted {

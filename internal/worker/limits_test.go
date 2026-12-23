@@ -75,6 +75,10 @@ func TestAFailingArchiveHoldsOnlyItsRun(t *testing.T) {
 	if sent > 24<<20 || most > 5<<20 {
 		t.Errorf("sent %d of %d, largest append %d", sent, n*size, most)
 	}
+	// Far above that and far below the 100 MiB a run that held everything would take.
+	if held > 48<<20 {
+		t.Errorf("heap grew by %d", held)
+	}
 
 	other := name(w.enqueue(w.pool("q", 1), "task"))
 	w.eventually("its turn", func() bool { return slices.Equal(w.done(other), []string{"task"}) })
