@@ -153,6 +153,7 @@ type Session struct {
 	retired          map[string]bool // marker ids that may not be submitted again
 	idleSince        time.Time       // older transcript records belong to a turn that already ended
 	lastMarker       string
+	owed             string // the reply of the last Stop hook while the transcript lacks it
 	dialogOpen       bool
 	queued           map[string]*message
 	background       map[string]time.Time // unfinished background task -> first seen
@@ -739,8 +740,8 @@ func (s *Session) flushTranscript() {
 }
 
 // awaitReply flushes the transcript until it holds the reply the Stop hook reports: claude
-// writes the file behind its hooks.
-func (s *Session) awaitReply(reply string) {
+// writes the file behind its hooks. It returns the reply when it gave up, else "".
+func (s *Session) awaitReply(reply string) string {
 	reply = strings.TrimSpace(s.cfg.Redactor.Redact(reply))
 	for deadline := time.Now().Add(replyWait); ; time.Sleep(s.cfg.Timings.TranscriptPoll) {
 		s.flushTranscript()
@@ -748,14 +749,38 @@ func (s *Session) awaitReply(reply string) {
 		missing := reply != "" && s.cur != nil &&
 			(s.cur.lastText == "" || !strings.HasSuffix(reply, strings.TrimSpace(s.cur.lastText)))
 		s.mu.Unlock()
-		if !missing || time.Now().After(deadline) {
-			return
+		switch {
+		case !missing:
+			return ""
+		case time.Now().After(deadline):
+			return reply
+		}
+	}
+}
+
+// AwaitReply waits, outside the Stop hook, until the transcript holds the reply that hook
+// reported: claude may write it only later, and never once it is ended.
+func (s *Session) AwaitReply(ctx context.Context) error {
+	for {
+		s.flushTranscript()
+		s.mu.Lock()
+		owed := s.owed
+		s.mu.Unlock()
+		if owed == "" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.done:
+			return ErrDead
+		case <-time.After(s.cfg.Timings.TranscriptPoll):
 		}
 	}
 }
 
 func (s *Session) onStop(_ context.Context, p hooks.Payload) error {
-	s.awaitReply(p.LastAssistantMessage) // deliver the turn's records before it ends
+	owed := s.awaitReply(p.LastAssistantMessage) // deliver the turn's records before it ends
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p.SessionID == "" || p.SessionID == s.knownSID() {
@@ -769,6 +794,7 @@ func (s *Session) onStop(_ context.Context, p hooks.Payload) error {
 	if final == "" {
 		final = t.lastText
 	}
+	s.owed = owed
 	s.endTurnLocked(t, outCompleted, s.cfg.Redactor.Redact(final), "")
 	return nil
 }
@@ -861,6 +887,9 @@ func (s *Session) recordLocked(ev transcript.Event) {
 	case transcript.AssistantText:
 		if s.cur != nil {
 			s.cur.lastText = ev.Text
+		}
+		if ev.Truncated || strings.HasSuffix(s.owed, strings.TrimSpace(ev.Text)) {
+			s.owed = ""
 		}
 	case transcript.ToolResult:
 		s.dialogOpen = false

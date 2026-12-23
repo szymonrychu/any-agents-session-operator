@@ -1467,6 +1467,53 @@ func TestClosingKeepsItsTime(t *testing.T) {
 	}
 }
 
+// claude is not ended before the answer to the stop message is in its transcript, and one that
+// never gets there does not take the time of the stop hooks.
+func TestClosingWaitsForTheHandoverRecord(t *testing.T) {
+	for name, c := range map[string]struct {
+		after   float64
+		grace   time.Duration
+		written bool
+	}{
+		"written after the Stop hook": {after: 0.5, grace: 30 * time.Second, written: true},
+		"never written":               {after: 3600, grace: 6 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			g := newRig(t, fmt.Sprintf(`{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^Stop now", "steps": [
+				{"text": "handover written", "after_stop": %v}]}]}`, c.after), func(cfg *Config) {
+				writeHooks(t, cfg, map[string]string{"stop-00-a": ""})
+				cfg.StopMessage, cfg.StopGrace = stopMessage, c.grace
+			})
+			ev := g.events("")
+			g.start("hi")
+			ev.wait(t, "completed", typed("turn.completed"))
+			at := time.Now()
+			last := g.stopping(ev)
+			if took := time.Since(at); took > c.grace {
+				t.Errorf("ended after %v", took)
+			}
+			if hook := ev.wait(t, "stop hook", hookDone("stop", "a")); hook.Data["is_error"] == true {
+				t.Errorf("stop hook = %v", hook.Data)
+			}
+			_, transcript := g.transcript()
+			// The text of turn.completed comes from the Stop hook: no agent.message is made of it.
+			reported := slices.ContainsFunc(ev.all(), textIs("handover written"))
+			if reported != c.written || strings.Contains(transcript, "handover written") != c.written {
+				t.Errorf("agent.message %v, transcript:\n%s", reported, transcript)
+			}
+			want := 1
+			if c.written {
+				want = 0
+			}
+			if got := strings.Count(logs.String(), "not in the transcript"); got != want {
+				t.Errorf("%d warnings in %s", got, logs.String())
+			}
+			g.do("POST", "/v1/saved", fmt.Sprintf(`{"seq":%d}`, last.ID))
+		})
+	}
+}
+
 func TestIdleEndSkipsTheMessage(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
 		writeHooks(t, c, map[string]string{"stop-00-a": ""})
