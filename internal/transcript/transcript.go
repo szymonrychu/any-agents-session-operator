@@ -17,11 +17,8 @@ import (
 )
 
 const (
-	// MaxResultChars cuts a tool result's text.
-	MaxResultChars = 4000
 	// InterruptPrefix starts the user line Claude writes when a turn was interrupted.
 	InterruptPrefix = "[Request interrupted by user"
-	truncatedSuffix = "...[truncated]"
 )
 
 // Kind tells what an Event is.
@@ -37,6 +34,10 @@ const (
 	UsageEvent    Kind = "usage"
 	Interrupted   Kind = "interrupted"
 	TurnEnded     Kind = "turn_ended" // system/stop_hook_summary, written after the Stop hooks ran
+	Compacted     Kind = "compacted"  // the summary that replaced the conversation
+	// SubagentStarted and SubagentFinished come from Subagents, not from a line.
+	SubagentStarted  Kind = "subagent_started"
+	SubagentFinished Kind = "subagent_finished"
 )
 
 // TokenUsage is one assistant message's token counts.
@@ -67,6 +68,14 @@ type Event struct {
 	IsError  bool
 
 	Usage TokenUsage // UsageEvent
+
+	StopReason      string     // assistant records
+	Truncated       bool       // Text was cut to redact.MaxText
+	Bytes           int64      // size of the whole redacted Text, when Truncated
+	OutputPath      string     // ToolResult: where Claude says the whole output is; see ReadOutput
+	Meta            bool       // a user record Claude wrote itself
+	ParentToolUseID string     // records of a subagent: the call that started it
+	Agent           *AgentMeta // SubagentStarted and SubagentFinished; nil without a meta file
 }
 
 var marker = regexp.MustCompile(`<!--\s*aaso\s+(turn|message):\s*(\S+?)\s*-->`)
@@ -117,11 +126,21 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 			}
 		}
 	case "user":
-		if obj["isMeta"] == true || obj["isCompactSummary"] == true {
-			return nil
+		msg, ok := obj["message"].(map[string]any)
+		if !ok {
+			break
 		}
-		if msg, ok := obj["message"].(map[string]any); ok {
-			events = userEvents(msg["content"], r)
+		if obj["isCompactSummary"] == true {
+			events = []Event{{Kind: Compacted, Text: r.Redact(flatten(msg["content"]))}}
+			break
+		}
+		events = userEvents(msg["content"], r)
+		result, _ := obj["toolUseResult"].(map[string]any)
+		for i := range events {
+			events[i].Meta = obj["isMeta"] == true
+			if events[i].Kind == ToolResult {
+				events[i].OutputPath = str(result["persistedOutputPath"])
+			}
 		}
 	case "assistant":
 		if msg, ok := obj["message"].(map[string]any); ok {
@@ -135,6 +154,10 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 		events[i].Sidechain = side
 		events[i].AgentID = agent
 		events[i].Time = at
+		if text, cut := redact.Cut(events[i].Text); cut {
+			events[i].Truncated, events[i].Bytes = true, int64(len(events[i].Text))
+			events[i].Text = strings.Clone(text)
+		}
 	}
 	return events
 }
@@ -161,18 +184,17 @@ func userEvents(content any, r *redact.Redactor) []Event {
 		}
 		switch str(block["type"]) {
 		case "tool_result":
-			text := flatten(block["content"])
-			if len(text) > MaxResultChars {
-				text = text[:MaxResultChars] + truncatedSuffix
-			}
 			events = append(events, Event{
 				Kind: ToolResult, ToolID: str(block["tool_use_id"]),
-				IsError: block["is_error"] == true, Text: r.Redact(text),
+				IsError: block["is_error"] == true, Text: r.Redact(flatten(block["content"])),
 			})
 		case "text":
 			if text, ok := block["text"].(string); ok {
 				events = append(events, promptEvents(text, r)...)
 			}
+		case "":
+		default:
+			events = append(events, Event{Kind: UserPrompt, Text: r.Redact(placeholder(block))})
 		}
 	}
 	return events
@@ -208,6 +230,9 @@ func assistantEvents(msg map[string]any, r *redact.Redactor) []Event {
 			})
 		}
 	}
+	for i := range events {
+		events[i].StopReason = str(msg["stop_reason"])
+	}
 	if usage, ok := msg["usage"].(map[string]any); ok && len(events) > 0 && id != "" {
 		events = append(events, Event{Kind: UsageEvent, MessageID: id, Model: model, Usage: TokenUsage{
 			InputTokens:         num(usage["input_tokens"]),
@@ -229,6 +254,8 @@ func flatten(content any) string {
 			if block, ok := b.(map[string]any); ok {
 				if text, ok := block["text"].(string); ok {
 					parts = append(parts, text)
+				} else if str(block["type"]) != "" {
+					parts = append(parts, placeholder(block))
 				}
 			}
 		}
@@ -236,6 +263,9 @@ func flatten(content any) string {
 	}
 	return ""
 }
+
+// placeholder stands for a block that holds no text, an image for one.
+func placeholder(block map[string]any) string { return "[" + str(block["type"]) + "]" }
 
 func str(v any) string {
 	s, _ := v.(string)

@@ -1,10 +1,8 @@
 package transcript
 
 import (
-	"bytes"
-	"io"
-	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -40,11 +38,7 @@ type Tailer struct {
 
 	mu          sync.Mutex
 	path        string
-	offset      int64
-	inode       uint64
-	haveInode   bool
-	buf         []byte
-	discarding  bool
+	at          cursor
 	skipHistory bool
 }
 
@@ -73,91 +67,46 @@ func (t *Tailer) Run(stop <-chan struct{}) {
 	}
 }
 
-// Flush delivers every complete line currently in the file before returning.
+// Flush delivers the complete lines of the file before returning, at most passBytes of them.
 func (t *Tailer) Flush() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var events []Event
-	for _, line := range t.readLines() {
-		events = append(events, ParseLine(line, t.opts.Redactor)...)
-	}
-	if len(events) > 0 && t.opts.OnEvents != nil {
-		t.opts.OnEvents(events)
-	}
-}
-
-func (t *Tailer) reset() {
-	t.offset, t.haveInode, t.buf, t.discarding = 0, false, nil, false
-}
-
-func (t *Tailer) readLines() [][]byte {
 	path := t.opts.Path()
 	if path == "" {
-		return nil
+		return
 	}
 	if path != t.path {
-		t.path = path
-		t.reset()
+		t.path, t.at = path, cursor{}
 	}
-	st, err := os.Stat(path)
+	dir, err := openDir(filepath.Dir(path), 1)
 	if err != nil {
-		return nil
+		return
 	}
-	ino := inodeOf(st)
-	if t.haveInode && (ino != t.inode || st.Size() < t.offset) {
-		slog.Info("transcript rotated or truncated, rereading", "path", path)
-		t.reset()
-		t.skipHistory = false
-	}
-	t.inode, t.haveInode = ino, true
-	if t.skipHistory {
-		t.skipHistory = false
-		t.offset = st.Size()
-		return nil
-	}
-	if st.Size() <= t.offset {
-		return nil
-	}
-	f, err := os.Open(path)
+	defer func() { _ = dir.Close() }()
+	f, st, err := openIn(dir, filepath.Base(path))
 	if err != nil {
-		return nil
+		return
 	}
 	defer func() { _ = f.Close() }()
-	data := make([]byte, st.Size()-t.offset)
-	n, err := f.ReadAt(data, t.offset)
-	if err != nil && err != io.EOF {
-		return nil
+	if t.skipHistory {
+		t.skipHistory = false
+		t.at = cursor{file: st, offset: st.Size(), seen: st.Size()}
+		return
 	}
-	t.offset += int64(n)
-	return t.split(data[:n])
-}
-
-// split returns the complete lines of data; the partial tail stays buffered for the next read.
-func (t *Tailer) split(data []byte) [][]byte {
-	pieces := bytes.Split(append(t.buf, data...), []byte("\n"))
-	complete, tail := pieces[:len(pieces)-1], pieces[len(pieces)-1]
-	t.buf = nil
-	var lines [][]byte
-	for i, piece := range complete {
-		if i == 0 && t.discarding {
-			t.discarding = false // the oversized line ends here
-			continue
+	var events []Event
+	var held int
+	deliver := func() {
+		if len(events) > 0 && t.opts.OnEvents != nil {
+			t.opts.OnEvents(events)
 		}
-		switch {
-		case len(piece) > t.opts.MaxLineBytes:
-			slog.Warn("discarding oversized transcript line", "path", t.path)
-		case len(bytes.TrimSpace(piece)) > 0:
-			lines = append(lines, piece)
+		events, held = nil, 0
+	}
+	budget := int64(passBytes)
+	t.at.read(f, st, t.opts.MaxLineBytes, &budget, func(line []byte) {
+		events = append(events, ParseLine(line, t.opts.Redactor)...)
+		if held += len(line); held >= blockBytes {
+			deliver()
 		}
-	}
-	switch {
-	case t.discarding && len(complete) == 0:
-		// still inside the oversized line
-	case len(tail) > t.opts.MaxLineBytes:
-		slog.Warn("discarding oversized transcript line", "path", t.path)
-		t.discarding = true
-	default:
-		t.buf = append([]byte(nil), tail...)
-	}
-	return lines
+	})
+	deliver()
 }

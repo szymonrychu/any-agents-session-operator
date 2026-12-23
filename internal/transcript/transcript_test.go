@@ -107,10 +107,8 @@ func TestParseQueuedCommandAttachmentCarriesMessageMarker(t *testing.T) {
 	}
 }
 
-func TestParseSkipsMetaCompactMalformedAndUnknown(t *testing.T) {
+func TestParseSkipsMalformedAndUnknown(t *testing.T) {
 	lines := []string{
-		`{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}`,
-		`{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}`,
 		`not json`,
 		`[1,2]`,
 		`{"type":"queue-operation","operation":"enqueue"}`,
@@ -135,10 +133,37 @@ func TestParseThinkingSidechainAndTruncation(t *testing.T) {
 			t.Fatalf("sidechain flags lost: %+v", e)
 		}
 	}
-	long := strings.Repeat("x", MaxResultChars+50)
+	long := strings.Repeat("x", redact.MaxText+50)
 	res := ParseLine([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"`+long+`"}]}}`), nil)
-	if len(res) != 1 || !strings.HasSuffix(res[0].Text, "...[truncated]") || len(res[0].Text) != MaxResultChars+len("...[truncated]") {
+	if len(res) != 1 || len(res[0].Text) != redact.MaxText || !res[0].Truncated || res[0].Bytes != int64(len(long)) {
 		t.Fatalf("result = %d chars", len(res[0].Text))
+	}
+}
+
+func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
+	one := func(line string) Event {
+		t.Helper()
+		ev := ParseLine([]byte(line), nil)
+		if len(ev) != 1 {
+			t.Fatalf("%s -> %+v", line, ev)
+		}
+		return ev[0]
+	}
+	if e := one(`{"type":"user","isMeta":true,"message":{"content":"note"}}`); e.Kind != UserPrompt || !e.Meta || e.Text != "note" {
+		t.Fatalf("meta = %+v", e)
+	}
+	if e := one(`{"type":"user","isCompactSummary":true,"message":{"content":"summary"}}`); e.Kind != Compacted || e.Text != "summary" {
+		t.Fatalf("compact = %+v", e)
+	}
+	e := one(`{"type":"user","toolUseResult":{"persistedOutputPath":"/p/tool-results/b1.txt","persistedOutputSize":200000},"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"a"},{"type":"image","source":{}}]}]}}`)
+	if e.Kind != ToolResult || e.OutputPath != "/p/tool-results/b1.txt" || e.Text != "a\n[image]" {
+		t.Fatalf("result = %+v", e)
+	}
+	if e := one(`{"type":"user","message":{"content":[{"type":"document"}]}}`); e.Kind != UserPrompt || e.Text != "[document]" {
+		t.Fatalf("document = %+v", e)
+	}
+	if e := one(`{"type":"assistant","message":{"stop_reason":"stop_sequence","content":[{"type":"text","text":"half"}]}}`); e.StopReason != "stop_sequence" {
+		t.Fatalf("assistant = %+v", e)
 	}
 }
 
