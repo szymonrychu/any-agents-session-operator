@@ -16,10 +16,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"golang.org/x/sync/semaphore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
@@ -63,10 +63,11 @@ type Gateway struct {
 	key               []byte
 	serviceNamespaces map[string]bool
 	logins            *logins
-	// budget is shared by all messages in the works; wait is how long one waits for it.
-	budget *semaphore.Weighted
-	wait   time.Duration
-	client *http.Client
+	// The pools are shared by all messages in the works; see budget.go.
+	requests, answers, decoding *pool
+	sessions                    sessions
+	wait, finish                time.Duration
+	client                      *http.Client
 	// closing ends the streams a client keeps open for ever.
 	closing   chan struct{}
 	closeOnce sync.Once
@@ -79,7 +80,8 @@ type Gateway struct {
 func New(o Options) *Gateway {
 	g := &Gateway{
 		kube: o.Client, direct: o.Direct, key: o.Key, closing: make(chan struct{}),
-		budget: semaphore.NewWeighted(memoryBudget), wait: budgetWait,
+		requests: newPool(requestPool), answers: newPool(answerPool), decoding: newPool(decodePool),
+		wait: budgetWait, finish: finishTimeout,
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aaso_mcp_gateway_requests_total", Help: "Requests of session pods.",
 		}, []string{"method", "result"}),
@@ -101,8 +103,6 @@ func New(o Options) *Gateway {
 	g.logins = newLogins(o.Direct, g.client.Transport, g.serviceNamespaces, g.closing)
 	return g
 }
-
-func (g *Gateway) share() *share { return &share{of: g.budget, wait: g.wait} }
 
 // Close ends the GET streams and the retries, so a shutdown does not wait for them.
 func (g *Gateway) Close() { g.closeOnce.Do(func() { close(g.closing) }) }
@@ -244,6 +244,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, r, "", no.status, nil, codeRequest, no.text)
 		return
 	}
+	leave, ok := g.sessions.add(&g.sessions.calls, c.claims.Namespace+"/"+c.claims.UID, 1, sessionCalls)
+	if !ok {
+		g.busy(w, r)
+		return
+	}
+	defer leave()
 	if r.Method == http.MethodPost {
 		g.post(w, r, c)
 		return
@@ -257,7 +263,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 		}
 	}()
-	g.forward(ctx, w, r, c, exchange{header: protocolHeaders(r.Header), method: r.Method})
+	g.forward(ctx, w, r, c, &exchange{header: protocolHeaders(r.Header), method: r.Method, sent: func() {}})
 }
 
 // exchange is what goes to the server for one request.
@@ -271,6 +277,8 @@ type exchange struct {
 	asked  string // and the name the agent gave it
 	// check runs right before the request is sent.
 	check func() error
+	// sent gives back what the body held, once the server answered or the call failed.
+	sent func()
 }
 
 // protocolHeaders are the headers of the agent a server gets.
@@ -319,21 +327,37 @@ func (g *Gateway) rejected(w http.ResponseWriter, r *http.Request, method string
 	g.refuse(w, r, method, status, id, code, text)
 }
 
+// busy refuses a request that was not sent to the server, so it is safe to repeat.
+func (g *Gateway) busy(w http.ResponseWriter, r *http.Request) {
+	g.refuse(w, r, "", http.StatusServiceUnavailable, nil, codeInternal, errBusy.Error())
+}
+
 func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 	if r.Header.Get("Content-Encoding") != "" {
 		g.refuse(w, r, "", http.StatusUnsupportedMediaType, nil, codeRequest, "no Content-Encoding")
 		return
 	}
-	memory := g.share()
-	defer memory.release()
-	data, err := memory.read(r.Context(), http.MaxBytesReader(w, r.Body, maxRequest))
-	if err == nil {
-		err = memory.decoding(r.Context(), data)
+	size := maxRequest
+	if r.ContentLength >= 0 {
+		size = int(min(r.ContentLength, maxRequest+1))
 	}
-	if errors.Is(err, errBusy) {
-		g.refuse(w, r, "", http.StatusServiceUnavailable, nil, codeInternal, err.Error())
+	if size > maxRequest {
+		g.refuse(w, r, "", http.StatusRequestEntityTooLarge, nil, codeRequest, "the body cannot be read")
 		return
 	}
+	unhold, ok := g.sessions.add(&g.sessions.bytes, c.claims.Namespace+"/"+c.claims.UID, size, sessionRequests)
+	if !ok {
+		g.busy(w, r)
+		return
+	}
+	defer unhold()
+	release, err := g.requests.take(r.Context(), g.wait, size)
+	if err != nil {
+		g.busy(w, r)
+		return
+	}
+	defer release()
+	data, err := readSized(http.MaxBytesReader(w, r.Body, maxRequest), size)
 	if err != nil {
 		status := http.StatusBadRequest
 		if _, large := errors.AsType[*http.MaxBytesError](err); large {
@@ -342,12 +366,37 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 		g.refuse(w, r, "", status, nil, codeRequest, "the body cannot be read")
 		return
 	}
-	m, err := parseRequest(data)
-	if err != nil {
-		g.refuse(w, r, "", http.StatusBadRequest, m.id, codeParse, err.Error())
+	x, no := g.message(r, c, data)
+	if no != nil {
+		no(w)
 		return
 	}
-	x := exchange{method: http.MethodPost, header: protocolHeaders(r.Header), rpc: m.method, id: m.id}
+	x.sent = func() {
+		release()
+		unhold()
+	}
+	g.forward(r.Context(), w, r, c, x)
+}
+
+// message reads the request of the agent and returns what goes to the server, or how to refuse
+// it. The decode share is held only here, where nothing is waited for: a refusal is written after.
+func (g *Gateway) message(r *http.Request, c call, data []byte) (*exchange, func(http.ResponseWriter)) {
+	done, err := g.decoding.take(r.Context(), g.wait, decodeCost(data))
+	if err != nil {
+		return nil, func(w http.ResponseWriter) { g.busy(w, r) }
+	}
+	defer done()
+	m, err := parseRequest(data)
+	refuse := func(status int, method string, code int, text string) (*exchange, func(http.ResponseWriter)) {
+		return nil, func(w http.ResponseWriter) { g.refuse(w, r, method, status, m.id, code, text) }
+	}
+	rejected := func(method string, code int, text string) (*exchange, func(http.ResponseWriter)) {
+		return nil, func(w http.ResponseWriter) { g.rejected(w, r, method, m.id, code, text) }
+	}
+	if err != nil {
+		return refuse(http.StatusBadRequest, "", codeParse, err.Error())
+	}
+	x := &exchange{method: http.MethodPost, header: protocolHeaders(r.Header), rpc: m.method, id: m.id}
 	x.header.Set("Content-Type", "application/json")
 	if x.header.Get("Accept") == "" {
 		x.header.Set("Accept", "application/json, text/event-stream")
@@ -358,8 +407,7 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 			known = requestMethods[m.method]
 		}
 		if !known {
-			g.rejected(w, r, "other", m.id, codeMethod, "the gateway does not forward this method")
-			return
+			return rejected("other", codeMethod, "the gateway does not forward this method")
 		}
 		x.header.Set("Mcp-Method", m.method)
 	}
@@ -377,21 +425,18 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 		name, err = spelled(m.params, "uri")
 	}
 	if err != nil {
-		g.rejected(w, r, m.method, m.id, codeParams, err.Error())
-		return
+		return rejected(m.method, codeParams, err.Error())
 	}
 	if m.method == methodToolsCall {
 		p, err := g.policy(r.Context(), c)
 		if err != nil {
 			slog.Error("reading the tool lists failed", "err", err)
-			g.rejected(w, r, m.method, m.id, codeInternal, "the gateway cannot check the call")
-			return
+			return rejected(m.method, codeInternal, "the gateway cannot check the call")
 		}
 		tool, ok := p.call(name)
 		if !ok {
 			g.logCall(c, name, "refused")
-			g.rejected(w, r, m.method, m.id, codeParams, "tool not allowed: "+name)
-			return
+			return rejected(m.method, codeParams, "tool not allowed: "+name)
 		}
 		asked := name
 		m.params["name"], name, x.tool, x.asked = tool, tool, tool, asked
@@ -417,12 +462,9 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 		x.header.Set("Mcp-Name", headerValue(name))
 	}
 	if x.body, err = encode(m.body); err != nil {
-		g.refuse(w, r, m.method, http.StatusBadRequest, m.id, codeParse, err.Error())
-		return
+		return refuse(http.StatusBadRequest, m.method, codeParse, err.Error())
 	}
-	// Nothing is held while the server is waited for.
-	memory.release()
-	g.forward(r.Context(), w, r, c, x)
+	return x, nil
 }
 
 func (g *Gateway) logCall(c call, tool, result string) {
@@ -452,9 +494,12 @@ func (g *Gateway) refuse(w http.ResponseWriter, r *http.Request, method string, 
 	write(w, status, errorMessage(id, code, text))
 }
 
+// mayHaveRun is added to the error of a tool call whose answer the gateway leaves out.
+const mayHaveRun = "; the tool may already have run"
+
 // forward sends x and relays the answer. Only what the gateway could read and filter reaches the
 // agent.
-func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Request, c call, x exchange) {
+func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Request, c call, x *exchange) {
 	method := x.rpc
 	if method == "" {
 		method = x.method
@@ -475,7 +520,18 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 		w.Header().Set("Content-Type", "application/json")
 		write(w, status, errorMessage(x.id, codeInternal, text))
 	}
-	resp, err := g.send(ctx, c.server, x.method, x.header, x.body, x.check)
+	dropped := func(why error) {
+		text := why.Error()
+		if x.tool != "" {
+			text += mayHaveRun
+		}
+		fail(http.StatusBadGateway, text)
+	}
+	upstream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resp, err := g.send(upstream, c.server, x.method, x.header, x.body, x.check)
+	x.body = nil
+	x.sent()
 	if errors.Is(err, errNotAllowed) {
 		result = "refused"
 		write(w, http.StatusOK, errorMessage(x.id, codeParams, "tool not allowed: "+x.asked))
@@ -508,7 +564,7 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return
 	}
 	if e := resp.Header.Get("Content-Encoding"); e != "" && e != "identity" {
-		fail(http.StatusBadGateway, errAnswer.Error())
+		dropped(errAnswer)
 		return
 	}
 	for _, k := range []string{sessionIDHeader, versionHeader} {
@@ -524,55 +580,85 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) // unknown types are handled below
 	if good && mediaType == "text/event-stream" {
-		result = g.stream(ctx, w, resp, x, listing, current)
+		result = g.stream(ctx, cancel, w, resp, x, listing, current)
 		return
 	}
-	memory := g.share()
-	defer memory.release()
-	data, err := memory.read(ctx, io.LimitReader(resp.Body, maxAnswer+1))
-	if errors.Is(err, errBusy) {
-		fail(http.StatusServiceUnavailable, errBusy.Error())
+	size := maxAnswer + 1
+	if resp.ContentLength >= 0 {
+		size = int(min(resp.ContentLength, maxAnswer+1))
+	}
+	if size > maxAnswer && resp.ContentLength >= 0 {
+		dropped(errAnswer)
 		return
 	}
-	if err != nil || len(data) > maxAnswer {
-		fail(http.StatusBadGateway, errAnswer.Error())
+	if size == 0 {
+		write(w, resp.StatusCode, nil)
 		return
 	}
-	if len(data) == 0 {
+	// The request is sent: from here on the pools are waited for as long as the agent waits.
+	release, err := g.answers.take(ctx, 0, size)
+	if err != nil {
+		dropped(err)
+		return
+	}
+	// The share is kept while the body is written, which its deadline bounds.
+	defer release()
+	var slow atomic.Bool
+	timer := time.AfterFunc(g.finish, func() {
+		slow.Store(true)
+		cancel()
+	})
+	data, err := readSized(io.LimitReader(resp.Body, maxAnswer+1), size)
+	timer.Stop()
+	switch {
+	case slow.Load():
+		dropped(errSlow)
+		return
+	case err != nil || len(data) > maxAnswer:
+		dropped(errAnswer)
+		return
+	case len(data) == 0:
 		write(w, resp.StatusCode, nil)
 		return
 	}
 	var body []byte
 	if mediaType == "application/json" {
-		if err := memory.decoding(ctx, data); err != nil {
-			fail(http.StatusServiceUnavailable, err.Error())
-			return
+		var said string
+		body, said, err = g.answer(ctx, data, listing && good, current)
+		if result == "ok" && err == nil {
+			result = said
 		}
-		m, err := filterAnswer(data, listing && good, current)
-		if err == nil {
-			if result == "ok" {
-				result = outcome(m)
-			}
-			body, err = encode(m)
+	} else {
+		err = errAnswer
+	}
+	if err != nil && good {
+		if !errors.Is(err, errTooMany) && !errors.Is(err, errBusy) {
+			err = errAnswer
 		}
-		if errors.Is(err, errTooMany) && good {
-			fail(http.StatusBadGateway, errTooMany.Error())
-			return
-		}
-		if err != nil && good {
-			fail(http.StatusBadGateway, errAnswer.Error())
-			return
-		}
-	} else if good {
-		fail(http.StatusBadGateway, errAnswer.Error())
+		dropped(err)
 		return
 	}
-	memory.release()
 	// An error status keeps its meaning, such as 404 for a session the server no longer has.
 	if body != nil {
 		w.Header().Set("Content-Type", "application/json")
 	}
 	write(w, resp.StatusCode, body)
+}
+
+// answer filters and encodes one JSON message of a server, and tells its outcome. The decode
+// share is held only here.
+func (g *Gateway) answer(ctx context.Context, data []byte, listing bool, current func() (policy, error)) ([]byte, string, error) {
+	done, err := g.decoding.take(ctx, 0, decodeCost(data))
+	if err != nil {
+		return nil, "", err
+	}
+	defer done()
+	m, err := filterAnswer(data, listing, current)
+	if err != nil {
+		return nil, "", err
+	}
+	body, err := encode(m)
+	return body, outcome(m), err
 }
 
 // outcome of an answer, for the log.
@@ -586,84 +672,129 @@ func outcome(m map[string]any) string {
 	return "ok"
 }
 
-// stream relays an event stream, flushing each event.
-func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, resp *http.Response, x exchange, listing bool, current func() (policy, error)) string {
+// stream relays an event stream, flushing each event. cancel ends the request to the server.
+func (g *Gateway) stream(ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, resp *http.Response,
+	x *exchange, listing bool, current func() (policy, error)) string {
 	out := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	setDeadline(w, time.Now().Add(clientTimeout))
 	w.WriteHeader(resp.StatusCode)
-	send := func(text string) error {
+	send := func(e event) error {
 		setDeadline(w, time.Now().Add(clientTimeout))
-		if _, err := io.WriteString(w, text); err != nil {
+		if err := e.writeTo(w); err != nil {
 			return fmt.Errorf("writing an event: %w", err)
 		}
 		return out.Flush()
 	}
-	result := "ok"
-	memory := g.share()
-	defer memory.release()
-	if err := send(""); err != nil {
+	result, answered := "ok", false
+	// The answer to a request that the gateway leaves out is told as an error.
+	leftOut := func(e event, why error) error {
+		result, answered = "failed", true
+		text := why.Error()
+		if x.tool != "" {
+			text += mayHaveRun
+		}
+		e.data, e.hasData = errorMessage(x.id, codeInternal, text), true
+		return send(e)
+	}
+	setDeadline(w, time.Now().Add(clientTimeout))
+	if err := out.Flush(); err != nil {
 		return "failed"
 	}
-	err := readEvents(resp.Body, func(e event) error {
-		if e.comment || e.data == "" {
-			return send(e.text())
+	var slow atomic.Bool
+	var timer *time.Timer
+	release := func() {}
+	defer func() { release() }()
+	h := hooks{
+		// An idle stream stays open; an event that has begun has to end.
+		begin: func() {
+			timer = time.AfterFunc(g.finish, func() {
+				slow.Store(true)
+				cancel()
+			})
+		},
+		end: func() { timer.Stop() },
+		large: func() (err error) {
+			release, err = g.answers.take(ctx, 0, maxEvent)
+			return err
+		},
+		done: func() { release() },
+	}
+	err := readEvents(resp.Body, h, func(e event) error {
+		if e.comment || len(e.data) == 0 {
+			return send(e)
 		}
 		if e.name != "" && e.name != "message" {
 			return nil
 		}
-		raw := []byte(e.data)
-		var m map[string]any
-		err := memory.take(ctx, 2*len(raw))
-		if err == nil {
-			err = memory.decoding(ctx, raw)
-		}
-		if err == nil {
-			m, err = filterAnswer(raw, false, current)
-		}
-		// Only the answer to the tools/list itself must hold a list: requests and notifications
-		// of the server come first on the same stream.
-		if err == nil && listing && m["method"] == nil {
-			if _, failed := m["error"]; !failed {
-				if r, ok := m["result"].(map[string]any); !ok || r["tools"] == nil {
-					err = errAnswer
-				}
-			}
-		}
-		var data []byte
-		if err == nil {
-			data, err = encode(m)
-		}
-		memory.release()
+		data, said, response, err := g.event(ctx, e.data, listing, current)
 		if err != nil {
 			slog.Warn("event dropped", "err", err)
-			// A request whose answer may be the message that is left out gets an error.
-			why := errAnswer
-			if errors.Is(err, errBusy) || errors.Is(err, errTooMany) {
-				why = err
-			}
-			if !listing && (x.id == nil || why == errAnswer) {
+			// An unreadable event of another request's stream may be anything but its answer.
+			if x.id == nil || (!listing && !errors.Is(err, errBusy) && !errors.Is(err, errTooMany)) {
 				return nil
 			}
-			result = "failed"
-			e.data = string(errorMessage(x.id, codeInternal, why.Error()))
-			if err := send(e.text()); err != nil {
+			if !errors.Is(err, errBusy) && !errors.Is(err, errTooMany) {
+				err = errAnswer
+			}
+			if err := leftOut(e, err); err != nil {
 				return err
 			}
 			return errAnswer
 		}
-		if m["method"] == nil && result == "ok" {
-			result = outcome(m)
+		if response {
+			answered = true
+			if result == "ok" {
+				result = said
+			}
 		}
-		e.data = string(data)
-		return send(e.text())
+		e.data = data
+		return send(e)
 	})
+	if timer != nil {
+		timer.Stop()
+	}
 	if err != nil {
 		slog.Debug("the stream ended", "err", transportError(err))
-		if !errors.Is(err, errAnswer) && !errors.Is(err, context.Canceled) {
+		if slow.Load() {
+			err = errSlow
+		}
+		// An answer the limits cut off is not left without one.
+		if x.rpc != "" && x.id != nil && !answered && (errors.Is(err, errAnswer) || errors.Is(err, errSlow)) {
+			if err := leftOut(event{}, err); err != nil {
+				slog.Debug("the client is gone", "err", err)
+			}
+		}
+		if !errors.Is(err, context.Canceled) {
 			result = "failed"
 		}
 	}
 	return result
+}
+
+// event filters and encodes the message of one event, and tells its outcome and whether it
+// answers a request. The decode share is held only here.
+func (g *Gateway) event(ctx context.Context, data []byte, listing bool, current func() (policy, error)) ([]byte, string, bool, error) {
+	done, err := g.decoding.take(ctx, 0, decodeCost(data))
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer done()
+	m, err := filterAnswer(data, false, current)
+	if err != nil {
+		return nil, "", false, err
+	}
+	// Only the answer to the tools/list itself must hold a list: requests and notifications of
+	// the server come first on the same stream.
+	response := m["method"] == nil
+	if listing && response {
+		if _, failed := m["error"]; !failed {
+			if r, ok := m["result"].(map[string]any); !ok || r["tools"] == nil {
+				return nil, "", false, errAnswer
+			}
+		}
+	}
+	out, err := encode(m)
+	return out, outcome(m), response, err
 }

@@ -1,12 +1,8 @@
 package mcpgateway
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
-	"io"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -88,98 +84,4 @@ func dropSpellings(m map[string]any, key string) {
 			delete(m, k)
 		}
 	}
-}
-
-// event is one server-sent event.
-type event struct {
-	comment         bool
-	name, id, retry string
-	data            string
-	hasData, hasID  bool
-}
-
-// readEvents calls fn for each event of an event stream. Lines end with CR, LF or both, as the
-// client may read them, so no field written from an event can hold a line of its own.
-func readEvents(r io.Reader, fn func(event) error) error {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 0, 64<<10), maxAnswer)
-	afterCR := false
-	s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		skip := 0
-		if afterCR && len(data) > 0 {
-			afterCR = false
-			if data[0] == '\n' {
-				skip, data = 1, data[1:]
-			}
-		}
-		if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
-			afterCR = data[i] == '\r'
-			return skip + i + 1, data[:i], nil
-		}
-		// An unfinished line at the end belongs to an unfinished event: the client drops it too.
-		return skip, nil, nil
-	})
-	var e event
-	var data []string
-	size, first := 0, true
-	for s.Scan() {
-		line := s.Text()
-		if first {
-			line, first = strings.TrimPrefix(line, "\ufeff"), false
-		}
-		if line == "" {
-			e.data = strings.Join(data, "\n")
-			if e.hasData || e.hasID || e.retry != "" {
-				if err := fn(e); err != nil {
-					return err
-				}
-			}
-			e, data, size = event{}, nil, 0
-			continue
-		}
-		field, value, _ := strings.Cut(line, ":")
-		value = strings.TrimPrefix(value, " ")
-		switch field {
-		case "":
-			if err := fn(event{comment: true}); err != nil {
-				return err
-			}
-		case "data":
-			if size += len(value) + 1; size > maxAnswer {
-				return errAnswer
-			}
-			data, e.hasData = append(data, value), true
-		case "event":
-			e.name = value
-		case "id":
-			e.id, e.hasID = value, true
-		case "retry":
-			if _, err := strconv.ParseUint(value, 10, 32); err == nil {
-				e.retry = value
-			}
-		}
-	}
-	return s.Err()
-}
-
-// text is the event as the gateway writes it.
-func (e event) text() string {
-	if e.comment {
-		return ":\n\n"
-	}
-	var b strings.Builder
-	if e.name != "" {
-		b.WriteString("event: " + e.name + "\n")
-	}
-	if e.hasID {
-		b.WriteString("id: " + e.id + "\n")
-	}
-	if e.retry != "" {
-		b.WriteString("retry: " + e.retry + "\n")
-	}
-	if e.hasData {
-		b.WriteString("data: " + e.data + "\n")
-	}
-	b.WriteString("\n")
-	return b.String()
 }

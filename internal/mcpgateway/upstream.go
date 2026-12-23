@@ -1,7 +1,6 @@
 package mcpgateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -62,22 +61,43 @@ func transportError(err error) error {
 	return errors.New("no usable HTTP answer")
 }
 
-// metadata6 is where clouds serve instance metadata over IPv6.
-var metadata6 = netip.MustParseAddr("fd00:ec2::254")
+var (
+	neverDenied = prefixes(render.DeniedCIDRs)
+	// embedding are the ranges whose addresses carry an IPv4 address in their last four bytes:
+	// IPv4-compatible, IPv4-translated and NAT64.
+	embedding = prefixes([]string{"::/96", "::ffff:0:0:0/96", "64:ff9b::/96"})
+)
+
+func prefixes(cidrs []string) []netip.Prefix {
+	out := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		out[i] = netip.MustParsePrefix(c)
+	}
+	return out
+}
+
+func within(ranges []netip.Prefix, ip netip.Addr) bool {
+	return slices.ContainsFunc(ranges, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
 
 // checkAddress refuses the addresses no server is at, and for a host that is no Service the
-// denied ranges too.
+// denied ranges too. An IPv6 address that stands for an IPv4 one is checked as both.
 func checkAddress(address string, service bool, denied []netip.Prefix) error {
 	at, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return errAddress
 	}
 	ip := at.Addr().Unmap().WithZone("")
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || ip == metadata6 {
-		return errAddress
+	as := []netip.Addr{ip}
+	if within(embedding, ip) {
+		b := ip.As16()
+		as = append(as, netip.AddrFrom4([4]byte(b[12:])))
 	}
-	if !service && slices.ContainsFunc(denied, func(p netip.Prefix) bool { return p.Contains(ip) }) {
-		return errAddress
+	for _, ip := range as {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() ||
+			within(neverDenied, ip) || (!service && within(denied, ip)) {
+			return errAddress
+		}
 	}
 	return nil
 }
@@ -137,6 +157,21 @@ func newTransport(denied []netip.Prefix) *http.Transport {
 	}
 }
 
+// sentBody lets go of its bytes once they are read.
+type sentBody struct{ rest []byte }
+
+func (b *sentBody) Read(p []byte) (int, error) {
+	if len(b.rest) == 0 {
+		b.rest = nil
+		return 0, io.EOF
+	}
+	n := copy(p, b.rest)
+	b.rest = b.rest[n:]
+	return n, nil
+}
+
+func (b *sentBody) Close() error { return nil }
+
 // send sends one HTTP request to a server, with its static headers and its login. header holds
 // the headers of the MCP protocol. Redirects are not followed. A 401 is the only answer after
 // which a request is sent again: the server has not run it. check, when given, may stop either.
@@ -180,13 +215,18 @@ func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method s
 
 func (g *Gateway) sendOnce(ctx context.Context, s *v1alpha1.AgentMcpServer, method, address string,
 	header, login http.Header, body []byte) (*http.Response, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, address, reader)
+	req, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		return nil, fmt.Errorf("request to the MCP server: %w", err)
+	}
+	// net/http keeps a request until its answer is read, so the body is dropped from it once the
+	// answer headers are there.
+	held := &struct{ body []byte }{body}
+	defer func() { held.body = nil }()
+	if len(body) > 0 {
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) { return &sentBody{rest: held.body}, nil }
+		req.Body = &sentBody{rest: body}
 	}
 	for _, h := range s.Spec.Headers {
 		if h.SecretRef == nil {

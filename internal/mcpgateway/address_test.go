@@ -73,18 +73,23 @@ func TestNameOfAnInsideAddress(t *testing.T) {
 func TestCheckAddress(t *testing.T) {
 	denied := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	for address, want := range map[string]struct{ external, service bool }{
-		"93.184.216.34:443":     {true, true},
-		"10.1.2.3:80":           {false, true},
-		"[::ffff:10.1.2.3]:80":  {false, true},
-		"127.0.0.1:80":          {},
-		"[::1]:80":              {},
-		"[::ffff:127.0.0.1]:80": {},
-		"169.254.169.254:80":    {},
-		"[fe80::1%eth0]:80":     {},
-		"[fd00:ec2::254]:80":    {},
-		"0.0.0.0:80":            {},
-		"224.0.0.1:80":          {},
-		"[ff05::1]:80":          {},
+		"93.184.216.34:443":       {true, true},
+		"10.1.2.3:80":             {false, true},
+		"[::ffff:10.1.2.3]:80":    {false, true},
+		"127.0.0.1:80":            {},
+		"[::1]:80":                {},
+		"[::ffff:127.0.0.1]:80":   {},
+		"169.254.169.254:80":      {},
+		"[fe80::1%eth0]:80":       {},
+		"[fd00:ec2::254]:80":      {},
+		"0.0.0.0:80":              {},
+		"224.0.0.1:80":            {},
+		"[ff05::1]:80":            {},
+		"[fd20:ce::254]:80":       {},
+		"0.1.2.3:80":              {},
+		"[::127.0.0.1]:80":        {},
+		"[64:ff9b::a9fe:a9fe]:80": {},
+		"[64:ff9b::a01:203]:80":   {false, true},
 	} {
 		if got := checkAddress(address, false, denied) == nil; got != want.external {
 			t.Errorf("%s as a name: allowed %v", address, got)

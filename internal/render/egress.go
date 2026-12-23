@@ -129,6 +129,11 @@ func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
 	return nil
 }
 
+// DeniedCIDRs are addresses no destination of a session may resolve to, neither through the
+// sidecar nor through the MCP gateway: loopback, link-local, unspecified and cloud metadata.
+var DeniedCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128",
+	"fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+
 // ValidateEgress reports rules of one object that cannot be enforced.
 func ValidateEgress(e *v1alpha1.AgentHttpEgress) error {
 	_, err := compileEgress([]*v1alpha1.AgentHttpEgress{e})
@@ -327,8 +332,7 @@ func (s egressSet) proxyConfig() (string, error) {
 			// Neither transform reads bodies, so larger ones are streamed, not cut.
 			"max_request_body_bytes": 67108864,
 			// Replaces the default list. Private ranges stay open for in-cluster services.
-			"upstream_deny_cidrs": []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128",
-				"fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"},
+			"upstream_deny_cidrs": DeniedCIDRs,
 		},
 		"tls":     map[string]any{"mode": "mitm", "ca_cert": caDir + "/ca.crt", "ca_key": caDir + "/ca.key"},
 		"metrics": map[string]any{"listen": "127.0.0.1:9090"},

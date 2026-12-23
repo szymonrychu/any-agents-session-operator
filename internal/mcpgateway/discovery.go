@@ -388,12 +388,16 @@ func (d *discovery) discover(ctx context.Context, server *v1alpha1.AgentMcpServe
 		return tools, err
 	}
 	legacy := &mcpClient{g: d.g, server: server, header: http.Header{}}
-	result, header, err := legacy.call(ctx, "initialize",
-		map[string]any{"protocolVersion": legacyVersion, "capabilities": map[string]any{}, "clientInfo": info})
+	var version string
+	header, err := legacy.call(ctx, "initialize",
+		map[string]any{"protocolVersion": legacyVersion, "capabilities": map[string]any{}, "clientInfo": info},
+		func(result map[string]any) error {
+			version, _ = result["protocolVersion"].(string)
+			return nil
+		})
 	if err != nil {
 		return nil, fmt.Errorf("initialize: %w", err)
 	}
-	version, _ := result["protocolVersion"].(string)
 	if !protocolDate.MatchString(version) {
 		return nil, errors.New("initialize: no protocol version")
 	}
@@ -413,6 +417,7 @@ func (c *mcpClient) tools(ctx context.Context) ([]v1alpha1.McpTool, error) {
 	out := []v1alpha1.McpTool{}
 	seen, names := map[string]bool{}, map[string]bool{}
 	cursor, size := "", 0
+	add := toolsOf(&out, names, &size)
 	for range maxPages {
 		params := map[string]any{}
 		if c.meta != nil {
@@ -421,31 +426,19 @@ func (c *mcpClient) tools(ctx context.Context) ([]v1alpha1.McpTool, error) {
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		result, _, err := c.call(ctx, methodToolsList, params)
+		var next string
+		_, err := c.call(ctx, methodToolsList, params, func(result map[string]any) error {
+			list, ok := result["tools"].([]any)
+			if !ok {
+				return errAnswer
+			}
+			next, _ = result["nextCursor"].(string)
+			return add(list)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("tools/list: %w", err)
 		}
-		list, ok := result["tools"].([]any)
-		if !ok {
-			return nil, errAnswer
-		}
-		for _, v := range list {
-			tool, _ := v.(map[string]any)
-			name, ok := tool["name"].(string)
-			if !ok {
-				return nil, errAnswer
-			}
-			description, _ := tool["description"].(string)
-			if size += len(name) + len(description); len(out) == maxTools || size > maxAnswer {
-				return nil, fmt.Errorf("the server lists more than %d tools or %d bytes", maxTools, maxAnswer)
-			}
-			if !names[name] {
-				names[name] = true
-				out = append(out, v1alpha1.McpTool{Name: name, Description: cut(description, maxDescription)})
-			}
-		}
-		next, ok := result["nextCursor"].(string)
-		if !ok || next == "" {
+		if next == "" {
 			return out, nil
 		}
 		if seen[next] {
@@ -454,6 +447,29 @@ func (c *mcpClient) tools(ctx context.Context) ([]v1alpha1.McpTool, error) {
 		seen[next], cursor = true, next
 	}
 	return nil, fmt.Errorf("tools/list has more than %d pages", maxPages)
+}
+
+// toolsOf adds the tools of one page.
+func toolsOf(out *[]v1alpha1.McpTool, names map[string]bool, size *int) func([]any) error {
+	return func(list []any) error {
+		for _, v := range list {
+			tool, _ := v.(map[string]any)
+			name, ok := tool["name"].(string)
+			if !ok {
+				return errAnswer
+			}
+			description, _ := tool["description"].(string)
+			if *size += len(name) + len(description); len(*out) == maxTools || *size > maxAnswer {
+				return fmt.Errorf("the server lists more than %d tools or %d bytes", maxTools, maxAnswer)
+			}
+			if !names[name] {
+				names[name] = true
+				// Cloned: a part of a long text would keep all of it.
+				*out = append(*out, v1alpha1.McpTool{Name: strings.Clone(name), Description: strings.Clone(cut(description, maxDescription))})
+			}
+		}
+		return nil
+	}
 }
 
 func (c *mcpClient) post(ctx context.Context, message map[string]any, method string) (*http.Response, error) {
@@ -498,83 +514,114 @@ func (c *mcpClient) end(ctx context.Context) {
 	closeBody(resp)
 }
 
-// call sends a request and returns its result. Errors hold nothing the server wrote: it may
-// repeat what it was sent.
-func (c *mcpClient) call(ctx context.Context, method string, params map[string]any) (map[string]any, http.Header, error) {
+// call sends a request and hands its result to use, which keeps what it needs of it. Errors
+// hold nothing the server wrote: it may repeat what it was sent.
+func (c *mcpClient) call(ctx context.Context, method string, params map[string]any,
+	use func(result map[string]any) error) (http.Header, error) {
 	c.id++
-	resp, err := c.post(ctx, map[string]any{"jsonrpc": "2.0", "id": c.id, "method": method, "params": params}, method)
+	upstream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resp, err := c.post(upstream, map[string]any{"jsonrpc": "2.0", "id": c.id, "method": method, "params": params}, method)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer closeBody(resp)
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("the server answers %d", resp.StatusCode)
+		return nil, fmt.Errorf("the server answers %d", resp.StatusCode)
 	}
-	memory := c.g.share()
-	defer memory.release()
-	m, err := answerTo(ctx, memory, resp, strconv.Itoa(c.id))
-	if err != nil {
-		return nil, nil, err
-	}
-	if e, failed := m["error"].(map[string]any); failed {
-		code, _ := e["code"].(json.Number)
-		return nil, nil, fmt.Errorf("the server answers with the error %s", code)
-	}
-	result, ok := m["result"].(map[string]any)
-	if !ok {
-		return nil, nil, errAnswer
-	}
-	c.answered = true
-	return result, resp.Header, nil
+	err = c.g.answerTo(ctx, resp, strconv.Itoa(c.id), func(m map[string]any) error {
+		if e, failed := m["error"].(map[string]any); failed {
+			return fmt.Errorf("the server answers with %s", errorCode(e["code"]))
+		}
+		result, ok := m["result"].(map[string]any)
+		if !ok {
+			return errAnswer
+		}
+		c.answered = true
+		return use(result)
+	})
+	return resp.Header, err
 }
 
-// answerTo finds the answer to the request id, in a JSON body or in an event stream.
-func answerTo(ctx context.Context, memory *share, resp *http.Response, id string) (map[string]any, error) {
-	is := func(m map[string]any) bool {
-		_, request := m["method"]
-		return !request && fmt.Sprint(m["id"]) == id
+// errorCode names the error of a peer by its code, only when that is one of JSON-RPC: any other
+// number could be anything the peer wants to say.
+func errorCode(code any) string {
+	number, _ := code.(json.Number)
+	n, err := strconv.ParseInt(number.String(), 10, 64)
+	if err != nil || n < -32768 || n > -32000 {
+		return "an error"
 	}
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) // anything else is refused below
-	switch mediaType {
-	case "application/json":
-		data, err := memory.read(ctx, io.LimitReader(resp.Body, maxAnswer+1))
-		if err == nil {
-			err = memory.decoding(ctx, data)
+	return "the error " + strconv.FormatInt(n, 10)
+}
+
+// answerTo finds the answer to the request id, in a JSON body or in an event stream, within the
+// same pools and limits as the answers for the agents. use runs while the decode share is held,
+// so what is kept of the answer is small.
+func (g *Gateway) answerTo(ctx context.Context, resp *http.Response, id string, use func(map[string]any) error) error {
+	// take decodes data and hands it to use when it is the answer.
+	found := errors.New("found")
+	take := func(data []byte) error {
+		done, err := g.decoding.take(ctx, 0, decodeCost(data))
+		if err != nil {
+			return err
 		}
-		if errors.Is(err, errBusy) {
-			return nil, errBusy
-		}
-		if err != nil || len(data) > maxAnswer {
-			return nil, errAnswer
-		}
+		defer done()
 		m, err := decode(data)
 		if errors.Is(err, errTooMany) {
-			return nil, errTooMany
+			return err
 		}
-		if err == nil && is(m) {
-			return m, nil
-		}
-	case "text/event-stream":
-		var out map[string]any
-		done := errors.New("found")
-		err := readEvents(resp.Body, func(e event) error {
-			raw := []byte(e.data)
-			defer memory.release()
-			if err := memory.take(ctx, 2*len(raw)); err != nil {
-				return err
-			}
-			if err := memory.decoding(ctx, raw); err != nil {
-				return err
-			}
-			if m, err := decode(raw); err == nil && is(m) {
-				out = m
-				return done
-			}
+		if _, request := m["method"]; err != nil || request || fmt.Sprint(m["id"]) != id {
 			return nil
-		})
-		if errors.Is(err, done) {
-			return out, nil
 		}
+		if err := use(m); err != nil {
+			return err
+		}
+		return found
 	}
-	return nil, errAnswer
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")) // anything else is refused below
+	var err error
+	switch mediaType {
+	case "application/json":
+		if resp.ContentLength > maxAnswer {
+			return errAnswer
+		}
+		size := maxAnswer + 1
+		if resp.ContentLength >= 0 {
+			size = int(resp.ContentLength)
+		}
+		release, busy := g.answers.take(ctx, 0, size)
+		if busy != nil {
+			return busy
+		}
+		defer release()
+		// The context of the discovery bounds the time.
+		data, read := readSized(io.LimitReader(resp.Body, maxAnswer+1), size)
+		if read != nil || len(data) > maxAnswer {
+			return errAnswer
+		}
+		err = take(data)
+	case "text/event-stream":
+		release := func() {}
+		defer func() { release() }()
+		err = readEvents(resp.Body, hooks{
+			begin: func() {}, end: func() {},
+			large: func() (err error) {
+				release, err = g.answers.take(ctx, 0, maxEvent)
+				return err
+			},
+			done: func() { release() },
+		}, func(e event) error {
+			if len(e.data) == 0 {
+				return nil
+			}
+			return take(e.data)
+		})
+	}
+	switch {
+	case errors.Is(err, found):
+		return nil
+	case err == nil:
+		return errAnswer
+	}
+	return err
 }
