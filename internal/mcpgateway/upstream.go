@@ -3,6 +3,7 @@ package mcpgateway
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,31 @@ func serviceHost(host string) bool {
 }
 
 var errAddress = errors.New("the address is not allowed")
+
+// transportError stands for an error of net/http: those quote what the other side wrote, which
+// may be the login it was sent.
+func transportError(err error) error {
+	var network net.Error
+	var certificate *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var operation *net.OpError
+	switch {
+	case errors.Is(err, errAddress):
+		return errAddress
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &network) && network.Timeout():
+		return errors.New("timed out")
+	case errors.As(err, &certificate), errors.As(err, &record), errors.As(err, &alert):
+		return errors.New("the TLS handshake failed")
+	case errors.As(err, &operation) && operation.Op == "dial":
+		return errors.New("cannot connect")
+	}
+	return errors.New("no usable HTTP answer")
+}
 
 // metadata6 is where clouds serve instance metadata over IPv6.
 var metadata6 = netip.MustParseAddr("fd00:ec2::254")
@@ -135,7 +161,7 @@ func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method s
 		return resp, nil
 	}
 	if err := resp.Body.Close(); err != nil {
-		slog.Debug("closing the answer failed", "err", err)
+		slog.Debug("closing the answer failed", "err", transportError(err))
 	}
 	return g.sendOnce(ctx, s, method, address, header, fresh, body)
 }
@@ -162,7 +188,7 @@ func (g *Gateway) sendOnce(ctx context.Context, s *v1alpha1.AgentMcpServer, meth
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("the MCP server does not answer: %w", err)
+		return nil, fmt.Errorf("the MCP server does not answer: %w", transportError(err))
 	}
 	return resp, nil
 }

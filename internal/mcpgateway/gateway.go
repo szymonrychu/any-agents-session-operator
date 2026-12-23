@@ -458,7 +458,7 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			slog.Debug("closing the answer failed", "err", err)
+			slog.Debug("closing the answer failed", "err", transportError(err))
 		}
 	}()
 	switch status := resp.StatusCode; {
@@ -623,7 +623,7 @@ func (g *Gateway) stream(ctx context.Context, w http.ResponseWriter, resp *http.
 		return send(e.text())
 	})
 	if err != nil {
-		slog.Debug("the stream ended", "err", err)
+		slog.Debug("the stream ended", "err", transportError(err))
 		if !errors.Is(err, errAnswer) && !errors.Is(err, context.Canceled) {
 			result = "failed"
 		}

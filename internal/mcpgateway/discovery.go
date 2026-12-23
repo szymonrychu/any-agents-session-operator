@@ -465,7 +465,7 @@ func (c *mcpClient) post(ctx context.Context, message map[string]any, method str
 
 func closeBody(resp *http.Response) {
 	if err := resp.Body.Close(); err != nil {
-		slog.Debug("closing the answer failed", "err", err)
+		slog.Debug("closing the answer failed", "err", transportError(err))
 	}
 }
 

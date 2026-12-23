@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,6 +31,16 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpgateway"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 )
+
+// quietPeers drops the line net/http logs with the bytes a peer sent on an idle connection.
+type quietPeers struct{ to io.Writer }
+
+func (q quietPeers) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("on idle HTTP channel")) {
+		return len(line), nil
+	}
+	return q.to.Write(line)
+}
 
 // gatewayServer serves the session pods on every replica.
 type gatewayServer struct {
@@ -93,6 +106,7 @@ func runGateway(args []string) error {
 	if namespace == "" && *leader {
 		return errors.New("POD_NAMESPACE is not set")
 	}
+	log.SetOutput(quietPeers{os.Stderr})
 	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {

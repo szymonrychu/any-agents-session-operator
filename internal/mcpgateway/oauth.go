@@ -445,11 +445,11 @@ func (l *logins) exchange(ctx context.Context, spec *v1alpha1.McpOidcAuth, clien
 	issued := l.now()
 	resp, err := l.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("the token endpoint does not answer: %w", err)
+		return nil, fmt.Errorf("the token endpoint does not answer: %w", transportError(err))
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
-			slog.Debug("closing the answer failed", "err", err)
+			slog.Debug("closing the answer failed", "err", transportError(err))
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
