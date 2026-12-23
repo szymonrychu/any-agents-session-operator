@@ -74,7 +74,7 @@ Needs: Kubernetes with Cilium, `helm`, `helmfile`, `kubectl`, `jq`, a PostgreSQL
 example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim).
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator` and
-`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.2.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.3.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -135,23 +135,36 @@ in the release Secret in the cluster. To upgrade later, either
 
 Do not keep the output of `helmfile template`: it holds the Secrets.
 
-## Upgrading from 0.1.0
+## Upgrading from 0.2.0
 
-`mcpServerRefs` and `egressRefs` moved from `SessionPool` and `Session` to `Agent`, the entries of
-`mcpServerRefs` are objects with a `name`, and a header of an `AgentMcpServer` is `name` with
-`value` or `secretRef` (`prefix` and `secretKeyRef` are gone; a bearer token is `auth.token`). The
-old CRDs drop the new fields and the new ones drop the old, so the order is:
+What changed:
 
-1. Keep what the upgrade drops:
-   `kubectl get sessionpools,sessions,agentmcpservers -A -o yaml > before.yaml`.
-2. Stop sending events and let the running sessions end. Between steps 3 and 4 a new run has no
-   egress rule and no MCP server.
-3. Set `mcpGatewayKey` (random, at least 32 characters) and upgrade the chart. It changes the CRDs
-   with the rest and adds `AgentMcpServerToolOverride`.
-4. Apply the `AgentMcpServer`s in the new form, then the `Agent`s with `mcpServerRefs` and
-   `egressRefs`.
-5. Let the network policy of each MCP server admit the MCP gateway, as below. Session pods need
-   no admission there any more.
+- `Agent`: `image` is `harness.image`, `env` is `envs` in the Pod form
+  (`valueFrom.secretKeyRef`), `scripts` are `startHooks`, `resumeHooks` and `stopHooks`, and the
+  fields of `pod` moved up into `spec` (`pod.resources` and `pod.securityContext` into
+  `harness`, `pod.podSecurityContext` to `securityContext`).
+- A stopping pod now types `stopMessage` to Claude. It has a default.
+- API: both ways to send are `POST /v1/messages`, `prompt` is `text`, the lane `regular` is
+  `next`, events are at `GET /v1/events?namespace=&session=`, and event types have dots
+  (`turn.completed`). The API no longer serves `/metrics`; see Metrics.
+- Chart: `networkPolicy.mcpGatewayMetricsFrom` is `networkPolicy.metricsFrom`.
+  `imagePullSecret` also reaches session pods, so with `secretFrom` the Secret must be in each
+  of `namespaces` too.
+
+There is no conversion, so the order is:
+
+1. Stop senders.
+2. While 0.2.0 still runs, delete the `Session`s: its finalizers clear S3, volumes and rows.
+   Then delete the `SessionPool`s and `Agent`s.
+3. Upgrade the chart. It changes the CRDs, and the database is migrated at start.
+4. Apply the `Agent`s in the new form, with the `harness.image` of the same release, then the
+   pools.
+5. Move the clients to `POST /v1/messages` and `GET /v1/events`.
+
+What is missed fails visibly: a leftover 0.2.0 `Agent` is not `Accepted`
+(`harness.image: required`), an image of another protocol fails the run, and a 0.2.0 pod that
+still runs is given up. After a failed upgrade go forward, not back: Helm would restore the old
+CRDs, but the database stays migrated. If 0.2.0 has to return, empty its database first.
 
 ## MCP servers
 
@@ -190,7 +203,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -235,7 +248,7 @@ kind: Agent
 metadata: {name: builder}
 spec:
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
