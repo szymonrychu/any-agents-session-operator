@@ -5,8 +5,7 @@ kind: Agent
 metadata:
   name: quickstart
 spec:
-  # The images exist from the first release (v0.1.0) on.
-  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.1.0
+  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
   env:
     - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
   egressRefs: [anthropic]
