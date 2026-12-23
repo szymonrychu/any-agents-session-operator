@@ -163,6 +163,28 @@ func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
 	}
 }
 
+// For an MCP tool only the text of the result names the file.
+func TestParseOutputPathFromPersistedOutputText(t *testing.T) {
+	marker := `<persisted-output>\nOutput too large (97.7KB). Full output saved to: /p/tool-results/toolu_1.txt\n\nPreview (first 2KB):\nx\n...\n</persisted-output>`
+	path := func(text string) string {
+		ev := ParseLine([]byte(`{"type":"user","toolUseResult":[{"type":"text","text":"x"}],"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"`+text+`"}]}}`), nil)
+		return ev[0].OutputPath
+	}
+	if got := path(marker); got != "/p/tool-results/toolu_1.txt" {
+		t.Errorf("path = %q", got)
+	}
+	if got := path("the log says: " + marker); got != "" {
+		t.Errorf("path of a quoted marker = %q", got)
+	}
+	tooLong := `Error: result (120,090 characters) exceeds maximum allowed tokens. Output has been saved to /p/tool-results/mcp-srv-blocks-wwqv.txt.\nFormat: JSON array with schema: [{type: string, text: string}]\nUse jq to make structured queries (find a value, filter by field).`
+	if got := path(tooLong); got != "/p/tool-results/mcp-srv-blocks-wwqv.txt" {
+		t.Errorf("path of a too long result = %q", got)
+	}
+	if got := path("the log says: " + tooLong); got != "" {
+		t.Errorf("path of a quoted error = %q", got)
+	}
+}
+
 // An unknown block is named, as thinking: it is never the answer text of a turn.
 func TestParseNamesUnknownAssistantBlocks(t *testing.T) {
 	line := `{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"},{}],"usage":{"output_tokens":3}}}`

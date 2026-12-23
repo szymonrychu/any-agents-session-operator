@@ -79,6 +79,9 @@ type Event struct {
 	Agent           *AgentMeta // SubagentStarted and SubagentFinished; nil without a meta file
 }
 
+// overLimit starts the result of an MCP tool above claude's token limit.
+var overLimit = regexp.MustCompile(`^Error: result \([0-9,]+ characters[^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+)`)
+
 var marker = regexp.MustCompile(`<!--\s*aaso\s+(turn|message):\s*(\S+?)\s*-->`)
 
 // MarkerIDs returns the ids of every marker in text.
@@ -143,6 +146,9 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 			events[i].Meta = obj["isMeta"] == true
 			if events[i].Kind == ToolResult {
 				events[i].OutputPath = str(result["persistedOutputPath"])
+				if events[i].OutputPath == "" {
+					events[i].OutputPath = persistedPath(events[i].Text)
+				}
 			}
 		}
 	case "assistant":
@@ -163,6 +169,20 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 		}
 	}
 	return events
+}
+
+// persistedPath is the file a tool_result names in its text: for an MCP tool the record names
+// it nowhere else. Only a text that starts with one of claude's two forms counts.
+func persistedPath(text string) string {
+	if rest, ok := strings.CutPrefix(text, "<persisted-output>"); ok {
+		_, rest, _ = strings.Cut(rest, "Full output saved to: ")
+		path, _, _ := strings.Cut(rest, "\n")
+		return path
+	}
+	if m := overLimit.FindStringSubmatch(text); m != nil {
+		return strings.TrimSuffix(m[1], ".")
+	}
+	return ""
 }
 
 func promptEvents(text string, r *redact.Redactor) []Event {

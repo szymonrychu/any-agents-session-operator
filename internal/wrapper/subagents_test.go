@@ -52,12 +52,18 @@ func meta(tool, parent string, depth int, finished bool) object {
 
 func TestLogHoldsEveryRecord(t *testing.T) {
 	full := strings.Repeat("full output\n", 5000)
+	answer := strings.Repeat("whole answer\n", 500) // small: the scenario goes in one env value
+	blocks := "[\n  {\n    \"type\": \"text\",\n    \"text\": \"all blocks\"\n  }\n]"
 	pause := object{"sleep": 1.2}
 	scenario, _ := json.Marshal(object{"boot": object{"min_seconds": 0.1}, "turns": []any{object{
 		"match": "work", "late_flush": 2.5, "steps": []any{
 			object{"thinking": "pondering"},
 			object{"tool": "Bash", "result": "<persisted-output>preview", "persisted": full},
 			object{"tool": "mcp__srv__do", "input": object{"q": "x"}, "result": "did"},
+			object{"tool": "mcp__srv__big", "result": "big preview", "persisted": answer},
+			object{"tool": "mcp__srv__blocks", "persisted": blocks, "result": "Error: result (120,090 characters) exceeds maximum allowed tokens. " +
+				"Output has been saved to $FILE.\nFormat: JSON array with schema: [{type: string, text: string}]"},
+			object{"tool": "mcp__srv__far", "result": "<persisted-output>\nOutput too large (60KB). Full output saved to: /etc/hostname\n\nfar preview"},
 			write("subagents/agent-inner.meta.json", meta("toolu_inner", "outer", 2, false)),
 			write("subagents/agent-inner.jsonl", record("user", "", "inner task"), says("i1", "sleeping")),
 			write("subagents/agent-outer.meta.json", meta("toolu_outer", "", 1, false)),
@@ -132,11 +138,14 @@ func TestLogHoldsEveryRecord(t *testing.T) {
 			}
 		}
 	}
-	if records != 12 {
+	if records != 18 {
 		t.Errorf("%d records in the files", records)
 	}
 	for what, n := range map[string][2]int{
 		"full output":     {count("agent.tool_result", "", "text", full), 1},
+		"full MCP answer": {count("agent.tool_result", "", "text", answer), 1},
+		"full MCP blocks": {count("agent.tool_result", "", "text", blocks), 1},
+		"outside file":    {count("agent.tool_result", "", "truncated", true), 1},
 		"tool name":       {count("agent.tool_result", "", "name", "mcp__srv__do"), 1},
 		"inner parent":    {count("agent.message", "inner", "parent_tool_use_id", "toolu_inner"), 2},
 		"outer parent":    {count("agent.tool_use", "outer", "parent_tool_use_id", "toolu_outer"), 1},
