@@ -85,7 +85,9 @@ func RenderManaged() ([]byte, error) {
 		},
 		"skipDangerousModePermissionPrompt": true,
 		"disableAgentView":                  true,
-		"env":                               pinnedEnv(),
+		// The log holds the thinking; managed, so that no Agent switches it off.
+		"showThinkingSummaries": true,
+		"env":                   pinnedEnv(),
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }

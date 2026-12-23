@@ -126,7 +126,7 @@ func (r *Redactor) RedactValue(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
-			out[k] = r.RedactValue(e)
+			out[r.Redact(k)] = r.RedactValue(e)
 		}
 		return out
 	case []any:

@@ -45,6 +45,7 @@ func (r *Runtime) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/interrupt", r.postInterrupt)
 	mux.HandleFunc("POST /v1/saved", r.postSaved)
 	mux.HandleFunc("GET /v1/events", r.getEvents)
+	mux.HandleFunc("GET /v1/subagents", r.getSubagents)
 	mux.HandleFunc("GET /v1/state", func(w http.ResponseWriter, _ *http.Request) {
 		s := r.status()
 		if f, size, err := r.openTranscript(s.ClaudeSessionID); err == nil {

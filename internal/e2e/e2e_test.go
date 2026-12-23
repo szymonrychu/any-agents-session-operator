@@ -514,7 +514,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
 	send(`"id":"m2","text":"long job"`)
 	eventually(t, "the long turn", func() bool {
-		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "turn.started" && e.text == "long job" })
+		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "user.message" && e.text == "long job" })
 	})
 	time.Sleep(2 * time.Second) // the tool is running
 	send(`"id":"m3","text":"later"`)

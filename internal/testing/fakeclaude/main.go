@@ -30,6 +30,8 @@
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
+//	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
+//	{"write": {"file": f, "lines": [s]}}  appended to <session dir>/f, a .json file is replaced
 //	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
 //	{"on_term": s}   replied when SIGTERM ends the fake
 //	{"ignore_term": true}  SIGTERM and the loss of the terminal do not end it
@@ -94,6 +96,13 @@ type step struct {
 	OnTerm     string         `json:"on_term"`
 	IgnoreTerm bool           `json:"ignore_term"`
 	Deaf       bool           `json:"deaf"`
+	Persisted  string         `json:"persisted"`
+	Write      *writeSpec     `json:"write"`
+}
+
+type writeSpec struct {
+	File  string   `json:"file"`
+	Lines []string `json:"lines"`
 }
 
 type turnSpec struct {
@@ -812,6 +821,8 @@ steps:
 		default:
 		}
 		switch {
+		case s.Write != nil:
+			f.writeFile(s.Write)
 		case s.Spawn:
 			f.spawn()
 		case s.OnTerm != "":
@@ -905,7 +916,15 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 		f.interruptLine("")
 		return true
 	}
-	f.userLine([]any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed}})
+	line := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed}}}}
+	if s.Persisted != "" {
+		path := filepath.Join(f.sessionDir(), "tool-results", id+".txt")
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		_ = os.WriteFile(path, []byte(s.Persisted), 0o600)
+		line["toolUseResult"] = map[string]any{"persistedOutputPath": path}
+	}
+	f.write(line)
 	event, key := "PostToolUse", "tool_response"
 	if failed {
 		event, key = "PostToolUseFailure", "error"
@@ -913,6 +932,25 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 	f.hook(event, map[string]any{"tool_name": s.Tool, "tool_input": input, "tool_use_id": id, key: result})
 	f.flushQueue(true)
 	return false
+}
+
+func (f *fake) sessionDir() string { return strings.TrimSuffix(f.transcript, ".jsonl") }
+
+func (f *fake) writeFile(w *writeSpec) {
+	path := filepath.Join(f.sessionDir(), w.File)
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	flags := os.O_APPEND
+	if strings.HasSuffix(path, ".json") {
+		flags = os.O_TRUNC
+	}
+	file, err := os.OpenFile(path, flags|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	for _, l := range w.Lines {
+		_, _ = file.WriteString(l + "\n")
+	}
 }
 
 // background starts a task that outlives the turn.

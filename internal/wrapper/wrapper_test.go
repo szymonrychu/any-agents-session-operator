@@ -514,11 +514,22 @@ func TestReadyOnce(t *testing.T) {
 // The reader of the events takes no line above its limit.
 func TestEventsStayBelowTheClientLimit(t *testing.T) {
 	b := newBroker(10, ringBytes)
-	b.publish(events.Event{Type: events.AgentToolUse, Text: strings.Repeat("\x01é", 1<<20), Input: map[string]string{"content": strings.Repeat("x", 2<<20)}})
+	long := strings.Repeat("\x01\u00e9<", 1<<20)
+	b.publish(events.Event{Type: events.AgentMessage, Text: long})
+	b.publish(events.Event{Type: events.AgentToolUse, Input: map[string]string{"content": long}})
 	items, _, _, _ := b.after(0)
-	var e events.Event
-	if len(items) != 1 || len(items[0].data) > maxEventData || json.Unmarshal(items[0].data, &e) != nil || !e.Truncated {
-		t.Fatalf("%d events, %d bytes", len(items), len(items[0].data))
+	if len(items) != 2 {
+		t.Fatalf("%d events", len(items))
+	}
+	for i, it := range items {
+		var e events.Event
+		if err := json.Unmarshal(it.data, &e); err != nil || len(it.data) > maxEventData || len(it.data) < maxEventData-64 ||
+			!e.Truncated || e.Bytes < int64(len(long)) {
+			t.Fatalf("event %d: %d bytes, of %d, truncated %v, %v", i, len(it.data), e.Bytes, e.Truncated, err)
+		}
+		if input, _ := e.Input.(string); i == 1 && !strings.HasPrefix(input, `{"content":"`) {
+			t.Errorf("input = %.40q", input)
+		}
 	}
 }
 
