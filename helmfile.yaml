@@ -1,0 +1,17 @@
+# Install: see "Install" in README.md. Change helmfile.values.yaml for your cluster.
+# secrets.yaml is not in git: scripts/make-secrets.sh writes it (secrets.yaml.example).
+helmDefaults:
+  createNamespace: true
+  wait: true
+  timeout: 600
+  # server: the templates look up the checksum salt, so a diff without changes stays empty.
+  diffArgs: [--suppress-secrets, --dry-run=server]
+
+releases:
+  - name: aaso
+    namespace: any-agents-session-operator
+    chart: ./charts/any-agents-session-operator
+    missingFileHandler: Error
+    values:
+      - helmfile.values.yaml
+      - secrets.yaml

@@ -1,0 +1,133 @@
+// Command operator runs the parts of the session operator.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
+	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		slog.Error("operator failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: operator controller|api [flags]")
+	}
+	switch args[0] {
+	case "controller":
+		return runController(args[1:])
+	case "api":
+		return runAPI(args[1:])
+	}
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// +kubebuilder:rbac:groups=coordination.k8s.io,namespace=system,resources=leases,verbs=get;create;update
+
+func runController(args []string) error {
+	flags := flag.NewFlagSet("controller", flag.ContinueOnError)
+	metrics := flags.String("metrics-address", ":8081", "metrics listener")
+	health := flags.String("health-address", ":8082", "health listener")
+	leader := flags.Bool("leader-elect", true, "elect one active controller")
+	proxyImage := flags.String("proxy-image", render.DefaultProxyImage, "iron-proxy image of the sidecar")
+	selector := flags.String("operator-labels", "app.kubernetes.io/name=any-agents-session-operator",
+		"labels of the operator's pods; only they may reach session pods")
+	namespaceList := flags.String("namespaces", "", "comma separated namespaces to manage; empty manages all")
+	maxSessions := flags.Int("max-sessions", 10, "running Sessions overall, 0 for no limit")
+	startTimeout := flags.Duration("start-timeout", 10*time.Minute, "a run not Running by then fails, 0 waits for ever")
+	workers := flags.Int("workers", 4, "Sessions cleaned up at once")
+	sessionWorkers := flags.Int("session-workers", 4, "Sessions reconciled at once")
+	backoff := flags.Duration("start-backoff", 30*time.Second, "pause after a first run whose claude never got ready, doubled each time")
+	backoffMax := flags.Duration("start-backoff-max", 30*time.Minute, "longest such pause")
+	startRetries := flags.Int("start-retries", 8, "such runs in a row before only a newer message or a changed Agent tries again")
+	saveInterval := flags.Duration("save-interval", 30*time.Second, "how often the transcript of a running turn is saved")
+	defaultTTL := flags.Duration("default-ttl", 168*time.Hour, "keep a Session without a pool this long after its last activity")
+	retention := flags.Duration("dedup-retention", 720*time.Hour, "refuse a repeated event this long after its Session is gone")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		return errors.New("POD_NAMESPACE is not set")
+	}
+	operatorLabels, err := labels.ConvertSelectorToLabelsMap(*selector)
+	if err != nil || len(operatorLabels) == 0 {
+		return fmt.Errorf("operator-labels: want key=value pairs, got %q", *selector)
+	}
+	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
+
+	scheme := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+		return err
+	}
+	namespaces := strings.FieldsFunc(*namespaceList, func(r rune) bool { return r == ',' })
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return errors.New("DATABASE_URL is not set")
+	}
+	history, err := envArchive()
+	if err != nil {
+		return err
+	}
+	ctx := ctrl.SetupSignalHandler()
+	store, err := openQueue(ctx, *health, dsn)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	options := ctrl.Options{
+		Scheme:                  scheme,
+		Metrics:                 metricsserver.Options{BindAddress: *metrics},
+		HealthProbeBindAddress:  *health,
+		LeaderElection:          *leader,
+		LeaderElectionID:        "any-agents-session-operator",
+		LeaderElectionNamespace: namespace,
+	}
+	if len(namespaces) > 0 {
+		options.Cache.DefaultNamespaces = map[string]cache.Config{}
+		for _, ns := range namespaces {
+			options.Cache.DefaultNamespaces[ns] = cache.Config{}
+		}
+	}
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(
+		worker.Setup(mgr, worker.Options{
+			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{},
+			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
+			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
+			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
+			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
+		}),
+		mgr.AddHealthzCheck("healthz", healthz.Ping),
+		mgr.AddReadyzCheck("readyz", healthz.Ping),
+	); err != nil {
+		return err
+	}
+	return mgr.Start(ctx)
+}

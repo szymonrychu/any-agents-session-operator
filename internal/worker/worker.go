@@ -1,0 +1,143 @@
+// Package worker is what the controller does beside its reconcilers: it starts Sessions from the
+// queue, delivers messages, collects what running pods report and deletes what has expired.
+package worker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
+	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
+)
+
+// Queue is the part of the queue the controller drives; *queue.Postgres is one.
+type Queue interface {
+	queue.Queue
+	Active(ctx context.Context) ([]queue.Item, error)
+	Bind(ctx context.Context, s queue.SessionRef, run int32) (bool, error)
+	ReleaseRun(ctx context.Context, s queue.SessionRef, run int32) error
+	Cancel(ctx context.Context, s queue.SessionRef) error
+	PendingSessions(ctx context.Context) ([]queue.SessionRef, error)
+	Reject(ctx context.Context, messageID uuid.UUID, reason string) error
+	Requeue(ctx context.Context, messageID uuid.UUID, attempt int) error
+	Redeliver(ctx context.Context, messageID uuid.UUID, attempt int) error
+	Purge(ctx context.Context, keep time.Duration) error
+	Drop(ctx context.Context, itemID uuid.UUID, reason string) error
+	Removed(ctx context.Context, s queue.SessionRef) (bool, error)
+	Sending(ctx context.Context, messageID uuid.UUID, run int32) error
+	Unconfirmed(ctx context.Context, messageID uuid.UUID) error
+	Resumes(ctx context.Context, s queue.SessionRef, startFailed bool) (bool, error)
+}
+
+// Options of the controller.
+type Options struct {
+	Queue   Queue
+	Archive archive.Archive
+	Wrapper *wrapperclient.Client
+
+	OperatorNamespace string
+	OperatorLabels    map[string]string
+	ProxyImage        string
+
+	// Namespaces the manager is limited to; empty means all.
+	Namespaces []string
+	// MaxSessions bounds the running Sessions overall, 0 does not.
+	MaxSessions  int
+	StartTimeout time.Duration
+	Workers      int
+	// SessionWorkers is how many Sessions are reconciled at once.
+	SessionWorkers int
+	// A run that ends before claude is ready is tried again after Backoff, doubled each time
+	// up to BackoffMax, until StartRetries runs failed.
+	Backoff      time.Duration
+	BackoffMax   time.Duration
+	StartRetries int32
+	// SaveInterval is how often the transcript of a running turn is saved.
+	SaveInterval time.Duration
+	// ContinueBackoff is the pause before a cut run is continued the first time.
+	ContinueBackoff time.Duration
+	DefaultTTL      time.Duration
+	DedupRetention  time.Duration
+	// Poll is how often the queue is looked at without a notification.
+	Poll time.Duration
+}
+
+func (o Options) watches(namespace string) bool {
+	return len(o.Namespaces) == 0 || slices.Contains(o.Namespaces, namespace)
+}
+
+// Setup registers the reconcilers and workers; they all run on the leader only.
+func Setup(mgr ctrl.Manager, o Options) error {
+	if o.Poll <= 0 {
+		o.Poll = 2 * time.Second
+	}
+	if o.Backoff <= 0 {
+		o.Backoff = 30 * time.Second
+	}
+	if o.BackoffMax <= 0 {
+		o.BackoffMax = 30 * time.Minute
+	}
+	if o.StartRetries <= 0 {
+		o.StartRetries = 8
+	}
+	if o.SaveInterval <= 0 {
+		o.SaveInterval = 30 * time.Second
+	}
+	if o.ContinueBackoff <= 0 {
+		o.ContinueBackoff = 30 * time.Second
+	}
+	if o.SessionWorkers <= 0 {
+		o.SessionWorkers = 4
+	}
+	wake := make(chan event.GenericEvent, 1024)
+	d := &dispatcher{Options: o, client: mgr.GetClient(), reader: mgr.GetAPIReader(), wake: wake,
+		kick: make(chan struct{}, 1), delivering: map[queue.SessionRef]bool{}}
+	f := newFollower(o, mgr.GetClient(), mgr.GetAPIReader(), d.poke)
+	d.save = f.Save
+	sessions := &controller.SessionReconciler{
+		Client:            mgr.GetClient(),
+		Reader:            mgr.GetAPIReader(),
+		Dispatcher:        slots{o.Queue, o.Archive, mgr.GetClient()},
+		Transcripts:       transcripts{o.Archive},
+		Wrapper:           o.Wrapper,
+		Follower:          f,
+		OperatorNamespace: o.OperatorNamespace,
+		OperatorLabels:    o.OperatorLabels,
+		ProxyImage:        o.ProxyImage,
+		StartTimeout:      o.StartTimeout,
+		Workers:           o.SessionWorkers,
+		Finalizers:        []string{cleanupFinalizer},
+		Wake:              wake,
+	}
+	return errors.Join(
+		sessions.SetupWithManager(mgr),
+		controller.SetupConditions(mgr, o.OperatorLabels),
+		setupCleanup(mgr, o),
+		mgr.Add(manager.RunnableFunc(d.run)),
+		mgr.Add(manager.RunnableFunc(f.run)),
+	)
+}
+
+type transcripts struct{ archive archive.Archive }
+
+func key(ref controller.SessionRef) archive.SessionKey {
+	return archive.SessionKey{Namespace: ref.Namespace, Name: ref.Name, UID: string(ref.UID)}
+}
+
+func (t transcripts) Get(ctx context.Context, ref controller.SessionRef) (io.ReadCloser, string, error) {
+	body, id, err := t.archive.Transcript(ctx, key(ref))
+	if errors.Is(err, archive.ErrNotFound) {
+		err = controller.ErrNoTranscript
+	}
+	return body, id, err
+}

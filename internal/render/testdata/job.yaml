@@ -1,0 +1,152 @@
+# The Job the operator must render for the input of render_test.go, written by hand.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: golden-agent-${RUN}
+  namespace: sessions
+  labels:
+    example.com/golden: "true"
+spec:
+  backoffLimit: 0
+  podReplacementPolicy: Failed
+  template:
+    metadata:
+      labels:
+        example.com/golden: "true"
+        example.com/golden-role: agent
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      shareProcessNamespace: false
+      terminationGracePeriodSeconds: 60
+      imagePullSecrets:
+      - name: registry-credentials
+      nodeSelector:
+        example.com/sessions: "true"
+      # ndots 1: the three allowed names are asked as written, so the DNS policy can stay exact.
+      dnsConfig:
+        options:
+        - name: ndots
+          value: "1"
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        # Secret files become root:65531 0440. The agent gets gid 65531 as a supplementary group
+        # too, which is harmless only because it mounts none of those volumes.
+        fsGroup: 65531
+      initContainers:
+      - name: proxy
+        image: docker.io/ironsh/iron-proxy@sha256:f27364d022e255a3454f997679f1d8a0eb103eeac56bd58735e20a46ac9488fe
+        restartPolicy: Always
+        args: ["-config", "/etc/iron-proxy/iron.yaml"]
+        # exec, because the listeners are on 127.0.0.1 and the kubelet probes the pod IP.
+        startupProbe:
+          exec:
+            command: ["nc", "-z", "127.0.0.1", "3128"]
+          periodSeconds: 1
+          failureThreshold: 60
+        securityContext:
+          runAsUser: 65531
+          runAsGroup: 65531
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 50m
+            memory: 96Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - {name: proxy-config, mountPath: /etc/iron-proxy, readOnly: true}
+        - {name: ca, mountPath: /ca, readOnly: true}
+        - {name: cred-model, mountPath: /creds/model, readOnly: true}
+        - {name: cred-git, mountPath: /creds/git, readOnly: true}
+        - {name: cred-mcp, mountPath: /creds/mcp, readOnly: true}
+      containers:
+      - name: agent
+        image: ${IMAGE}
+        ports:
+        - {name: http, containerPort: 8080}
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+          periodSeconds: 5
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 250m
+            memory: 1Gi
+          limits:
+            memory: 4Gi
+        env:
+        - {name: HTTPS_PROXY, value: "http://127.0.0.1:3128"}
+        - {name: https_proxy, value: "http://127.0.0.1:3128"}
+        - {name: HTTP_PROXY, value: "http://127.0.0.1:3128"}
+        - {name: http_proxy, value: "http://127.0.0.1:3128"}
+        - {name: NO_PROXY, value: "127.0.0.1,localhost"}
+        - {name: no_proxy, value: "127.0.0.1,localhost"}
+        # Everything the proxy env reaches is re-signed by the proxy, so its CA alone is the
+        # whole trust store. A client that ignores the proxy fails TLS, which is fine.
+        - {name: NODE_EXTRA_CA_CERTS, value: /etc/aaso-ca/ca.crt}
+        - {name: SSL_CERT_FILE, value: /etc/aaso-ca/ca.crt}
+        - {name: GIT_SSL_CAINFO, value: /etc/aaso-ca/ca.crt}
+        - {name: CURL_CA_BUNDLE, value: /etc/aaso-ca/ca.crt}
+        - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+        - {name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1"}
+        - {name: WRAPPER_IDLE_TIMEOUT, value: "${IDLE}"}
+        - {name: GIT_TERMINAL_PROMPT, value: "0"}
+        - {name: GIT_CONFIG_COUNT, value: "1"}
+        - {name: GIT_CONFIG_KEY_0, value: "http.https://github.com/.extraHeader"}
+        - {name: GIT_CONFIG_VALUE_0, value: "Authorization: Basic cGxhY2Vob2xkZXI="}
+        - {name: GIT_AUTHOR_NAME, value: golden}
+        - {name: GIT_AUTHOR_EMAIL, value: golden@localhost}
+        - {name: GIT_COMMITTER_NAME, value: golden}
+        - {name: GIT_COMMITTER_EMAIL, value: golden@localhost}
+        volumeMounts:
+        - {name: ca-cert, mountPath: /etc/aaso-ca, readOnly: true}
+        - {name: workspace, mountPath: /workspace}
+        - {name: home, mountPath: /home/agent}
+      volumes:
+      - name: proxy-config
+        configMap:
+          name: golden-proxy
+      - name: ca-cert
+        configMap:
+          name: golden-ca-cert
+      - name: ca
+        secret:
+          secretName: golden-ca
+          defaultMode: 0440
+          items:
+          - {key: ca.crt, path: ca.crt}
+          - {key: ca.key, path: ca.key}
+      - name: cred-model
+        secret:
+          secretName: model-token
+          defaultMode: 0440
+          items:
+          - {key: CLAUDE_CODE_OAUTH_TOKEN, path: token}
+      - name: cred-git
+        secret:
+          secretName: git-credentials
+          defaultMode: 0440
+          items:
+          - {key: GIT_BASIC, path: basic}
+      - name: cred-mcp
+        secret:
+          secretName: tool-keys
+          defaultMode: 0440
+          items:
+          - {key: agent, path: key}
+      - name: workspace
+        emptyDir: {}
+      - name: home
+        emptyDir: {}

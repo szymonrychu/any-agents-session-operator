@@ -1,0 +1,30 @@
+package session
+
+import "testing"
+
+func TestSlashCommand(t *testing.T) {
+	cases := []struct {
+		text     string
+		ok       bool
+		name, ar string
+	}{
+		{"/compact", true, "compact", ""},
+		{"  /clear now\n", true, "clear", "now"},
+		{"\u200b/model sonnet", true, "model", "sonnet"},
+		{"\x1b/help", true, "help", ""},
+		{"/", true, "", ""},
+		{"/review-pr:fast args here", true, "review-pr:fast", "args here"},
+		{"/etc/hosts is a file", false, "", ""},
+		{"/tmp", true, "tmp", ""},
+		{"hello /compact", false, "", ""},
+		{"", false, "", ""},
+		{"/compact\n\n<!-- aaso turn: turn-1 -->", true, "compact", ""},
+		{"plain\n\n<!-- aaso turn: turn-1 -->", false, "", ""},
+	}
+	for _, c := range cases {
+		name, args, ok := SlashCommand(c.text)
+		if ok != c.ok || name != c.name || args != c.ar {
+			t.Errorf("SlashCommand(%q) = %q, %q, %v; want %q, %q, %v", c.text, name, args, ok, c.name, c.ar, c.ok)
+		}
+	}
+}

@@ -1,0 +1,61 @@
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aaso.fullname" . }}-api
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aaso.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  {{- with .Values.networkPolicy.apiIngressFrom }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $.Values.api.port }}, protocol: TCP}
+  {{- end }}
+{{- end }}
+{{- if .Values.cnpg.enabled }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "aaso.cnpgName" . }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.cnpg.instances }}
+  {{- with .Values.cnpg.imageName }}
+  imageName: {{ . }}
+  {{- end }}
+  {{- with (include "aaso.secrets" . | fromJson).pull }}
+  imagePullSecrets: [{name: {{ .name }}}]
+  {{- end }}
+  inheritedMetadata:
+    labels:
+      {{- toYaml (.Values.commonLabels | default dict) | nindent 6 }}
+  storage:
+    size: {{ .Values.cnpg.storage.size }}
+    {{- with .Values.cnpg.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+  resources:
+    {{- toYaml .Values.cnpg.resources | nindent 4 }}
+{{- end }}
+{{- if .Values.objectBucket.enabled }}
+---
+apiVersion: objectbucket.io/v1alpha1
+kind: ObjectBucketClaim
+metadata:
+  name: {{ include "aaso.bucketName" . }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+spec:
+  storageClassName: {{ required "objectBucket.storageClassName is required" .Values.objectBucket.storageClassName }}
+  generateBucketName: {{ include "aaso.bucketName" . }}
+{{- end }}

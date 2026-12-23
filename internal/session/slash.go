@@ -1,0 +1,80 @@
+package session
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// Claude parses slash text with JavaScript trim and search(/\s/), so the whitespace set is JS
+// \s spelled out: unicode.IsSpace differs (it lacks U+FEFF and adds U+0085).
+func isJSSpace(r rune) bool {
+	switch {
+	case r >= 0x09 && r <= 0x0d, r == 0x20, r == 0xa0, r == 0x1680, r >= 0x2000 && r <= 0x200a,
+		r == 0x2028, r == 0x2029, r == 0x202f, r == 0x205f, r == 0x3000, r == 0xfeff:
+		return true
+	}
+	return false
+}
+
+// ignorable is a control or format character (Unicode Cc or Cf) that is not JS whitespace.
+func ignorable(r rune) bool {
+	return !isJSSpace(r) && (unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r))
+}
+
+var (
+	commandName    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*$`)
+	trailingMarker = regexp.MustCompile(`\n\n<!--\s*aaso\s+(?:turn|message):\s*\S+?\s*-->[\s\x{a0}\x{feff}]*$`)
+)
+
+// blockedCommands would end the process or change its credentials.
+var blockedCommands = map[string]bool{"exit": true, "quit": true, "login": true, "logout": true}
+
+// shellSafe keeps claude from running text in the shell: it does so for a leading "!", and a
+// space in front prevents it.
+func shellSafe(text string) string {
+	if strings.HasPrefix(strings.TrimLeftFunc(text, ignorable), "!") {
+		return " " + text
+	}
+	return text
+}
+
+// Blocked reports whether text runs a command that is never typed.
+func Blocked(text string) bool {
+	name, _, ok := SlashCommand(text)
+	return ok && blockedCommands[strings.ToLower(name)]
+}
+
+// SlashCommand reports the name and args when Claude's own parser would run text as a slash
+// command (mirroring claude 2.1.x: trim, a leading "/", the name up to the first whitespace, the
+// args trimmed), else ok is false. A trailing aaso marker is ignored. Leading whitespace and
+// invisible control or format characters are skipped because the paste drops ESC and Claude
+// ignores the rest. An empty name is a command too (Claude answers "Commands are in the form
+// /command [args]"); a name that is not a command name (a path such as "/etc/hosts") is prose
+// that Claude sends to the model.
+func SlashCommand(text string) (name, args string, ok bool) {
+	text = trailingMarker.ReplaceAllString(text, "")
+	runes := []rune(text)
+	start := 0
+	for start < len(runes) && (isJSSpace(runes[start]) || ignorable(runes[start])) {
+		start++
+	}
+	if start >= len(runes) || runes[start] != '/' {
+		return "", "", false
+	}
+	end := start + 1
+	for end < len(runes) && !isJSSpace(runes[end]) {
+		end++
+	}
+	var nb strings.Builder
+	for _, r := range runes[start+1 : end] {
+		if !ignorable(r) {
+			nb.WriteRune(r)
+		}
+	}
+	name = nb.String()
+	if name != "" && !commandName.MatchString(name) {
+		return "", "", false
+	}
+	return name, strings.TrimFunc(string(runes[end:]), isJSSpace), true
+}

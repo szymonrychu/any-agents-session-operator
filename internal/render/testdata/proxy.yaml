@@ -1,0 +1,51 @@
+# The sidecar configuration the operator must render, written by hand.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-proxy
+  namespace: sessions
+  labels:
+    example.com/golden: "true"
+data:
+  iron.yaml: |
+    dns: {enabled: false}
+    proxy:
+      http_listen: "127.0.0.1:18080"
+      https_listen: "127.0.0.1:18443"
+      tunnel_listen: "127.0.0.1:3128"
+      upstream_response_header_timeout: 10m
+      # Bodies are streamed: neither transform below reads them, so larger git pushes and model
+      # requests pass. A transform that did read them would truncate silently at this size.
+      max_request_body_bytes: 67108864
+      # A custom list replaces the default. Private ranges stay open: tools is a ClusterIP.
+      upstream_deny_cidrs: ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"]
+    tls: {mode: mitm, ca_cert: /ca/ca.crt, ca_key: /ca/ca.key}
+    metrics: {listen: "127.0.0.1:9090"}
+    transforms:
+      - name: allowlist
+        config:
+          rules:
+            - {host: api.anthropic.com, methods: [CONNECT], ports: [443]}
+            - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443]}
+            - {host: github.com, methods: [CONNECT], ports: [443]}
+            # Smart HTTP only: the LFS batch endpoint would hand out credentials derived from ours.
+            - {host: github.com, methods: [GET, POST], paths: ["/example/project.git/info/refs", "/example/project.git/git-upload-pack", "/example/project.git/git-receive-pack"], ports: [443]}
+            - {host: tools.sessions.svc.cluster.local, methods: [CONNECT], ports: [8080]}
+            - {host: tools.sessions.svc.cluster.local, methods: [GET, POST, DELETE], paths: ["/docs/mcp"], ports: [8080]}
+      - name: secrets
+        config:
+          secrets:
+            - source: {type: file, path: /creds/model/token}
+              inject: {header: Authorization, formatter: "Bearer {{ .Value }}"}
+              rules:
+                - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443], require_tls: true}
+            - source: {type: file, path: /creds/git/basic}
+              inject: {header: Authorization, formatter: "Basic {{ .Value }}"}
+              rules:
+                - {host: github.com, methods: [GET, POST], paths: ["/example/project.git/info/refs", "/example/project.git/git-upload-pack", "/example/project.git/git-receive-pack"], ports: [443], require_tls: true}
+            # tools serves plain http inside the cluster, so require_tls cannot be set here.
+            - source: {type: file, path: /creds/mcp/key}
+              inject: {header: X-Agent-Key, formatter: "{{ .Value }}"}
+              rules:
+                - {host: tools.sessions.svc.cluster.local, methods: [GET, POST, DELETE], paths: ["/docs/mcp"], ports: [8080]}
+    log: {level: info}

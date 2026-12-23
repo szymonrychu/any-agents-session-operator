@@ -1,0 +1,832 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
+)
+
+// +kubebuilder:rbac:groups=any-agents.io,resources=sessions,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=any-agents.io,resources=sessions/status,verbs=update
+// +kubebuilder:rbac:groups=any-agents.io,resources=sessions/finalizers,verbs=update
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods;events,verbs=list
+// +kubebuilder:rbac:groups="",resources=services,verbs=get
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=create;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;create
+// +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;create;delete
+
+const (
+	// SlotFinalizer holds a deleted Session until its pod is gone and its slot is free.
+	SlotFinalizer = "any-agents.io/slot"
+
+	// ConditionAborted ends the current run; conditionStartFailed says it never ran.
+	ConditionAborted     = "Aborted"
+	ConditionStartFailed = "StartFailed"
+	// ConditionInterrupted is True while a cut run waits to be continued, False once the
+	// operator gave that up.
+	ConditionInterrupted = "Interrupted"
+	// ConditionTranscript is False while the last history of a run is not in the archive.
+	ConditionTranscript = "TranscriptSaved"
+	notSaved            = "the last history was not saved: the next run resumes from older history"
+	neverReady          = "the run ended before claude was ready"
+
+	queuedRequeue = 10 * time.Second
+	// bootRequeue looks again while claude boots: it may not wait long for its first message.
+	bootRequeue     = 300 * time.Millisecond
+	startingRequeue = 3 * time.Second
+	callTimeout     = 30 * time.Second
+	probeTimeout    = 5 * time.Second
+	uploadTimeout   = 5 * time.Minute
+	drainRequeue    = 200 * time.Millisecond
+)
+
+// SessionReconciler runs each Session as a series of Jobs.
+type SessionReconciler struct {
+	Client client.Client
+	// Reader reads past the cache: a stale read would repeat a step.
+	Reader      client.Reader
+	Dispatcher  Dispatcher
+	Transcripts Transcripts
+	Wrapper     Wrapper
+	// Follower, when set, collects the events and transcript of running pods.
+	Follower Follower
+
+	// StartTimeout fails a run that is not Running by then; 0 never does.
+	StartTimeout time.Duration
+	// Workers is how many Sessions reconcile at once.
+	Workers int
+	// Finalizers are added to every Session next to the slot one.
+	Finalizers []string
+
+	OperatorNamespace string
+	OperatorLabels    map[string]string
+	ProxyImage        string
+	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
+	// assigned a slot to a Finished or Failed one.
+	Wake <-chan event.GenericEvent
+}
+
+// SetupWithManager registers the controller.
+func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	b := ctrl.NewControllerManagedBy(mgr).Named("session").For(&v1alpha1.Session{}).Owns(&batchv1.Job{}).
+		WithOptions(crcontroller.Options{MaxConcurrentReconciles: max(r.Workers, 1)})
+	if r.Wake != nil {
+		b = b.WatchesRawSource(source.Channel(r.Wake, &handler.EnqueueRequestForObject{}))
+	}
+	return b.Complete(r)
+}
+
+func ref(s *v1alpha1.Session, run int32) SessionRef {
+	return SessionRef{Namespace: s.Namespace, Name: s.Name, UID: s.UID, Run: run}
+}
+
+func active(p v1alpha1.SessionPhase) bool {
+	return p == v1alpha1.PhaseStarting || p == v1alpha1.PhaseRunning
+}
+
+// Reconcile moves one Session one step; every step can be repeated.
+func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	result, err := r.reconcile(ctx, req)
+	if err != nil {
+		return ctrl.Result{}, err // the error alone schedules the retry
+	}
+	return result, nil
+}
+
+func (r *SessionReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	s := &v1alpha1.Session{}
+	if err := r.Reader.Get(ctx, req.NamespacedName, s); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !s.DeletionTimestamp.IsZero() {
+		return r.deleted(ctx, s)
+	}
+	added := controllerutil.AddFinalizer(s, SlotFinalizer)
+	for _, f := range r.Finalizers {
+		added = controllerutil.AddFinalizer(s, f) || added
+	}
+	if added {
+		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Update(ctx, s)
+	}
+	switch {
+	case s.Spec.Stop:
+		return r.stop(ctx, s)
+	case active(s.Status.Phase) && meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
+		return r.abort(ctx, s)
+	case s.Status.Phase == v1alpha1.PhaseStarting:
+		return r.starting(ctx, s)
+	case s.Status.Phase == v1alpha1.PhaseRunning:
+		return r.running(ctx, s)
+	}
+	return r.queued(ctx, s)
+}
+
+// deleted ends the pod, then frees whatever the Session holds or waits for. Its objects go
+// with their owner.
+func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(s, SlotFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	if active(s.Status.Phase) {
+		wait, err := r.teardown(ctx, s)
+		if wait > 0 || err != nil {
+			return ctrl.Result{RequeueAfter: wait}, err
+		}
+		if err := r.Dispatcher.Released(ctx, ref(s, s.Status.Run)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run)); err != nil {
+		return ctrl.Result{}, err
+	}
+	controllerutil.RemoveFinalizer(s, SlotFinalizer)
+	return ctrl.Result{}, r.Client.Update(ctx, s)
+}
+
+// teardown deletes the Job of the current run with its pod and saves what is left to save. It
+// returns how long to wait, 0 once everything of the run is gone.
+func (r *SessionReconciler) teardown(ctx context.Context, s *v1alpha1.Session) (time.Duration, error) {
+	job, _, err := r.job(ctx, s)
+	if err != nil {
+		return 0, err
+	}
+	if job != nil {
+		if job.DeletionTimestamp.IsZero() {
+			foreground := client.PropagationPolicy(metav1.DeletePropagationForeground)
+			if err := r.Client.Delete(ctx, job, foreground, client.Preconditions{UID: &job.UID}); client.IgnoreNotFound(err) != nil {
+				return 0, err
+			}
+		}
+		return startingRequeue, nil
+	}
+	alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
+		render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
+	})
+	switch {
+	case err != nil:
+		return 0, err
+	case alive:
+		return startingRequeue, nil
+	case !r.drained(s):
+		return drainRequeue, nil
+	}
+	_, err = r.cleanup(ctx, s, s.Status.Run)
+	return 0, err
+}
+
+// PodsAlive reports whether a pod with the labels may still run.
+func PodsAlive(ctx context.Context, reader client.Reader, namespace string, labels client.MatchingLabels) (bool, error) {
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.InNamespace(namespace), labels); err != nil {
+		return false, err
+	}
+	for _, p := range pods.Items {
+		if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *SessionReconciler) drained(s *v1alpha1.Session) bool {
+	return r.Follower == nil || r.Follower.Drain(ref(s, s.Status.Run))
+}
+
+func (r *SessionReconciler) follow(s *v1alpha1.Session) {
+	if r.Follower != nil {
+		r.Follower.Follow(ref(s, s.Status.Run), s.Status.PodIP)
+	}
+}
+
+// abort ends the run the Aborted condition names.
+func (r *SessionReconciler) abort(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	wait, err := r.teardown(ctx, s)
+	if wait > 0 || err != nil {
+		return ctrl.Result{RequeueAfter: wait}, err
+	}
+	message := meta.FindStatusCondition(s.Status.Conditions, ConditionAborted).Message
+	return ctrl.Result{}, r.finish(ctx, s, v1alpha1.PhaseFailed, message)
+}
+
+// setAbort records why the run has to end; the next reconcile ends it.
+func (r *SessionReconciler) setAbort(ctx context.Context, s *v1alpha1.Session, reason, message string) (ctrl.Result, error) {
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
+		Type: ConditionAborted, Status: metav1.ConditionTrue, Reason: reason, Message: message,
+	})
+	s.Status.Message = message
+	return ctrl.Result{RequeueAfter: time.Millisecond}, r.save(ctx, s)
+}
+
+func (r *SessionReconciler) save(ctx context.Context, s *v1alpha1.Session) error {
+	s.Status.ObservedGeneration = s.Generation
+	return r.Client.Status().Update(ctx, s)
+}
+
+func (r *SessionReconciler) queued(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	// Only a Session that never ran and still waits: a later resume has its own item.
+	if s.Status.Run == 0 && (s.Status.Phase == "" || s.Status.Phase == v1alpha1.PhaseQueued) {
+		removed, err := r.Dispatcher.Enqueue(ctx, s)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if removed {
+			s.Status.Phase, s.Status.Message, s.Status.QueuePosition = v1alpha1.PhaseFinished, "removed from the queue", 0
+			s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+			return ctrl.Result{}, r.save(ctx, s)
+		}
+	}
+	ok, err := r.Dispatcher.Assigned(ctx, ref(s, s.Status.Run+1))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if ok {
+		switch c := meta.FindStatusCondition(s.Status.Conditions, ConditionInterrupted); {
+		case c != nil && c.Status == metav1.ConditionTrue:
+			s.Status.Restarts++
+			if err := r.Dispatcher.Continue(ctx, s, ref(s, s.Status.Run+1), s.Status.Restarts, c.Message); err != nil {
+				return ctrl.Result{}, err
+			}
+		case !meta.IsStatusConditionTrue(s.Status.Conditions, ConditionStartFailed):
+			s.Status.Restarts = 0
+		}
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionInterrupted)
+		s.Status.Run++
+		s.Status.Phase = v1alpha1.PhaseStarting
+		s.Status.JobName = render.RunName(s.Name, s.UID, s.Status.Run)
+		s.Status.PodIP, s.Status.Message, s.Status.QueuePosition = "", "", 0
+		// The start timeout counts from here.
+		s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionAborted)
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionStartFailed)
+		return ctrl.Result{RequeueAfter: time.Millisecond}, r.save(ctx, s)
+	}
+	switch s.Status.Phase {
+	case "":
+		s.Status.Phase = v1alpha1.PhaseQueued
+		return ctrl.Result{RequeueAfter: queuedRequeue}, r.save(ctx, s)
+	case v1alpha1.PhaseQueued:
+		return ctrl.Result{RequeueAfter: queuedRequeue}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// job returns the Job of the current run, nil when there is none. foreign is set for a Job of
+// that name which the Session does not own: it is left alone.
+func (r *SessionReconciler) job(ctx context.Context, s *v1alpha1.Session) (job *batchv1.Job, foreign bool, err error) {
+	job = &batchv1.Job{}
+	err = r.Reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Status.JobName}, job)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case !metav1.IsControlledBy(job, s):
+		return nil, true, nil
+	}
+	return job, false, nil
+}
+
+func jobEnd(job *batchv1.Job) (v1alpha1.SessionPhase, string) {
+	for _, c := range job.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch c.Type {
+		case batchv1.JobComplete:
+			return v1alpha1.PhaseFinished, ""
+		case batchv1.JobFailed:
+			return v1alpha1.PhaseFailed, c.Message
+		}
+	}
+	return "", ""
+}
+
+// finish releases the slot and records the end of the run.
+func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, phase v1alpha1.SessionPhase, message string) error {
+	if err := r.Dispatcher.Released(ctx, ref(s, s.Status.Run)); err != nil {
+		return err
+	}
+	// Before the phase says so: the next run may only start after it.
+	if r.Follower != nil {
+		if err := r.Follower.Complete(ctx, ref(s, s.Status.Run)); err != nil {
+			return err
+		}
+	}
+	report := RunReport{Code: -1}
+	if r.Follower != nil {
+		var err error
+		if report, err = r.Follower.Report(ctx, ref(s, s.Status.Run)); err != nil {
+			return err
+		}
+	}
+	if report.Code < 0 {
+		var err error
+		if report.Code, err = r.exitCode(ctx, s); err != nil {
+			return err
+		}
+	}
+	// A run is Running once claude was ready; the wrapper may still say that it never was.
+	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
+	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
+	switch {
+	case s.Spec.Stop:
+	case ready:
+		s.Status.StartFailures = 0
+		if report.Completed {
+			s.Status.Restarts = 0
+		}
+		if r.Follower == nil {
+			break
+		}
+		died := phase == v1alpha1.PhaseFailed
+		lost, err := r.Follower.Recover(ctx, ref(s, s.Status.Run), died)
+		if err != nil {
+			return err
+		}
+		if !died {
+			break
+		}
+		aborted := meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted)
+		if !aborted && (report.Code == wrapperclient.ExitInterrupted || report.Open || lost) {
+			why := interruption(report.Code)
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
+				Type: ConditionInterrupted, Status: metav1.ConditionTrue, Reason: "RunCut", Message: why,
+			})
+			message = "interrupted: " + why
+		}
+	default:
+		if err := r.failedStart(ctx, s); err != nil {
+			return err
+		}
+		phase = v1alpha1.PhaseFailed
+		if message == "" {
+			message = neverReady
+		}
+	}
+	if message == "" {
+		message = note(s)
+	}
+	s.Status.Phase, s.Status.Message, s.Status.PodIP = phase, message, ""
+	s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+	return r.save(ctx, s)
+}
+
+// exitCode of the wrapper as the pod of the current run shows it, -1 when it does not.
+func (r *SessionReconciler) exitCode(ctx context.Context, s *v1alpha1.Session) (int, error) {
+	var pods corev1.PodList
+	if err := r.Reader.List(ctx, &pods, client.InNamespace(s.Namespace), client.MatchingLabels{"job-name": s.Status.JobName}); err != nil {
+		return -1, err
+	}
+	for _, p := range pods.Items {
+		for _, c := range p.Status.ContainerStatuses {
+			if t := c.State.Terminated; t != nil && c.Name == "agent" {
+				return int(t.ExitCode), nil
+			}
+		}
+	}
+	return -1, nil
+}
+
+// interruption says why a run was cut.
+func interruption(code int) string {
+	switch code {
+	case wrapperclient.ExitClaudeDied:
+		return "claude died"
+	case wrapperclient.ExitInterrupted:
+		return "the pod was stopped during a turn"
+	}
+	return "the pod was lost"
+}
+
+// failedStart counts a run that ended before claude was ready.
+func (r *SessionReconciler) failedStart(ctx context.Context, s *v1alpha1.Session) error {
+	agent := &v1alpha1.Agent{}
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.AgentRef)}, agent)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if s.Status.FailedAgentGeneration != agent.Generation {
+		s.Status.StartFailures, s.Status.FailedAgentGeneration = 0, agent.Generation
+	}
+	s.Status.StartFailures++
+	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
+		Type: ConditionStartFailed, Status: metav1.ConditionTrue, Reason: "NeverReady",
+	})
+	return nil
+}
+
+func (r *SessionReconciler) running(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	job, _, err := r.job(ctx, s)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	phase, message := v1alpha1.PhaseFailed, "the Job was deleted"
+	if job != nil {
+		if phase, message = jobEnd(job); phase == "" {
+			r.follow(s)
+			return ctrl.Result{}, nil
+		}
+	} else {
+		alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
+			render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
+		})
+		if err != nil || alive {
+			return ctrl.Result{RequeueAfter: startingRequeue}, err
+		}
+	}
+	// The next run resumes from what is saved now.
+	if !r.drained(s) {
+		return ctrl.Result{RequeueAfter: drainRequeue}, nil
+	}
+	return ctrl.Result{}, r.finish(ctx, s, phase, message)
+}
+
+// overdue reports that the run had its time to start.
+func (r *SessionReconciler) overdue(s *v1alpha1.Session) bool {
+	return r.StartTimeout > 0 && s.Status.LastActivity != nil && time.Since(s.Status.LastActivity.Time) > r.StartTimeout
+}
+
+func (r *SessionReconciler) timeout(ctx context.Context, s *v1alpha1.Session, why string) (ctrl.Result, error) {
+	message := fmt.Sprintf("not running after %s", r.StartTimeout)
+	if why != "" {
+		message += ": " + why
+	}
+	return r.setAbort(ctx, s, "StartTimeout", message)
+}
+
+func (r *SessionReconciler) starting(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	job, foreign, err := r.job(ctx, s)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if foreign {
+		return ctrl.Result{}, r.finish(ctx, s, v1alpha1.PhaseFailed, notOurs("Job", s.Status.JobName).Error())
+	}
+	again := ctrl.Result{RequeueAfter: startingRequeue}
+	if r.StartTimeout > 0 {
+		again.RequeueAfter = min(startingRequeue, r.StartTimeout/4)
+	}
+	if job == nil {
+		if r.overdue(s) {
+			return r.timeout(ctx, s, s.Status.Message)
+		}
+		err := r.createRun(ctx, s)
+		var refused refusal
+		if errors.As(err, &refused) {
+			return ctrl.Result{}, r.finish(ctx, s, v1alpha1.PhaseFailed, refused.Error())
+		}
+		return again, err
+	}
+	if phase, message := jobEnd(job); phase != "" {
+		return ctrl.Result{}, r.finish(ctx, s, phase, message)
+	}
+
+	var pods corev1.PodList
+	if err := r.Reader.List(ctx, &pods, client.InNamespace(s.Namespace), client.MatchingLabels{"job-name": job.Name}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(pods.Items) == 0 {
+		if r.overdue(s) {
+			return r.timeout(ctx, s, "no pod was created")
+		}
+		return again, nil
+	}
+	pod := &pods.Items[0]
+	ip := pod.Status.PodIP
+	call, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	to := wrapperclient.Target{IP: ip, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)}
+	if ip == "" || r.Wrapper.Ready(call, to) != nil {
+		message, err := r.podProblem(ctx, pod)
+		if err == nil && r.overdue(s) {
+			return r.timeout(ctx, s, message)
+		}
+		if err != nil || message == s.Status.Message {
+			return again, err
+		}
+		s.Status.Message = message
+		return again, r.save(ctx, s)
+	}
+	id, err := r.startClaude(ctx, s, to)
+	var refused *wrapperclient.Error
+	if errors.As(err, &refused) && refused.Permanent() {
+		return r.setAbort(ctx, s, "Refused", refused.Error())
+	}
+	if (err != nil || id == "") && r.overdue(s) {
+		why := "the wrapper did not start claude"
+		if err != nil {
+			why = err.Error()
+		}
+		return r.timeout(ctx, s, why)
+	}
+	if err != nil {
+		return again, err
+	}
+	if id == "" {
+		return ctrl.Result{RequeueAfter: bootRequeue}, nil
+	}
+	s.Status.Phase, s.Status.PodIP, s.Status.ClaudeSessionID, s.Status.Message = v1alpha1.PhaseRunning, ip, id, note(s)
+	s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+	if err := r.save(ctx, s); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.follow(s)
+	return ctrl.Result{}, nil
+}
+
+// startClaude boots claude once, resuming the saved conversation, and returns its id once it
+// is ready for messages; "" means not yet.
+func (r *SessionReconciler) startClaude(ctx context.Context, s *v1alpha1.Session, to wrapperclient.Target) (string, error) {
+	call, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	state, err := r.Wrapper.State(call, to)
+	switch {
+	case err != nil, state.State == "exiting":
+		return "", err
+	case state.ReadyOnce:
+		return state.ClaudeSessionID, nil
+	case state.State != "waiting":
+		return "", nil
+	}
+	resume := ""
+	if s.Status.Run > 1 {
+		upload, cancel := context.WithTimeout(ctx, uploadTimeout)
+		defer cancel()
+		transcript, id, err := r.Transcripts.Get(upload, ref(s, s.Status.Run))
+		switch {
+		case err == nil:
+			defer func() { _ = transcript.Close() }()
+			if err := r.Wrapper.PutTranscript(upload, to, id, transcript); err != nil {
+				return "", err
+			}
+			resume = id
+		case !errors.Is(err, ErrNoTranscript):
+			return "", err
+		}
+	}
+	_, err = r.Wrapper.Start(call, to, resume)
+	return "", err
+}
+
+// note is what the status keeps saying of a Session.
+func note(s *v1alpha1.Session) string {
+	if meta.IsStatusConditionFalse(s.Status.Conditions, ConditionTranscript) {
+		return notSaved
+	}
+	return ""
+}
+
+// podProblem is why a pod is not up: what the scheduler or its containers say and its last
+// warning.
+func (r *SessionReconciler) podProblem(ctx context.Context, pod *corev1.Pod) (string, error) {
+	message := ""
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Message != "" {
+			message = c.Reason + ": " + c.Message
+		}
+	}
+	for _, c := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
+		if w := c.State.Waiting; w != nil && w.Message != "" {
+			message = c.Name + ": " + w.Reason + ": " + w.Message
+		}
+	}
+	var events corev1.EventList
+	if err := r.Reader.List(ctx, &events, client.InNamespace(pod.Namespace),
+		client.MatchingFields{"involvedObject.name": pod.Name}); err != nil {
+		return "", err
+	}
+	var last time.Time
+	for _, e := range events.Items {
+		if at := e.LastTimestamp.Time; e.Type == corev1.EventTypeWarning && !at.Before(last) {
+			last, message = at, e.Reason+": "+e.Message
+		}
+	}
+	return message, nil
+}
+
+// refusal is an error that repeating does not fix.
+type refusal struct{ error }
+
+// createRun removes what the last run left and creates the objects of this one, the Job last.
+// Without a Job no pod exists, so the objects, the CA with them, can be made anew.
+func (r *SessionReconciler) createRun(ctx context.Context, s *v1alpha1.Session) error {
+	// A foreign object among those of the last run is none of this run's business.
+	var other refusal
+	if _, err := r.cleanup(ctx, s, s.Status.Run-1); err != nil {
+		return err
+	}
+	foreign, err := r.cleanup(ctx, s, s.Status.Run)
+	if err != nil {
+		return err
+	}
+	if errors.As(foreign, &other) {
+		return other
+	}
+	in, err := r.input(ctx, s)
+	if err != nil {
+		return err
+	}
+	out, err := render.Run(in)
+	if err != nil {
+		return refusal{err}
+	}
+	var objects []client.Object
+	for _, pvc := range out.PVCs {
+		objects = append(objects, pvc)
+	}
+	objects = append(objects, out.CASecret, out.CACert, out.ProxyConfig, out.AgentConfig, out.Policy, out.Job)
+	for _, o := range objects {
+		err := r.Client.Create(ctx, o)
+		// A Secret is not ours to read: the error sends the next pass to delete and make it anew.
+		if _, secret := o.(*corev1.Secret); !secret && apierrors.IsAlreadyExists(err) {
+			err = r.adopt(ctx, s, o)
+		}
+		if err != nil {
+			return refused(err)
+		}
+	}
+	return nil
+}
+
+// adopt takes an object that is already there as made, if it is the Session's.
+func (r *SessionReconciler) adopt(ctx context.Context, s *v1alpha1.Session, o client.Object) error {
+	have := o.DeepCopyObject().(client.Object)
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(o), have); err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(have, s) {
+		return notOurs(kind(o), o.GetName())
+	}
+	return nil
+}
+
+func kind(o client.Object) string {
+	if u, ok := o.(*unstructured.Unstructured); ok {
+		return u.GetKind()
+	}
+	_, name, _ := strings.Cut(fmt.Sprintf("%T", o), ".")
+	return name
+}
+
+func notOurs(kind, name string) error {
+	return refusal{fmt.Errorf("%s %s exists and is not of this Session", kind, name)}
+}
+
+func refused(err error) error {
+	if apierrors.IsInvalid(err) {
+		return refusal{err}
+	}
+	return err
+}
+
+// cleanup deletes the objects of a run that the Session owns; PVCs stay. foreign names one of
+// them that it does not own. The CA Secret is deleted by name, unread: the name carries the
+// Session UID, so it is this Session's.
+func (r *SessionReconciler) cleanup(ctx context.Context, s *v1alpha1.Session, run int32) (foreign, err error) {
+	if run < 1 {
+		return nil, nil
+	}
+	name := render.RunName(s.Name, s.UID, run)
+	meta := func(suffix string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name + suffix, Namespace: s.Namespace}
+	}
+	policy := &unstructured.Unstructured{}
+	policy.SetGroupVersionKind(render.PolicyGVK)
+	policy.SetNamespace(s.Namespace)
+	policy.SetName(name)
+	for _, o := range []client.Object{
+		&batchv1.Job{ObjectMeta: meta("")},
+		policy,
+		&corev1.ConfigMap{ObjectMeta: meta(render.SuffixProxyConfig)},
+		&corev1.ConfigMap{ObjectMeta: meta(render.SuffixAgentConfig)},
+		&corev1.ConfigMap{ObjectMeta: meta(render.SuffixCACert)},
+	} {
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return foreign, err
+		}
+		if !metav1.IsControlledBy(o, s) {
+			foreign = notOurs(kind(o), o.GetName())
+			continue
+		}
+		uid := o.GetUID()
+		err := r.Client.Delete(ctx, o, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &uid})
+		if client.IgnoreNotFound(err) != nil {
+			return foreign, err
+		}
+	}
+	secret := &corev1.Secret{ObjectMeta: meta(render.SuffixCASecret)}
+	return foreign, client.IgnoreNotFound(r.Client.Delete(ctx, secret))
+}
+
+// input reads what render needs.
+func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (render.Input, error) {
+	in := render.Input{
+		Session: s, Agent: &v1alpha1.Agent{}, Run: s.Status.Run, Services: map[string]render.Service{},
+		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage,
+	}
+	get := func(name v1alpha1.ObjectName, o client.Object) error {
+		err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(name)}, o)
+		if apierrors.IsNotFound(err) {
+			return refusal{err}
+		}
+		return err
+	}
+	if err := get(s.Spec.AgentRef, in.Agent); err != nil {
+		return in, err
+	}
+	for _, name := range s.Spec.McpServerRefs {
+		o := &v1alpha1.AgentMcpServer{}
+		if err := get(name, o); err != nil {
+			return in, err
+		}
+		in.MCPServers = append(in.MCPServers, o)
+	}
+	for _, name := range s.Spec.EgressRefs {
+		o := &v1alpha1.AgentHttpEgress{}
+		if err := get(name, o); err != nil {
+			return in, err
+		}
+		in.Egresses = append(in.Egresses, o)
+	}
+	hosts, err := render.ClusterHosts(in.MCPServers, in.Egresses)
+	if err != nil {
+		return in, refusal{err}
+	}
+	for _, h := range hosts {
+		svc, err := r.service(ctx, h)
+		if apierrors.IsNotFound(err) {
+			return in, refusal{err}
+		}
+		if err != nil {
+			return in, err
+		}
+		in.Services[h.Key()] = svc
+	}
+	return in, nil
+}
+
+func (r *SessionReconciler) service(ctx context.Context, h render.ClusterHost) (render.Service, error) {
+	svc := &corev1.Service{}
+	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.Name}, svc); err != nil {
+		return render.Service{}, err
+	}
+	for _, p := range svc.Spec.Ports {
+		if p.Port != h.Port {
+			continue
+		}
+		target := p.TargetPort
+		if target == (intstr.IntOrString{}) {
+			target = intstr.FromInt32(p.Port)
+		}
+		return render.Service{Namespace: h.Namespace, Selector: svc.Spec.Selector, TargetPort: target}, nil
+	}
+	return render.Service{}, refusal{fmt.Errorf("service %s/%s has no port %d", h.Namespace, h.Name, h.Port)}
+}
+
+// stop ends the run with its pod, then releases the slot.
+func (r *SessionReconciler) stop(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	if !active(s.Status.Phase) {
+		if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run+1)); err != nil {
+			return ctrl.Result{}, err
+		}
+		if s.Status.Phase != "" && s.Status.Phase != v1alpha1.PhaseQueued {
+			return ctrl.Result{}, nil
+		}
+		s.Status.Phase, s.Status.Message, s.Status.QueuePosition = v1alpha1.PhaseFinished, "stopped", 0
+		s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+		return ctrl.Result{}, r.save(ctx, s)
+	}
+	wait, err := r.teardown(ctx, s)
+	if wait > 0 || err != nil {
+		return ctrl.Result{RequeueAfter: wait}, err
+	}
+	return ctrl.Result{}, r.finish(ctx, s, v1alpha1.PhaseFinished, "stopped")
+}

@@ -1,0 +1,11 @@
+# In templates/ and not crds/: Helm never upgrades what is in crds/. The keep policy stops
+# helm uninstall from deleting the CRDs, and with them every Session in the cluster.
+{{- if .Values.crds.install }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
+{{- $_ := set $crd.metadata "annotations" (merge (dict "helm.sh/resource-policy" "keep") ($crd.metadata.annotations | default dict)) }}
+{{- $_ = set $crd.metadata "labels" (include "aaso.labels" $ | fromYaml) }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}

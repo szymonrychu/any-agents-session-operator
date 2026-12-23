@@ -1,0 +1,249 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: sessions.any-agents.io
+spec:
+  group: any-agents.io
+  names:
+    categories:
+    - any-agents
+    kind: Session
+    listKind: SessionList
+    plural: sessions
+    shortNames:
+    - ses
+    singular: session
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.run
+      name: Run
+      type: integer
+    - jsonPath: .spec.poolRef
+      name: Pool
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              agentRef:
+                maxLength: 253
+                minLength: 1
+                type: string
+              egressRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                maxItems: 16
+                type: array
+              labels:
+                additionalProperties:
+                  maxLength: 256
+                  type: string
+                maxProperties: 32
+                type: object
+              mcpServerRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                maxItems: 16
+                type: array
+              mounts:
+                items:
+                  properties:
+                    existingClaim:
+                      maxLength: 253
+                      type: string
+                    mountPath:
+                      maxLength: 1024
+                      pattern: ^/
+                      type: string
+                    name:
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    readOnly:
+                      type: boolean
+                    subPath:
+                      maxLength: 1024
+                      type: string
+                    template:
+                      properties:
+                        accessModes:
+                          items:
+                            type: string
+                          maxItems: 4
+                          type: array
+                        size:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        storageClassName:
+                          type: string
+                      required:
+                      - size
+                      type: object
+                  required:
+                  - mountPath
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set exactly one of existingClaim and template
+                    rule: has(self.existingClaim) != has(self.template)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              poolRef:
+                maxLength: 253
+                minLength: 1
+                type: string
+              priority:
+                format: int32
+                type: integer
+              prompt:
+                maxLength: 262144
+                type: string
+              stop:
+                type: boolean
+            required:
+            - agentRef
+            type: object
+            x-kubernetes-validations:
+            - message: agentRef is immutable
+              rule: self.agentRef == oldSelf.agentRef
+            - message: prompt is immutable
+              rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
+                || self.prompt == oldSelf.prompt)
+            - message: mcpServerRefs is immutable
+              rule: has(self.mcpServerRefs) == has(oldSelf.mcpServerRefs) && (!has(self.mcpServerRefs)
+                || self.mcpServerRefs == oldSelf.mcpServerRefs)
+            - message: egressRefs is immutable
+              rule: has(self.egressRefs) == has(oldSelf.egressRefs) && (!has(self.egressRefs)
+                || self.egressRefs == oldSelf.egressRefs)
+            - message: mounts is immutable
+              rule: has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts)
+                || self.mounts == oldSelf.mounts)
+            - message: priority is immutable
+              rule: has(self.priority) == has(oldSelf.priority) && (!has(self.priority)
+                || self.priority == oldSelf.priority)
+            - message: labels is immutable
+              rule: has(self.labels) == has(oldSelf.labels) && (!has(self.labels)
+                || self.labels == oldSelf.labels)
+            - message: poolRef is immutable
+              rule: has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef)
+                || self.poolRef == oldSelf.poolRef)
+          status:
+            properties:
+              claudeSessionID:
+                type: string
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              failedAgentGeneration:
+                format: int64
+                type: integer
+              jobName:
+                type: string
+              lastActivity:
+                format: date-time
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Queued
+                - Starting
+                - Running
+                - Finished
+                - Failed
+                type: string
+              podIP:
+                type: string
+              queuePosition:
+                format: int32
+                type: integer
+              restarts:
+                format: int32
+                type: integer
+              run:
+                format: int32
+                type: integer
+              startFailures:
+                format: int32
+                type: integer
+              unread:
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name must be at most 52 characters
+          rule: size(self.metadata.name) <= 52
+    served: true
+    storage: true
+    subresources:
+      status: {}

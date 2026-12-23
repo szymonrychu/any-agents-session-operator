@@ -1,0 +1,97 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: mise run lint
+      - run: go mod tidy -diff
+      - run: go vet ./...
+
+  # The packages are split so that the parts run at the same time. "rest" is every package the
+  # other parts do not name, so a new package is tested without a change here. The tests start
+  # PostgreSQL and the S3 server themselves with the Docker of the runner; controller, worker
+  # and e2e also need the envtest binaries, and controller needs helm.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [controller, worker, services, rest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - name: Tests with the race detector, no test may skip
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -o pipefail
+          case "$PART" in
+          controller) pkgs="./internal/controller/ ./internal/e2e/" ;;
+          worker) pkgs="./internal/worker/" ;;
+          services) pkgs="./internal/api/ ./internal/archive/ ./internal/queue/" ;;
+          rest) pkgs=$(go list ./... | grep -vE '/internal/(controller|e2e|worker|api|archive|queue)$') ;;
+          esac
+          KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)"
+          export KUBEBUILDER_ASSETS
+          # shellcheck disable=SC2086
+          go test -race -count=1 -json $pkgs | tee "$RUNNER_TEMP/test.json" |
+            jq -rj 'select(.Action == "output") | .Output'
+          skipped=$(jq -r 'select(.Action == "skip" and .Test != null) | "\(.Package) \(.Test)"' "$RUNNER_TEMP/test.json")
+          [ -z "$skipped" ] || { echo "skipped tests:"; echo "$skipped"; exit 1; }
+
+  generated:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: mise run generate
+      - name: Fail on stale generated files
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: helm lint charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci
+      - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci >/dev/null
+
+  images:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [operator, wrapper]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The Dockerfiles build linux/amd64 only.
+      - run: docker buildx build --platform linux/amd64 -f images/${{ matrix.image }}/Dockerfile .
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - run: gitleaks git --redact --no-banner

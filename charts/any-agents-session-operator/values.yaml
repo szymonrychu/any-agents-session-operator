@@ -1,0 +1,122 @@
+image:
+  repository: ""
+  tag: ""
+  # Wins over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+# Every secret takes one of two shapes, never both:
+#   value: "..."                     the chart makes a Secret of it and hands that to the pods
+#   secretFrom: {name: "", value: ""}  name is an existing Secret, value is the KEY inside it
+# Keep plain values in a file out of git (secrets.yaml.example in the repo). Helm also keeps them
+# in the release Secret in the cluster.
+
+# The .dockerconfigjson of a private registry, as JSON text; secretFrom needs the key
+# ".dockerconfigjson". The chart's pods and the CNPG Cluster use it. Leave empty for none.
+imagePullSecret:
+  value: ""
+  secretFrom: {name: "", value: ""}
+commonLabels: {}
+
+# Namespaces where Sessions may live. They must exist. Required.
+namespaces: []
+
+# Other namespaces holding a Service an MCP or egress entry points at: the controller may get
+# Services there.
+serviceNamespaces: []
+
+# SessionPool access tokens; the API may get exactly these Secrets. Either
+#   - {namespace: team-a, name: pool-token, value: "..."}      made with the key "token"
+#   - {namespace: team-a, secretFrom: {name: s, value: k}}     existing
+# The pool's accessTokenSecretRef names the same Secret and key.
+poolTokens: []
+
+# The admin token (secretFrom: a Secret of the release namespace). Required.
+adminToken:
+  value: ""
+  secretFrom: {name: "", value: ""}
+
+database:
+  # The PostgreSQL URL. Leave empty with cnpg.enabled, which brings its own.
+  url:
+    value: ""
+    secretFrom: {name: "", value: ""}
+
+s3:
+  region: us-east-1
+  prefix: ""
+  # Either a literal endpoint (http(s)://host:port) and bucket, or the ConfigMap an
+  # ObjectBucketClaim writes (BUCKET_HOST, BUCKET_PORT, BUCKET_NAME).
+  endpoint: ""
+  bucket: ""
+  bucketConfigMap: ""
+  scheme: https
+  # Leave both empty with objectBucket.enabled, which brings its own.
+  accessKey:
+    value: ""
+    secretFrom: {name: "", value: ""}
+  secretKey:
+    value: ""
+    secretFrom: {name: "", value: ""}
+  # CA bundle added to the system roots, or none: value (PEM), secretFrom, or a ConfigMap and its key.
+  ca:
+    value: ""
+    secretFrom: {name: "", value: ""}
+    configMap: ""
+    key: ca.crt
+
+# Empty keeps the binary's default.
+controller:
+  replicas: 1
+  # The emptyDir at /tmp, where transcripts (up to 256Mi each) are spooled while they are saved:
+  # room for 8 of the largest. It counts against the pod's ephemeral storage on the node, and a
+  # pod that exceeds it is evicted.
+  tmpSizeLimit: 2Gi
+  maxSessions: ""
+  workers: ""
+  startTimeout: ""
+  defaultTTL: ""
+  dedupRetention: ""
+  proxyImage: ""
+  extraArgs: []
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+api:
+  replicas: 2
+  port: 8080
+  extraArgs: []
+  resources:
+    requests: {cpu: 20m, memory: 48Mi}
+    limits: {memory: 256Mi}
+
+extraEnv: []
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+crds:
+  install: true
+
+# Ingress policy for the API pods. An empty list admits nothing from other pods.
+networkPolicy:
+  enabled: false
+  apiIngressFrom: []
+
+# A CloudNativePG Cluster in the release namespace.
+cnpg:
+  enabled: false
+  instances: 1
+  # Empty: CNPG's own image from ghcr.io. A cluster that pulls through a mirror names it here.
+  imageName: ""
+  storage:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+# An ObjectBucketClaim in the release namespace.
+objectBucket:
+  enabled: false
+  storageClassName: ""

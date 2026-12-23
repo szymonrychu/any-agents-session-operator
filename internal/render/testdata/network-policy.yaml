@@ -1,0 +1,47 @@
+# The network policy the operator must render, written by hand.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: golden-agent
+  namespace: sessions
+  labels:
+    example.com/golden: "true"
+spec:
+  endpointSelector:
+    matchLabels:
+      example.com/golden: "true"
+      example.com/golden-role: agent
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        example.com/golden-client: "true"
+    toPorts:
+    - ports:
+      - {port: "8080", protocol: TCP}
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s-app: kube-dns
+    toPorts:
+    - ports:
+      - {port: "53", protocol: UDP}
+      - {port: "53", protocol: TCP}
+      rules:
+        dns:
+        - matchName: api.anthropic.com
+        - matchName: github.com
+        - matchName: tools.sessions.svc.cluster.local
+  - toFQDNs:
+    - matchName: api.anthropic.com
+    - matchName: github.com
+    toPorts:
+    - ports:
+      - {port: "443", protocol: TCP}
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: sessions
+        app.kubernetes.io/name: tools
+    toPorts:
+    - ports:
+      - {port: "8080", protocol: TCP}

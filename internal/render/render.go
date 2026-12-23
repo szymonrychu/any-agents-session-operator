@@ -1,0 +1,178 @@
+// Package render builds the objects of one Session run. It does not talk to the cluster.
+package render
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+)
+
+// Labels on everything of a run.
+const (
+	LabelSession   = "any-agents.io/session"
+	LabelRun       = "any-agents.io/run"
+	LabelRole      = "any-agents.io/role"
+	LabelCreatedBy = "any-agents.io/created-by-session"
+	roleAgent      = "agent"
+)
+
+// DefaultProxyImage is the reviewed iron-proxy v0.65.0.
+const DefaultProxyImage = "docker.io/ironsh/iron-proxy@sha256:f27364d022e255a3454f997679f1d8a0eb103eeac56bd58735e20a46ac9488fe"
+
+// Service is what the policy needs of an in-cluster destination.
+type Service struct {
+	Namespace  string
+	Selector   map[string]string
+	TargetPort intstr.IntOrString
+}
+
+// Input of one run.
+type Input struct {
+	Session    *v1alpha1.Session
+	Agent      *v1alpha1.Agent
+	MCPServers []*v1alpha1.AgentMcpServer
+	Egresses   []*v1alpha1.AgentHttpEgress
+	Run        int32
+	// Services resolves every destination ClusterHosts returns, keyed by ClusterHost.Key.
+	Services          map[string]Service
+	OperatorNamespace string
+	OperatorLabels    map[string]string
+	ProxyImage        string
+}
+
+// Objects of one run. PVCs outlive it.
+type Objects struct {
+	Job         *batchv1.Job
+	ProxyConfig *corev1.ConfigMap
+	AgentConfig *corev1.ConfigMap
+	CACert      *corev1.ConfigMap
+	CASecret    *corev1.Secret
+	Policy      *unstructured.Unstructured
+	PVCs        []*corev1.PersistentVolumeClaim
+}
+
+// RunName names the Job and the policy of a run and prefixes its other objects. The piece of
+// the Session UID keeps them apart from objects named after the Session by someone else; the
+// Session name is cut so that the whole fits a label value.
+func RunName(session string, uid types.UID, run int32) string {
+	id := strings.ReplaceAll(string(uid), "-", "")
+	suffix := "-" + id[:min(8, len(id))] + "-" + strconv.Itoa(int(run))
+	return strings.TrimRight(session[:min(len(session), 63-len(suffix))], ".-") + suffix
+}
+
+// Suffixes of the objects of a run.
+const (
+	SuffixProxyConfig = "-proxy"
+	SuffixAgentConfig = "-agent"
+	SuffixCACert      = "-ca-cert"
+	SuffixCASecret    = "-ca"
+)
+
+// Run renders the objects of run in.Run of in.Session. Errors name the field that is refused.
+func Run(in Input) (Objects, error) {
+	var out Objects
+	if err := ValidateAgent(in.Agent.Spec, in.OperatorLabels); err != nil {
+		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
+	}
+	if err := validateMounts(in); err != nil {
+		return out, fmt.Errorf("session %s: %w", in.Session.Name, err)
+	}
+	egress, err := compileEgress(in.MCPServers, in.Egresses)
+	if err != nil {
+		return out, err
+	}
+	settings, err := managedSettings(in.Agent.Spec.ClaudeSettings)
+	if err != nil {
+		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
+	}
+	mcp, err := mcpConfig(in.MCPServers)
+	if err != nil {
+		return out, err
+	}
+	certPEM, keyPEM, err := newCA(in.Session.Name)
+	if err != nil {
+		return out, err
+	}
+	proxy, err := egress.proxyConfig()
+	if err != nil {
+		return out, err
+	}
+	if out.Policy, err = policy(in, egress); err != nil {
+		return out, err
+	}
+
+	name := RunName(in.Session.Name, in.Session.UID, in.Run)
+	out.ProxyConfig = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixProxyConfig), Data: map[string]string{"iron.yaml": proxy}}
+	files := map[string]string{fileSettings: settings, fileMCP: mcp}
+	for file, text := range scriptFiles(in.Agent.Spec.Scripts) {
+		files[file] = text
+	}
+	out.AgentConfig = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixAgentConfig), Data: files}
+	out.CACert = &corev1.ConfigMap{ObjectMeta: in.meta(name + SuffixCACert), Data: map[string]string{"ca.crt": string(certPEM)}}
+	out.CASecret = &corev1.Secret{
+		ObjectMeta: in.meta(name + SuffixCASecret),
+		Data:       map[string][]byte{"ca.crt": certPEM, "ca.key": keyPEM},
+	}
+	out.PVCs = in.pvcs()
+	out.Job = in.job(egress)
+	return out, nil
+}
+
+func (in Input) owner() []metav1.OwnerReference {
+	return []metav1.OwnerReference{{
+		APIVersion: v1alpha1.GroupVersion.String(), Kind: "Session", Name: in.Session.Name, UID: in.Session.UID,
+		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
+	}}
+}
+
+func (in Input) labels() map[string]string {
+	return map[string]string{LabelSession: in.Session.Name, LabelRun: strconv.Itoa(int(in.Run)), LabelRole: roleAgent}
+}
+
+func (in Input) meta(name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: name, Namespace: in.Session.Namespace, Labels: in.labels(), OwnerReferences: in.owner()}
+}
+
+// PVCName of a mount template. The dot keeps two sessions from sharing a name.
+func PVCName(session, mount string) string { return session + "." + mount }
+
+func (in Input) pvcs() []*corev1.PersistentVolumeClaim {
+	var out []*corev1.PersistentVolumeClaim
+	for _, m := range in.Session.Spec.Mounts {
+		if m.Template == nil {
+			continue
+		}
+		modes := m.Template.AccessModes
+		if len(modes) == 0 {
+			modes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+		}
+		out = append(out, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: PVCName(in.Session.Name, m.Name), Namespace: in.Session.Namespace,
+				Labels: map[string]string{LabelCreatedBy: in.Session.Name}, OwnerReferences: in.owner(),
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes:      modes,
+				StorageClassName: m.Template.StorageClassName,
+				Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: m.Template.Size}},
+			},
+		})
+	}
+	return out
+}
+
+func toJSON(v any) (string, error) {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	return string(raw), err
+}

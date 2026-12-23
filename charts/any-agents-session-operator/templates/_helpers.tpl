@@ -1,0 +1,300 @@
+{{- define "aaso.fullname" -}}
+{{- if contains .Chart.Name .Release.Name -}}
+{{- .Release.Name | trunc 50 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 50 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The labels the controller admits to session pods: both Deployments carry them. */}}
+{{- define "aaso.selector" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "aaso.labels" -}}
+{{ include "aaso.selector" . }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
+{{- with .Values.commonLabels }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{- define "aaso.namespaces" -}}
+{{- required "namespaces: at least one namespace for Sessions is required" .Values.namespaces | join "," -}}
+{{- end -}}
+
+{{- define "aaso.image" -}}
+{{- $repo := required "image.repository is required" .Values.image.repository -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" $repo .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" $repo (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "aaso.cnpgName" -}}
+{{ include "aaso.fullname" . | trunc 46 | trimSuffix "-" }}-db
+{{- end -}}
+
+{{- define "aaso.bucketName" -}}
+{{ include "aaso.fullname" . }}-bucket
+{{- end -}}
+
+{{/*
+One secret value. Takes (dict "path" <values path> "entry" <its values> "name" <Secret to make>
+"key" <its key> "fallback" <{name, key} or nil> "optional" <bool>) and returns {name, key} of
+the Secret to read, with "value" when the chart has to make it.
+*/}}
+{{- define "aaso.secretRef" -}}
+{{- $e := .entry | default dict -}}
+{{- $from := $e.secretFrom | default dict -}}
+{{- $given := or $from.name $from.value -}}
+{{- if and $e.value $given }}{{ fail (printf "%s: set value or secretFrom, not both" .path) }}{{ end -}}
+{{- if and $given (not (and $from.name $from.value)) }}{{ fail (printf "%s.secretFrom: name (the Secret) and value (the key in it) go together" .path) }}{{ end -}}
+{{- if $e.value }}{{ dict "name" .name "key" .key "value" $e.value | toJson }}
+{{- else if $given }}{{ dict "name" $from.name "key" $from.value | toJson }}
+{{- else if .fallback }}{{ .fallback | toJson }}
+{{- else if .optional }}{}
+{{- else }}{{ fail (printf "%s: set value or secretFrom" .path) }}
+{{- end -}}
+{{- end -}}
+
+{{/* Every secret of the release namespace the pods read. */}}
+{{- define "aaso.secrets" -}}
+{{- $v := .Values -}}
+{{- $full := include "aaso.fullname" . -}}
+{{- $db := dict -}}
+{{- if $v.cnpg.enabled }}{{ $db = dict "name" (printf "%s-app" (include "aaso.cnpgName" .)) "key" "uri" }}{{ end -}}
+{{- $access := dict -}}
+{{- $secret := dict -}}
+{{- if $v.objectBucket.enabled -}}
+{{- $access = dict "name" (include "aaso.bucketName" .) "key" "AWS_ACCESS_KEY_ID" -}}
+{{- $secret = dict "name" (include "aaso.bucketName" .) "key" "AWS_SECRET_ACCESS_KEY" -}}
+{{- end -}}
+{{- $admin := include "aaso.secretRef" (dict "path" "adminToken" "entry" $v.adminToken "name" (printf "%s-admin" $full) "key" "token") | fromJson -}}
+{{- $url := include "aaso.secretRef" (dict "path" "database.url" "entry" $v.database.url "name" (printf "%s-database" $full) "key" "uri" "fallback" $db) | fromJson -}}
+{{- $ak := include "aaso.secretRef" (dict "path" "s3.accessKey" "entry" $v.s3.accessKey "name" (printf "%s-s3" $full) "key" "AWS_ACCESS_KEY_ID" "fallback" $access) | fromJson -}}
+{{- $sk := include "aaso.secretRef" (dict "path" "s3.secretKey" "entry" $v.s3.secretKey "name" (printf "%s-s3" $full) "key" "AWS_SECRET_ACCESS_KEY" "fallback" $secret) | fromJson -}}
+{{- $ca := include "aaso.secretRef" (dict "path" "s3.ca" "entry" $v.s3.ca "name" (printf "%s-s3-ca" $full) "key" "ca.crt" "optional" true) | fromJson -}}
+{{- if and $ca $v.s3.ca.configMap }}{{ fail "s3.ca: set one of value, secretFrom and configMap" }}{{ end -}}
+{{- $pull := include "aaso.secretRef" (dict "path" "imagePullSecret" "entry" $v.imagePullSecret "name" (printf "%s-pull" $full) "key" ".dockerconfigjson" "optional" true) | fromJson -}}
+{{- if and $pull (ne $pull.key ".dockerconfigjson") }}{{ fail "imagePullSecret.secretFrom.value: a pull Secret has the key .dockerconfigjson" }}{{ end -}}
+{{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "pull" $pull | toJson -}}
+{{- end -}}
+
+{{/* {"<namespace>": [{name, key, value?}]} of the SessionPool tokens. */}}
+{{- define "aaso.poolTokens" -}}
+{{- $out := dict -}}
+{{- $seen := dict -}}
+{{- range $i, $t := .Values.poolTokens -}}
+{{- $path := printf "poolTokens[%d]" $i -}}
+{{- if not (has $t.namespace $.Values.namespaces) }}{{ fail (printf "%s.namespace must be one of namespaces" $path) }}{{ end -}}
+{{- if and $t.value (not $t.name) }}{{ fail (printf "%s: a value needs name, the Secret to make" $path) }}{{ end -}}
+{{- if and $t.name (not $t.value) }}{{ fail (printf "%s: name goes with value; an existing Secret is secretFrom" $path) }}{{ end -}}
+{{- $ref := include "aaso.secretRef" (dict "path" $path "entry" $t "name" $t.name "key" "token") | fromJson -}}
+{{- $id := printf "%s/%s" $t.namespace $ref.name -}}
+{{- if hasKey $seen $id }}{{ fail (printf "%s: %s is listed twice" $path $id) }}{{ end -}}
+{{- $_ := set $seen $id true -}}
+{{- $_ := set $out $t.namespace (append (get $out $t.namespace | default list) $ref) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/*
+The annotation that rolls the pods when a value they read only at start changes. Salted with a
+random string kept in a Secret, so that whoever reads pods cannot guess a value from the hash.
+*/}}
+{{- define "aaso.checksum" -}}
+{{- $s := include "aaso.secrets" . | fromJson -}}
+{{- $values := dict -}}
+{{- range $name := list "database" "accessKey" "secretKey" "ca" -}}
+{{- with (get $s $name).value }}{{ $_ := set $values $name . }}{{ end -}}
+{{- end -}}
+{{- if $values }}{{ printf "%s%s" (include "aaso.salt" .) (toJson $values) | sha256sum }}{{ end -}}
+{{- end -}}
+
+{{/* Kept across upgrades by lookup; one value per render. */}}
+{{- define "aaso.salt" -}}
+{{- if not (hasKey .Values "checksumSalt") -}}
+{{- $old := lookup "v1" "Secret" .Release.Namespace (printf "%s-checksum-salt" (include "aaso.fullname" .)) -}}
+{{- $_ := set .Values "checksumSalt" (dig "data" "salt" "" ($old | default dict) | default (randAlphaNum 48 | b64enc)) -}}
+{{- end -}}
+{{- .Values.checksumSalt -}}
+{{- end -}}
+
+{{- define "aaso.env" -}}
+{{- $s := include "aaso.secrets" . | fromJson -}}
+{{- $bucketCM := .Values.s3.bucketConfigMap -}}
+{{- if .Values.objectBucket.enabled -}}
+{{- $bucketCM = $bucketCM | default (include "aaso.bucketName" .) -}}
+{{- end -}}
+- name: POD_NAMESPACE
+  valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $s.database.name }}
+      key: {{ $s.database.key }}
+{{- if $bucketCM }}
+{{- range list "BUCKET_HOST" "BUCKET_PORT" "BUCKET_NAME" }}
+- name: {{ . }}
+  valueFrom: {configMapKeyRef: {name: {{ $bucketCM }}, key: {{ . }}}}
+{{- end }}
+- name: S3_ENDPOINT
+  value: {{ .Values.s3.endpoint | default (printf "%s://$(BUCKET_HOST):$(BUCKET_PORT)" .Values.s3.scheme) | quote }}
+- name: S3_BUCKET
+  value: {{ .Values.s3.bucket | default "$(BUCKET_NAME)" | quote }}
+{{- else }}
+- name: S3_ENDPOINT
+  value: {{ required "s3.endpoint is required without a bucket ConfigMap" .Values.s3.endpoint | quote }}
+- name: S3_BUCKET
+  value: {{ required "s3.bucket is required without a bucket ConfigMap" .Values.s3.bucket | quote }}
+{{- end }}
+- name: S3_REGION
+  value: {{ .Values.s3.region | quote }}
+- name: S3_PREFIX
+  value: {{ .Values.s3.prefix | quote }}
+- name: S3_ACCESS_KEY
+  valueFrom: {secretKeyRef: {name: {{ $s.accessKey.name }}, key: {{ $s.accessKey.key }}}}
+- name: S3_SECRET_KEY
+  valueFrom: {secretKeyRef: {name: {{ $s.secretKey.name }}, key: {{ $s.secretKey.key }}}}
+{{- if or $s.ca .Values.s3.ca.configMap }}
+- name: S3_CA_FILE
+  value: /etc/aaso/s3-ca/ca.crt
+{{- end }}
+{{- with .Values.extraEnv }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{/* Takes (dict "root" $ "component" "api"). */}}
+{{- define "aaso.deployment" -}}
+{{- $root := .root -}}
+{{- $v := $root.Values -}}
+{{- $api := eq .component "api" -}}
+{{- $s := include "aaso.secrets" $root | fromJson -}}
+{{- $c := index $v .component -}}
+{{- $name := printf "%s-%s" (include "aaso.fullname" $root) .component -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ .component }}
+spec:
+  replicas: {{ $c.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aaso.selector" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ .component }}
+  template:
+    metadata:
+      labels:
+        {{- include "aaso.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ .component }}
+      {{- with include "aaso.checksum" $root }}
+      annotations:
+        any-agents.io/secrets-checksum: {{ . }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with $s.pull }}
+      imagePullSecrets: [{name: {{ .name }}}]
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ .component }}
+          image: {{ include "aaso.image" $root }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          args:
+            - {{ .component }}
+            - --namespaces={{ include "aaso.namespaces" $root }}
+            {{- if $api }}
+            - --listen=:{{ $c.port }}
+            {{- else }}
+            - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
+            {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
+            {{- if ne (toString $value) "" }}
+            - --{{ $flag }}={{ $value }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- range $c.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            {{- include "aaso.env" $root | nindent 12 }}
+            {{- if $api }}
+            - name: ADMIN_TOKEN_FILE
+              value: /etc/aaso/admin/token
+            {{- end }}
+          ports:
+            {{- if $api }}
+            - {name: http, containerPort: {{ $c.port }}}
+            {{- else }}
+            - {name: metrics, containerPort: 8081}
+            - {name: health, containerPort: 8082}
+            {{- end }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: {{ ternary "http" "health" $api }}}
+          readinessProbe:
+            httpGet: {path: /readyz, port: {{ ternary "http" "health" $api }}}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            {{- if $api }}
+            - {name: admin-token, mountPath: /etc/aaso/admin, readOnly: true}
+            {{- else }}
+            # Transcripts are spooled here on their way to the object store.
+            - {name: tmp, mountPath: /tmp}
+            {{- end }}
+            {{- if or $v.s3.ca.configMap $s.ca }}
+            - {name: s3-ca, mountPath: /etc/aaso/s3-ca, readOnly: true}
+            {{- end }}
+      volumes:
+        {{- if not $api }}
+        - name: tmp
+          emptyDir: {sizeLimit: {{ $c.tmpSizeLimit }}}
+        {{- else }}
+        - name: admin-token
+          secret:
+            secretName: {{ $s.admin.name }}
+            defaultMode: 0440
+            items: [{key: {{ $s.admin.key }}, path: token}]
+        {{- end }}
+        {{- if $v.s3.ca.configMap }}
+        - name: s3-ca
+          configMap:
+            name: {{ $v.s3.ca.configMap }}
+            items: [{key: {{ $v.s3.ca.key }}, path: ca.crt}]
+        {{- else if $s.ca }}
+        - name: s3-ca
+          secret:
+            secretName: {{ $s.ca.name }}
+            items: [{key: {{ $s.ca.key }}, path: ca.crt}]
+        {{- end }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end -}}

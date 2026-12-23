@@ -1,0 +1,58 @@
+// Package archive keeps session transcripts and event logs in S3.
+//
+// Objects, under <prefix>/<namespace>/<name>/<uid>/:
+//
+//	transcript.jsonl                        latest transcript; metadata holds the Claude session id and run
+//	events/<run>-<first seq>-<last seq>.jsonl  one immutable chunk per append, numbers zero padded
+package archive
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"iter"
+	"math"
+)
+
+var ErrNotFound = errors.New("archive: not found")
+
+type SessionKey struct{ Namespace, Name, UID string }
+
+type Event struct {
+	Run  int
+	Seq  int64 // 1 or more; OperatorSeq for what the operator says of a run
+	Data json.RawMessage
+}
+
+// RunCompleteSeq is the seq of the marker that closes the events of a run. The controller
+// appends RunComplete after the last save of every run, one that saved nothing too; a stream
+// does not move on to the next run without it.
+const RunCompleteSeq = math.MaxInt64
+
+// OperatorSeq is the seq of an event of the operator: ahead of everything the pod of the run
+// says, and no seq of a wrapper.
+const OperatorSeq = 0
+
+// RunComplete is that marker; appending it again changes nothing.
+func RunComplete() Event {
+	return Event{Seq: RunCompleteSeq, Data: json.RawMessage(`{"type":"run_complete"}`)}
+}
+
+// Cursor is the last event already seen; the zero value means from the start.
+type Cursor struct {
+	Run int
+	Seq int64
+}
+
+type Archive interface {
+	// PutTranscript replaces the transcript; the last completed write wins.
+	PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.Reader) error
+	// Transcript returns the latest transcript and its Claude session id.
+	Transcript(ctx context.Context, k SessionKey) (io.ReadCloser, string, error)
+	// AppendEvents stores a chunk with ascending Seq. The run argument applies, not Event.Run.
+	AppendEvents(ctx context.Context, k SessionKey, run int, events []Event) error
+	// Events yields the events after the cursor by run and seq.
+	Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[Event, error]
+	Delete(ctx context.Context, k SessionKey) error
+}

@@ -1,0 +1,195 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: sessionpools.any-agents.io
+spec:
+  group: any-agents.io
+  names:
+    categories:
+    - any-agents
+    kind: SessionPool
+    listKind: SessionPoolList
+    plural: sessionpools
+    shortNames:
+    - spool
+    singular: sessionpool
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.queued
+      name: Queued
+      type: integer
+    - jsonPath: .status.running
+      name: Running
+      type: integer
+    - jsonPath: .spec.maxSessions
+      name: Max
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              accessTokenSecretRef:
+                properties:
+                  key:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[-._a-zA-Z0-9]+$
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              agentRef:
+                maxLength: 253
+                minLength: 1
+                type: string
+              egressRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                type: array
+              maxSessions:
+                format: int32
+                minimum: 1
+                type: integer
+              mcpServerRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                type: array
+              mounts:
+                items:
+                  properties:
+                    existingClaim:
+                      maxLength: 253
+                      type: string
+                    mountPath:
+                      maxLength: 1024
+                      pattern: ^/
+                      type: string
+                    name:
+                      maxLength: 40
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    readOnly:
+                      type: boolean
+                    subPath:
+                      maxLength: 1024
+                      type: string
+                    template:
+                      properties:
+                        accessModes:
+                          items:
+                            type: string
+                          maxItems: 4
+                          type: array
+                        size:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        storageClassName:
+                          type: string
+                      required:
+                      - size
+                      type: object
+                  required:
+                  - mountPath
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set exactly one of existingClaim and template
+                    rule: has(self.existingClaim) != has(self.template)
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              ttlAfterLastActivity:
+                default: 168h
+                type: string
+            required:
+            - accessTokenSecretRef
+            - agentRef
+            - maxSessions
+            type: object
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              queued:
+                format: int32
+                type: integer
+              running:
+                format: int32
+                type: integer
+            required:
+            - queued
+            - running
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,45 @@
+[tools]
+go = "1.27.4"
+golangci-lint = "2.15.0"
+gitleaks = "8.30.1"
+helm = "4.2.4"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.install]
+description = "Download Go module dependencies"
+run = "go mod download"
+
+[tasks.test]
+description = "Run all tests; the controller ones need setup-envtest"
+run = 'KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)" go test ./...'
+
+[tasks."test:race"]
+description = "Run the internal tests with the race detector (needs cgo and gcc)"
+env = { CGO_ENABLED = "1" }
+run = "go test -race ./internal/..."
+
+[tasks.lint]
+description = "Run golangci-lint"
+run = "golangci-lint run ./..."
+
+[tasks.fmt]
+description = "Format Go sources"
+run = "golangci-lint fmt ./..."
+
+[tasks.build]
+description = "Build the wrapper binary into dist/"
+run = "go build -o dist/wrapper ./cmd/wrapper"
+
+[tasks.image]
+description = "Build the wrapper image locally"
+run = "docker buildx build --platform linux/amd64 --load -f images/wrapper/Dockerfile -t aaso-wrapper:dev ."
+
+[tasks.generate]
+description = "Regenerate deepcopy, CRDs and RBAC"
+run = [
+  "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 object paths=./api/...",
+  "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd:maxDescLen=0 paths=./api/... output:crd:dir=config/crd",
+  "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
+]

@@ -1,0 +1,147 @@
+# Roles only, one set per listed namespace; nothing cluster-wide.
+# The controller creates and deletes Secrets and has no get, list or watch on them. RBAC cannot
+# express "only those it created": delete covers every Secret of the namespace and answers with
+# the deleted object, and whoever may create Jobs can mount any Secret of the namespace into
+# one. Do not put the operator into a namespace whose Secrets it must not destroy or mount.
+{{- $full := include "aaso.fullname" . }}
+{{- range .Values.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-controller
+  namespace: {{ . }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+  - apiGroups: [""]
+    resources: [events, pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, create, list, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+  - apiGroups: [any-agents.io]
+    resources: [agenthttpegresses, agentmcpservers, agents, sessionpools]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [agenthttpegresses/status, agentmcpservers/status, agents/status, sessionpools/status, sessions/finalizers]
+    verbs: [update]
+  - apiGroups: [any-agents.io]
+    resources: [sessions/status]
+    verbs: [patch, update]
+  - apiGroups: [any-agents.io]
+    resources: [sessions]
+    verbs: [create, delete, get, list, update, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, delete, get, list, watch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-api
+  namespace: {{ . }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [any-agents.io]
+    resources: [sessionpools]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [sessions]
+    verbs: [get, list, watch, patch, delete]
+  {{- with index (include "aaso.poolTokens" $ | fromJson) . }}
+  {{- $names := list }}
+  {{- range . }}{{ $names = append $names .name }}{{ end }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson $names }}
+    verbs: [get]
+  {{- end }}
+{{- $ns := . }}
+{{- range list "controller" "api" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-{{ . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-{{ . }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $full }}-{{ . }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- end }}
+{{- range without .Values.serviceNamespaces "" }}
+{{- if not (has . $.Values.namespaces) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-services
+  namespace: {{ . }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-services
+  namespace: {{ . }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-services
+subjects:
+  - {kind: ServiceAccount, name: {{ $full }}-controller, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-leader
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create, get, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-leader
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-leader
+subjects:
+  - {kind: ServiceAccount, name: {{ $full }}-controller, namespace: {{ .Release.Namespace }}}

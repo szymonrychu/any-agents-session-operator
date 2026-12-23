@@ -1,0 +1,170 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: agenthttpegresses.any-agents.io
+spec:
+  group: any-agents.io
+  names:
+    categories:
+    - any-agents
+    kind: AgentHttpEgress
+    listKind: AgentHttpEgressList
+    plural: agenthttpegresses
+    shortNames:
+    - aeg
+    singular: agenthttpegress
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              rules:
+                items:
+                  properties:
+                    action:
+                      default: Allow
+                      enum:
+                      - Allow
+                      - Deny
+                      type: string
+                    host:
+                      maxLength: 253
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)*[a-z]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    inject:
+                      properties:
+                        name:
+                          pattern: ^[-A-Za-z0-9]+$
+                          type: string
+                        prefix:
+                          pattern: ^[^{}\r\n]*$
+                          type: string
+                        secretKeyRef:
+                          properties:
+                            key:
+                              maxLength: 253
+                              minLength: 1
+                              pattern: ^[-._a-zA-Z0-9]+$
+                              type: string
+                            name:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - name
+                      - secretKeyRef
+                      type: object
+                    methods:
+                      items:
+                        enum:
+                        - GET
+                        - HEAD
+                        - POST
+                        - PUT
+                        - PATCH
+                        - DELETE
+                        - OPTIONS
+                        type: string
+                      type: array
+                    paths:
+                      items:
+                        maxLength: 1024
+                        pattern: ^/[^*?\[\\]*$|^(/[^*?\[\\]*)?/\*$
+                        type: string
+                      type: array
+                    port:
+                      default: 443
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    scheme:
+                      default: https
+                      enum:
+                      - http
+                      - https
+                      type: string
+                  required:
+                  - host
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a Deny rule cannot inject
+                    rule: self.action != 'Deny' || !has(self.inject)
+                maxItems: 64
+                minItems: 1
+                type: array
+            required:
+            - rules
+            type: object
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

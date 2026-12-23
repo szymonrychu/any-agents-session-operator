@@ -1,0 +1,621 @@
+package render_test
+
+import (
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/yaml"
+
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
+)
+
+const (
+	repo    = "/example/project.git"
+	mcpHost = "tools.sessions.svc.cluster.local"
+)
+
+var repoPaths = []v1alpha1.Path{repo + "/info/refs", repo + "/git-upload-pack", repo + "/git-receive-pack"}
+
+func secret(name, key string) v1alpha1.SecretKeyRef {
+	return v1alpha1.SecretKeyRef{Name: name, Key: key}
+}
+
+// goldenInput describes through the CRDs what testdata holds by hand.
+func goldenInput() render.Input {
+	return render.Input{
+		Session: &v1alpha1.Session{
+			ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "sessions", UID: "uid-1"},
+			Spec:       v1alpha1.SessionSpec{AgentRef: "a", McpServerRefs: []v1alpha1.ObjectName{"docs"}, EgressRefs: []v1alpha1.ObjectName{"anthropic", "github"}},
+		},
+		Agent: &v1alpha1.Agent{Spec: v1alpha1.AgentSpec{
+			Image: "img:1",
+			Env:   []v1alpha1.EnvVar{{Name: "CLAUDE_CODE_OAUTH_TOKEN", Value: "placeholder"}},
+			Pod: v1alpha1.PodOverrides{
+				NodeSelector:     map[string]string{"example.com/sessions": "true"},
+				ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry-credentials"}},
+			},
+		}},
+		MCPServers: []*v1alpha1.AgentMcpServer{{
+			ObjectMeta: metav1.ObjectMeta{Name: "docs"},
+			Spec: v1alpha1.McpServerSpec{
+				URL:     "http://" + mcpHost + ":8080/docs/mcp",
+				Headers: []v1alpha1.Header{{Name: "X-Agent-Key", SecretKeyRef: secret("tool-keys", "agent")}},
+			},
+		}},
+		Egresses: []*v1alpha1.AgentHttpEgress{
+			egress(v1alpha1.EgressRule{
+				Host: "api.anthropic.com", Methods: []v1alpha1.Method{"POST"},
+				Paths:  []v1alpha1.Path{"/v1/messages", "/v1/messages/*"},
+				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Bearer ", SecretKeyRef: secret("model-token", "CLAUDE_CODE_OAUTH_TOKEN")},
+			}),
+			egress(v1alpha1.EgressRule{
+				Host: "github.com", Methods: []v1alpha1.Method{"GET", "POST"}, Paths: repoPaths,
+				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Basic ", SecretKeyRef: secret("git-credentials", "GIT_BASIC")},
+			}),
+		},
+		Run: 1,
+		Services: map[string]render.Service{
+			mcpHost + ":8080": {Namespace: "sessions", Selector: map[string]string{"app.kubernetes.io/name": "tools"}, TargetPort: intstr.FromInt32(8080)},
+		},
+		OperatorNamespace: "aaso-system",
+		OperatorLabels:    map[string]string{"app.kubernetes.io/name": "any-agents-session-operator"},
+	}
+}
+
+func egress(rules ...v1alpha1.EgressRule) *v1alpha1.AgentHttpEgress {
+	return &v1alpha1.AgentHttpEgress{Spec: v1alpha1.HttpEgressSpec{Rules: rules}}
+}
+
+func mustRender(t *testing.T, in render.Input) render.Objects {
+	t.Helper()
+	out, err := render.Run(in)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	return out
+}
+
+func readYAML(t *testing.T, path string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the first document of a file is compared.
+	first, _, _ := strings.Cut(strings.ReplaceAll(string(raw), "${IDLE}", "1h"), "\n---\n")
+	if err := yaml.Unmarshal([]byte(first), into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func same[T any](t *testing.T, what string, got, want T) {
+	t.Helper()
+	if !equality.Semantic.DeepEqual(got, want) {
+		g, _ := json.Marshal(got)
+		w, _ := json.Marshal(want)
+		t.Errorf("%s differs\n got: %s\nwant: %s", what, g, w)
+	}
+}
+
+// mounts lists what a container mounts, secrets named by their source so that volume names do
+// not matter.
+func mounts(spec corev1.PodSpec, c corev1.Container) []string {
+	var out []string
+	for _, m := range c.VolumeMounts {
+		for _, v := range spec.Volumes {
+			if v.Name != m.Name {
+				continue
+			}
+			desc := "other"
+			switch {
+			case v.EmptyDir != nil:
+				desc = "emptyDir " + m.MountPath
+			case v.Secret != nil:
+				mode := int32(0o644)
+				if v.Secret.DefaultMode != nil {
+					mode = *v.Secret.DefaultMode
+				}
+				var keys []string
+				for _, i := range v.Secret.Items {
+					keys = append(keys, i.Key)
+				}
+				name := v.Secret.SecretName
+				if strings.HasSuffix(name, "-ca") {
+					name = "CA"
+				}
+				desc = "secret " + name + " " + strings.Join(keys, ",") + " " + string(rune('0'+mode>>6)) + string(rune('0'+(mode>>3)&7)) + string(rune('0'+mode&7))
+			case v.ConfigMap != nil:
+				desc = "configMap " + m.MountPath
+			}
+			if m.ReadOnly {
+				desc += " ro"
+			}
+			if m.SubPath != "" {
+				desc += " subPath"
+			}
+			out = append(out, desc)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func env(c corev1.Container, names ...string) map[string]string {
+	out := map[string]string{}
+	for _, e := range c.Env {
+		if slices.Contains(names, e.Name) {
+			out[e.Name] = e.Value
+		}
+	}
+	return out
+}
+
+func TestPodMatchesGolden(t *testing.T) {
+	var want batchv1.Job
+	readYAML(t, "testdata/job.yaml", &want)
+	got := mustRender(t, goldenInput()).Job
+	w, g := want.Spec.Template.Spec, got.Spec.Template.Spec
+
+	same(t, "backoffLimit", got.Spec.BackoffLimit, want.Spec.BackoffLimit)
+	same(t, "podReplacementPolicy", got.Spec.PodReplacementPolicy, want.Spec.PodReplacementPolicy)
+	same(t, "restartPolicy", g.RestartPolicy, w.RestartPolicy)
+	same(t, "automount", g.AutomountServiceAccountToken, w.AutomountServiceAccountToken)
+	same(t, "enableServiceLinks", g.EnableServiceLinks, w.EnableServiceLinks)
+	same(t, "shareProcessNamespace", g.ShareProcessNamespace, w.ShareProcessNamespace)
+	same(t, "grace", g.TerminationGracePeriodSeconds, w.TerminationGracePeriodSeconds)
+	same(t, "host", []bool{g.HostNetwork, g.HostPID, g.HostIPC}, []bool{false, false, false})
+	same(t, "dnsConfig", g.DNSConfig, w.DNSConfig)
+	same(t, "nodeSelector", g.NodeSelector, w.NodeSelector)
+	same(t, "imagePullSecrets", g.ImagePullSecrets, w.ImagePullSecrets)
+	same(t, "podSecurityContext", g.SecurityContext, w.SecurityContext)
+
+	if len(g.InitContainers) != 1 || len(g.Containers) != 1 {
+		t.Fatalf("containers: %d init, %d", len(g.InitContainers), len(g.Containers))
+	}
+	gp, wp := g.InitContainers[0], w.InitContainers[0]
+	for _, c := range []struct{ got, want corev1.Container }{{gp, wp}, {g.Containers[0], w.Containers[0]}} {
+		same(t, c.want.Name+" name", c.got.Name, c.want.Name)
+		same(t, c.want.Name+" securityContext", c.got.SecurityContext, c.want.SecurityContext)
+		same(t, c.want.Name+" resources", c.got.Resources, c.want.Resources)
+		want := mounts(w, c.want)
+		if c.want.Name == "agent" {
+			// The settings, MCP list and scripts are what the operator adds.
+			want = append(want, "configMap /etc/aaso ro", "configMap /etc/claude-code ro")
+			sort.Strings(want)
+		}
+		same(t, c.want.Name+" mounts", mounts(g, c.got), want)
+	}
+	same(t, "proxy image", gp.Image, wp.Image)
+	same(t, "proxy args", gp.Args, wp.Args)
+	same(t, "proxy restartPolicy", gp.RestartPolicy, wp.RestartPolicy)
+	same(t, "proxy probe", gp.StartupProbe.ProbeHandler, wp.StartupProbe.ProbeHandler)
+	same(t, "proxy env", len(gp.Env), 0)
+	ga, wa := g.Containers[0], w.Containers[0]
+	same(t, "agent ports", []int32{ga.Ports[0].ContainerPort}, []int32{wa.Ports[0].ContainerPort})
+	same(t, "agent probe", ga.ReadinessProbe.ProbeHandler, wa.ReadinessProbe.ProbeHandler)
+	names := []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+		"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "CLAUDE_CODE_OAUTH_TOKEN"}
+	same(t, "agent env", env(ga, names...), env(wa, names...))
+}
+
+type ironConfig struct {
+	DNS        map[string]any `json:"dns"`
+	Proxy      map[string]any `json:"proxy"`
+	TLS        map[string]any `json:"tls"`
+	Metrics    map[string]any `json:"metrics"`
+	Log        map[string]any `json:"log"`
+	Transforms []struct {
+		Name   string `json:"name"`
+		Config struct {
+			Warn    bool             `json:"warn"`
+			Rules   []map[string]any `json:"rules"`
+			Secrets []struct {
+				Source struct {
+					Type string `json:"type"`
+					Path string `json:"path"`
+				} `json:"source"`
+				Inject  map[string]any   `json:"inject"`
+				Replace map[string]any   `json:"replace"`
+				Rules   []map[string]any `json:"rules"`
+			} `json:"secrets"`
+		} `json:"config"`
+	} `json:"transforms"`
+}
+
+func parseIron(t *testing.T, raw string) ironConfig {
+	t.Helper()
+	var c ironConfig
+	if err := yaml.UnmarshalStrict([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func canon(rules []map[string]any) []string {
+	out := []string{}
+	for _, r := range rules {
+		b, _ := json.Marshal(r)
+		out = append(out, string(b))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// injections names each secrets entry by the Secret it reads.
+func injections(t *testing.T, c ironConfig, spec corev1.PodSpec) map[string]any {
+	t.Helper()
+	bySecret := map[string]string{}
+	for _, m := range spec.InitContainers[0].VolumeMounts {
+		for _, v := range spec.Volumes {
+			if v.Name == m.Name && v.Secret != nil {
+				for _, i := range v.Secret.Items {
+					bySecret[m.MountPath+"/"+i.Path] = v.Secret.SecretName + "/" + i.Key
+				}
+			}
+		}
+	}
+	out := map[string]any{}
+	for _, s := range c.Transforms[1].Config.Secrets {
+		if s.Replace != nil {
+			t.Error("replace must not be used")
+		}
+		out[bySecret[s.Source.Path]] = []any{s.Source.Type, s.Inject, canon(s.Rules)}
+	}
+	return out
+}
+
+func TestProxyConfigMatchesGolden(t *testing.T) {
+	var cm corev1.ConfigMap
+	readYAML(t, "testdata/proxy.yaml", &cm)
+	var job batchv1.Job
+	readYAML(t, "testdata/job.yaml", &job)
+	out := mustRender(t, goldenInput())
+	got, want := parseIron(t, out.ProxyConfig.Data["iron.yaml"]), parseIron(t, cm.Data["iron.yaml"])
+
+	same(t, "dns", got.DNS, want.DNS)
+	same(t, "proxy", got.Proxy, want.Proxy)
+	same(t, "tls", got.TLS, want.TLS)
+	same(t, "metrics", got.Metrics, want.Metrics)
+	same(t, "log", got.Log, want.Log)
+	if len(got.Transforms) != 2 || got.Transforms[0].Name != "allowlist" || got.Transforms[0].Config.Warn || got.Transforms[1].Name != "secrets" {
+		t.Fatalf("transforms: %+v", got.Transforms)
+	}
+	same(t, "allowlist", canon(got.Transforms[0].Config.Rules), canon(want.Transforms[0].Config.Rules))
+	same(t, "secrets", injections(t, got, out.Job.Spec.Template.Spec), injections(t, want, job.Spec.Template.Spec))
+}
+
+func TestPolicyMatchesGolden(t *testing.T) {
+	var want map[string]any
+	readYAML(t, "testdata/network-policy.yaml", &want)
+	got := mustRender(t, goldenInput()).Policy
+	raw, _ := json.Marshal(got.Object["spec"])
+	var spec map[string]any
+	_ = json.Unmarshal(raw, &spec)
+	wantSpec := want["spec"].(map[string]any)
+
+	same(t, "egress", sorted(spec["egress"]), sorted(wantSpec["egress"]))
+	ingress := spec["ingress"].([]any)
+	if len(ingress) != 1 {
+		t.Fatalf("ingress: %v", ingress)
+	}
+	in := ingress[0].(map[string]any)
+	same(t, "ingress ports", in["toPorts"], wantSpec["ingress"].([]any)[0].(map[string]any)["toPorts"])
+	same(t, "ingress from", in["fromEndpoints"], any([]any{map[string]any{"matchLabels": map[string]any{
+		"k8s:io.kubernetes.pod.namespace": "aaso-system", "app.kubernetes.io/name": "any-agents-session-operator",
+	}}}))
+	selector := spec["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)
+	podLabels := mustRender(t, goldenInput()).Job.Spec.Template.Labels
+	if len(selector) == 0 {
+		t.Fatal("policy selects every pod")
+	}
+	for k, v := range selector {
+		if podLabels[k] != v {
+			t.Errorf("pod lacks selected label %s=%v", k, v)
+		}
+	}
+}
+
+// sorted orders every list by its JSON so that order does not count.
+func sorted(v any) any {
+	switch v := v.(type) {
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = sorted(v[i])
+		}
+		sort.Slice(out, func(i, j int) bool {
+			a, _ := json.Marshal(out[i])
+			b, _ := json.Marshal(out[j])
+			return string(a) < string(b)
+		})
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for k := range v {
+			out[k] = sorted(v[k])
+		}
+		return out
+	}
+	return v
+}
+
+func TestCA(t *testing.T) {
+	out := mustRender(t, goldenInput())
+	block, _ := pem.Decode(out.CASecret.Data["ca.crt"])
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cert.IsCA || cert.KeyUsage != x509.KeyUsageCertSign|x509.KeyUsageCRLSign {
+		t.Errorf("isCA=%v keyUsage=%v", cert.IsCA, cert.KeyUsage)
+	}
+	if life := cert.NotAfter.Sub(cert.NotBefore); life.Hours() > 8*24 {
+		t.Errorf("validity %v", life)
+	}
+	same(t, "agent cert", out.CACert.Data["ca.crt"], string(out.CASecret.Data["ca.crt"]))
+	if len(out.CACert.Data) != 1 {
+		t.Error("the agent's ConfigMap holds more than the certificate")
+	}
+}
+
+func TestGuardrails(t *testing.T) {
+	yes, no, root, proxy := true, false, int64(0), int64(65531)
+	pod := func(f func(p *v1alpha1.PodOverrides)) func(in *render.Input) {
+		return func(in *render.Input) { f(&in.Agent.Spec.Pod) }
+	}
+	sc := func(c corev1.SecurityContext) func(in *render.Input) {
+		return pod(func(p *v1alpha1.PodOverrides) { p.SecurityContext = &c })
+	}
+	psc := func(c corev1.PodSecurityContext) func(in *render.Input) {
+		return pod(func(p *v1alpha1.PodOverrides) { p.PodSecurityContext = &c })
+	}
+	volumeMount := func(name, path string) func(in *render.Input) {
+		return pod(func(p *v1alpha1.PodOverrides) {
+			p.Volumes = []corev1.Volume{{Name: "mine", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			p.VolumeMounts = []corev1.VolumeMount{{Name: name, MountPath: path}}
+		})
+	}
+	for field, mutate := range map[string]func(in *render.Input){
+		"securityContext.runAsUser":                sc(corev1.SecurityContext{RunAsUser: &root}),
+		"securityContext.runAsGroup":               sc(corev1.SecurityContext{RunAsGroup: &proxy}),
+		"securityContext.runAsNonRoot":             sc(corev1.SecurityContext{RunAsNonRoot: &no}),
+		"securityContext.privileged":               sc(corev1.SecurityContext{Privileged: &yes}),
+		"securityContext.capabilities.add":         sc(corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_RAW"}}}),
+		"securityContext.allowPrivilegeEscalation": sc(corev1.SecurityContext{AllowPrivilegeEscalation: &yes}),
+		"podSecurityContext.runAsUser":             psc(corev1.PodSecurityContext{RunAsUser: &proxy}),
+		"podSecurityContext.runAsGroup":            psc(corev1.PodSecurityContext{RunAsGroup: &proxy}),
+		"podSecurityContext.runAsNonRoot":          psc(corev1.PodSecurityContext{RunAsNonRoot: &no}),
+		"pod.hostNetwork":                          pod(func(p *v1alpha1.PodOverrides) { p.HostNetwork = true }),
+		"pod.hostPID":                              pod(func(p *v1alpha1.PodOverrides) { p.HostPID = true }),
+		"pod.hostIPC":                              pod(func(p *v1alpha1.PodOverrides) { p.HostIPC = true }),
+		"pod.shareProcessNamespace":                pod(func(p *v1alpha1.PodOverrides) { p.ShareProcessNamespace = true }),
+		"pod.volumes[0].hostPath": pod(func(p *v1alpha1.PodOverrides) {
+			p.Volumes = []corev1.Volume{{Name: "h", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
+		}),
+		"pod.volumes[0].name": pod(func(p *v1alpha1.PodOverrides) {
+			p.Volumes = []corev1.Volume{{Name: "ca"}}
+		}),
+		"pod.volumeMounts[0].name":      volumeMount("cred-0", "/x"),
+		"pod.volumeMounts[0].mountPath": volumeMount("mine", "/etc/claude-code/managed-settings.d"),
+		"mounts[0].mountPath": func(in *render.Input) {
+			in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "m", MountPath: "/etc", ExistingClaim: "c"}}
+		},
+		"env[0].name": func(in *render.Input) {
+			in.Agent.Spec.Env = []v1alpha1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
+		},
+	} {
+		t.Run(field, func(t *testing.T) {
+			in := goldenInput()
+			mutate(&in)
+			_, err := render.Run(in)
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("want an error naming %s, got %v", field, err)
+			}
+		})
+	}
+}
+
+func TestDenyWins(t *testing.T) {
+	broad := v1alpha1.EgressRule{
+		Host: "api.example.com", Methods: []v1alpha1.Method{"GET", "POST"}, Paths: []v1alpha1.Path{"/a", "/b/*"},
+		Inject: &v1alpha1.Header{Name: "Authorization", SecretKeyRef: secret("s", "k")},
+	}
+	deny := func(methods []v1alpha1.Method, paths ...v1alpha1.Path) v1alpha1.EgressRule {
+		return v1alpha1.EgressRule{Host: "api.example.com", Action: v1alpha1.Deny, Methods: methods, Paths: paths}
+	}
+	input := func(rules ...v1alpha1.EgressRule) render.Input {
+		in := goldenInput()
+		in.MCPServers, in.Egresses = nil, []*v1alpha1.AgentHttpEgress{egress(rules[0]), egress(rules[1:]...)}
+		return in
+	}
+	allowed := func(t *testing.T, in render.Input) []string {
+		t.Helper()
+		out := mustRender(t, in)
+		c := parseIron(t, out.ProxyConfig.Data["iron.yaml"])
+		var rules []map[string]any
+		rules = append(rules, c.Transforms[0].Config.Rules...)
+		for _, s := range c.Transforms[1].Config.Secrets {
+			rules = append(rules, s.Rules...)
+		}
+		return canon(rules)
+	}
+
+	t.Run("a denied path is taken out of the allow and its injection", func(t *testing.T) {
+		got := strings.Join(allowed(t, input(broad, deny(nil, "/b/*"))), "\n")
+		if strings.Contains(got, "/b") || !strings.Contains(got, `"/a"`) {
+			t.Error(got)
+		}
+	})
+	t.Run("a denied method is taken out", func(t *testing.T) {
+		got := strings.Join(allowed(t, input(broad, deny([]v1alpha1.Method{"POST"}))), "\n")
+		if strings.Contains(got, "POST") || !strings.Contains(got, "GET") {
+			t.Error(got)
+		}
+	})
+	t.Run("denying the host removes it from proxy and policy", func(t *testing.T) {
+		out := mustRender(t, input(broad, deny(nil)))
+		policy, _ := json.Marshal(out.Policy.Object)
+		for _, s := range []string{out.ProxyConfig.Data["iron.yaml"], string(policy)} {
+			if strings.Contains(s, "api.example.com") {
+				t.Error(s)
+			}
+		}
+	})
+	for name, d := range map[string]v1alpha1.EgressRule{
+		"a path inside an allowed prefix": deny(nil, "/b/secret"),
+		"a method out of every method":    deny([]v1alpha1.Method{"DELETE"}),
+	} {
+		t.Run(name+" cannot be expressed", func(t *testing.T) {
+			allow := broad
+			if d.Paths == nil {
+				allow.Methods = nil
+			}
+			_, err := render.Run(input(allow, d))
+			if err == nil || !strings.Contains(err.Error(), "api.example.com") {
+				t.Errorf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestUserSettingsCannotWeakenTheFixedPart(t *testing.T) {
+	in := goldenInput()
+	set := func(s string) { in.Agent.Spec.ClaudeSettings = &apiextensionsv1.JSON{Raw: []byte(s)} }
+	set(`{"model":"opus","permissions":{"defaultMode":"default","deny":["WebFetch"]},"skipDangerousModePermissionPrompt":false,
+		"env":{"MY":"1","CLAUDE_CODE_DISABLE_AGENT_VIEW":"0"}}`)
+	var got struct {
+		Model       string `json:"model"`
+		Permissions struct {
+			DefaultMode string   `json:"defaultMode"`
+			Deny        []string `json:"deny"`
+		} `json:"permissions"`
+		Skip bool              `json:"skipDangerousModePermissionPrompt"`
+		Env  map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(mustRender(t, in).AgentConfig.Data["managed-settings.json"]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "opus" || got.Env["MY"] != "1" || got.Env["CLAUDE_CODE_DISABLE_AGENT_VIEW"] != "1" ||
+		got.Permissions.DefaultMode != "bypassPermissions" || !got.Skip {
+		t.Errorf("%+v", got)
+	}
+	for _, d := range []string{"AskUserQuestion", "ExitPlanMode", "EnterPlanMode", "WebFetch"} {
+		if !slices.Contains(got.Permissions.Deny, d) {
+			t.Errorf("deny lacks %s: %v", d, got.Permissions.Deny)
+		}
+	}
+	for field, s := range map[string]string{
+		"claudeSettings.permissions.disableBypassPermissionsMode": `{"permissions":{"disableBypassPermissionsMode":"disable"}}`,
+		"claudeSettings.permissions.ask":                          `{"permissions":{"ask":["WebFetch"]}}`,
+		"claudeSettings.permissions.deny":                         `{"permissions":{"deny":["Bash(rm:*)"]}}`,
+		"claudeSettings.disableAllHooks":                          `{"disableAllHooks":true}`,
+	} {
+		set(s)
+		if _, err := render.Run(in); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("%s: got %v", field, err)
+		}
+	}
+}
+
+func TestMountTemplatesBecomePVCs(t *testing.T) {
+	in := goldenInput()
+	in.Session.Spec.Mounts = []v1alpha1.Mount{
+		{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{}},
+		{Name: "cache", MountPath: "/cache", ExistingClaim: "shared"},
+	}
+	out := mustRender(t, in)
+	if len(out.PVCs) != 1 || out.PVCs[0].Name != "s1.work" || out.PVCs[0].Labels["any-agents.io/created-by-session"] != "s1" {
+		t.Fatalf("%+v", out.PVCs)
+	}
+	got := strings.Join(mounts(out.Job.Spec.Template.Spec, out.Job.Spec.Template.Spec.Containers[0]), ";")
+	if strings.Contains(got, "emptyDir /workspace") {
+		t.Error("the mount does not replace the emptyDir: " + got)
+	}
+}
+
+func TestScriptsAreExecutable(t *testing.T) {
+	in := goldenInput()
+	in.Agent.Spec.Scripts = v1alpha1.Scripts{Start: "git clone x", Stop: "#!/bin/bash\ntrue"}
+	out := mustRender(t, in)
+	same(t, "start", out.AgentConfig.Data["start.sh"], "#!/bin/sh\ngit clone x")
+	same(t, "stop", out.AgentConfig.Data["stop.sh"], "#!/bin/bash\ntrue")
+	spec := out.Job.Spec.Template.Spec
+	paths := env(spec.Containers[0], "WRAPPER_SCRIPT_START", "WRAPPER_SCRIPT_RESUME", "WRAPPER_SCRIPT_STOP")
+	same(t, "env", paths, map[string]string{"WRAPPER_SCRIPT_START": "/etc/aaso/start.sh", "WRAPPER_SCRIPT_STOP": "/etc/aaso/stop.sh"})
+	for _, v := range spec.Volumes {
+		if v.Name == "agent-config" && (v.ConfigMap.DefaultMode == nil || *v.ConfigMap.DefaultMode&0o111 == 0) {
+			t.Error("the wrapper cannot execute the scripts")
+		}
+	}
+}
+
+func TestRunIdentity(t *testing.T) {
+	in := goldenInput()
+	in.Session.UID, in.Run = "u-1", 3
+	spec := mustRender(t, in).Job.Spec.Template.Spec
+	same(t, "env", env(spec.Containers[0], "WRAPPER_RUN_ID"), map[string]string{"WRAPPER_RUN_ID": "u-1/3"})
+}
+
+func TestRunNames(t *testing.T) {
+	long := strings.Repeat("a", 49) + ".bc"
+	a, b := render.RunName(long, "11111111-2222-3333-4444-555555555555", 1234), render.RunName("web", "aaaaaaaa-0000-0000-0000-000000000000", 1)
+	if len(a) > 63 || !strings.HasSuffix(a, "-11111111-1234") || strings.Contains(a, ".-") || b != "web-aaaaaaaa-1" {
+		t.Errorf("%q (%d) %q", a, len(a), b)
+	}
+}
+
+// What would change how the pod is isolated is refused.
+func TestIsolationCannotBeChanged(t *testing.T) {
+	for name, change := range map[string]func(*v1alpha1.PodOverrides){
+		"token": func(p *v1alpha1.PodOverrides) {
+			p.Volumes = []corev1.Volume{{Name: "t", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}}}}}}}
+		},
+		"apparmor": func(p *v1alpha1.PodOverrides) {
+			p.Annotations = map[string]string{"container.apparmor.security.beta.kubernetes.io/agent": "unconfined"}
+		},
+		"network": func(p *v1alpha1.PodOverrides) {
+			p.Annotations = map[string]string{"k8s.v1.cni.cncf.io/networks": "lan"}
+		},
+		"injector": func(p *v1alpha1.PodOverrides) {
+			p.Annotations = map[string]string{"sidecar.istio.io/inject": "true"}
+		},
+	} {
+		in := goldenInput()
+		change(&in.Agent.Spec.Pod)
+		if _, err := render.Run(in); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	in := goldenInput()
+	in.Agent.Spec.Pod.Annotations = map[string]string{"prometheus.io/scrape": "true"}
+	mustRender(t, in)
+	in.Agent.Spec.Env = []v1alpha1.EnvVar{{Name: "ALL_PROXY", Value: "x"}}
+	if _, err := render.Run(in); err == nil {
+		t.Error("ALL_PROXY accepted")
+	}
+}
+
+func TestCredentialsNeedTLSOutsideTheCluster(t *testing.T) {
+	in := goldenInput()
+	in.MCPServers = nil
+	rule := v1alpha1.EgressRule{Host: "api.example.com", Port: 80, Scheme: "http",
+		Inject: &v1alpha1.Header{Name: "Authorization", SecretKeyRef: secret("s", "k")}}
+	in.Egresses = []*v1alpha1.AgentHttpEgress{egress(rule)}
+	if _, err := render.Run(in); err == nil {
+		t.Error("a credential over plain http left the cluster")
+	}
+}
