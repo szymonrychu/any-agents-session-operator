@@ -23,17 +23,17 @@ func (p *pod) publish(kind string, n, size int) {
 }
 
 // count of the archived events of a session. It parses none: that takes long for 100 MiB, under
-// the lock an append needs. The stand-in pod marshals a map, so the type is the last key.
+// the lock an append needs. A quote inside a string is escaped, so the key matches no text.
 func (a *memory) count(session, kind string) (n int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	suffix := []byte(`"type":"` + kind + `"}`)
+	key := []byte(`"type":"` + kind + `"`)
 	for k, events := range a.events {
 		if k.Name != session {
 			continue
 		}
 		for _, e := range events {
-			if bytes.HasSuffix(e.Data, suffix) {
+			if bytes.Contains(e.Data, key) {
 				n++
 			}
 		}
