@@ -31,6 +31,7 @@
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
+//	                               (an mcp__ tool: only the text of the result does)
 //	{"write": {"file": f, "lines": [s]}}  appended to <session dir>/f, a .json file is replaced
 //	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
 //	{"on_term": s}   replied when SIGTERM ends the fake
@@ -923,6 +924,11 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 		_ = os.MkdirAll(filepath.Dir(path), 0o755)
 		_ = os.WriteFile(path, []byte(s.Persisted), 0o600)
 		line["toolUseResult"] = map[string]any{"persistedOutputPath": path}
+		if strings.HasPrefix(s.Tool, "mcp__") { // only the text of the result names the file
+			line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": id,
+				"content": "<persisted-output>\nOutput too large (60KB). Full output saved to: " + path + "\n\nPreview (first 2KB):\n" + result + "\n...\n</persisted-output>"}}}
+			line["toolUseResult"] = []any{map[string]any{"type": "text", "text": result}}
+		}
 	}
 	f.write(line)
 	event, key := "PostToolUse", "tool_response"

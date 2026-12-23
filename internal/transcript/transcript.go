@@ -143,6 +143,9 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 			events[i].Meta = obj["isMeta"] == true
 			if events[i].Kind == ToolResult {
 				events[i].OutputPath = str(result["persistedOutputPath"])
+				if events[i].OutputPath == "" {
+					events[i].OutputPath = persistedPath(events[i].Text)
+				}
 			}
 		}
 	case "assistant":
@@ -163,6 +166,18 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 		}
 	}
 	return events
+}
+
+// persistedPath is the file a tool_result names in its text: for an MCP tool the record names
+// it nowhere else. Only a text that starts with the marker counts.
+func persistedPath(text string) string {
+	rest, ok := strings.CutPrefix(text, "<persisted-output>")
+	if !ok {
+		return ""
+	}
+	_, rest, _ = strings.Cut(rest, "Full output saved to: ")
+	path, _, _ := strings.Cut(rest, "\n")
+	return path
 }
 
 func promptEvents(text string, r *redact.Redactor) []Event {
