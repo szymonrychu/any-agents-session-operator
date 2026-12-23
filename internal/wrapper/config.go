@@ -23,7 +23,7 @@ const (
 	defaultConfirmTimeout = 30 * time.Second
 
 	defaultBackgroundMax = 4 * time.Hour
-	defaultScriptTimeout = 10 * time.Minute
+	defaultHookTimeout   = 10 * time.Minute
 	defaultStopTimeout   = 30 * time.Second
 	defaultWorkdir       = "/workspace"
 	// projectDir pins where claude keeps the transcripts of the workdir.
@@ -48,9 +48,10 @@ type Config struct {
 	RunID string
 	// MCPConfig is a {"mcpServers":{...}} file passed to claude.
 	MCPConfig string
-	// ScriptStart or ScriptResume runs before claude launches, ScriptStop after it stopped.
-	ScriptStart, ScriptResume, ScriptStop string
-	ScriptTimeout, StopTimeout            time.Duration
+	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
+	// hooks together, StopTimeout all stop hooks; 0 no limit.
+	HookDir                  string
+	HookTimeout, StopTimeout time.Duration
 	// ExitGrace keeps the events and the transcript readable after claude stopped.
 	ExitGrace time.Duration
 	// Env is claude's environment.
@@ -81,11 +82,9 @@ func FromEnv(environ []string) (Config, error) {
 		ConfigDir: vars["CLAUDE_CONFIG_DIR"],
 		Env:       env,
 
-		RunID:        vars["WRAPPER_RUN_ID"],
-		MCPConfig:    vars["WRAPPER_MCP_CONFIG"],
-		ScriptStart:  vars["WRAPPER_SCRIPT_START"],
-		ScriptResume: vars["WRAPPER_SCRIPT_RESUME"],
-		ScriptStop:   vars["WRAPPER_SCRIPT_STOP"],
+		RunID:     vars["WRAPPER_RUN_ID"],
+		MCPConfig: vars["WRAPPER_MCP_CONFIG"],
+		HookDir:   vars["WRAPPER_HOOK_DIR"],
 	}
 	if cfg.ConfigDir == "" {
 		home, err := os.UserHomeDir()
@@ -105,7 +104,7 @@ func FromEnv(environ []string) (Config, error) {
 		"WRAPPER_TURN_MAX":        {&cfg.Timings.TurnMax, 0},
 
 		"WRAPPER_BACKGROUND_MAX": {&cfg.BackgroundMax, defaultBackgroundMax},
-		"WRAPPER_SCRIPT_TIMEOUT": {&cfg.ScriptTimeout, defaultScriptTimeout},
+		"WRAPPER_HOOK_TIMEOUT":   {&cfg.HookTimeout, defaultHookTimeout},
 		"WRAPPER_STOP_TIMEOUT":   {&cfg.StopTimeout, defaultStopTimeout},
 	} {
 		*d.into = d.fallback

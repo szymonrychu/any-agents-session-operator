@@ -175,7 +175,9 @@ func (r *Runtime) Run(ctx context.Context) int {
 		sess.Stop()
 		<-booted
 		<-sess.Drained()
-		_ = r.runScript(context.Background(), "stop", r.cfg.ScriptStop, r.cfg.StopTimeout) // it reports itself
+		ctx, cancel := withTimeout(context.Background(), r.cfg.StopTimeout)
+		_ = r.runHooks(ctx, phaseStop, []string{"AASO_STOP_REASON=" + reason}) // every hook reports itself
+		cancel()
 	}
 	code, why := r.outcome(reason, interrupted)
 	r.broker.publish(Event{Type: eventExited, Reason: why, ExitCode: &code})
@@ -381,11 +383,11 @@ func (r *Runtime) start(resume string) (string, error) {
 	r.sess, r.booted, r.activity = sess, make(chan struct{}), time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopBoot = cancel
-	script, path := "start", r.cfg.ScriptStart
+	phase := phaseStart
 	if resume != "" {
-		script, path = "resume", r.cfg.ScriptResume
+		phase = phaseResume
 	}
-	go r.boot(sess, r.booted, func() error { return r.prepare(ctx, script, path) })
+	go r.boot(sess, r.booted, func() error { return r.prepare(ctx, phase) })
 	return id, nil
 }
 
@@ -405,8 +407,11 @@ func (r *Runtime) boot(sess *session.Session, booted chan struct{}, prepare func
 	}
 	if bootErr != nil {
 		<-sess.Drained() // session_dead first
+		// The error holds the screen, which may show prompts and answers.
+		slog.Error("start failed", "code", bootErr.Code)
+	} else {
+		slog.Error("start failed", "err", r.redactor.Redact(err.Error()))
 	}
-	slog.Error("start failed", "err", r.redactor.Redact(err.Error()))
 	r.broker.publish(Event{Type: eventBootFailed, Reason: r.redactor.Redact(err.Error())})
 	r.fail()
 }

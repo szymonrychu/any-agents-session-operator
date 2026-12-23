@@ -77,9 +77,10 @@ with `reason` `cut_line` or `no_conversation` and the `bytes` cut.
 ## Events
 
 Every event has `type`, `seq` (also the SSE `id`) and `time` (RFC 3339, UTC, milliseconds).
-A `gap` event means earlier events were dropped from the buffer. `script_finished` carries
-`script` (`start`, `resume`, `stop`), the last 16 KiB of its output in `text`, redacted, and
-`is_error` with `reason` when it failed.
+A `gap` event means earlier events were dropped from the buffer. `script_finished` reports one
+lifecycle hook: `script` is its phase (`start`, `resume`, `stop`), `hook` its name, `text` the
+last 16 KiB of its output, redacted, `duration_ms` how long it ran, and `is_error` with `reason`
+say that it failed.
 
 `session_ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
 (`/v1/start` answers before the boot). `exited` is the last event, with `reason` and
@@ -92,7 +93,7 @@ marked `truncated`.
 |---|---|---|
 | 0 | `idle_timeout`, `signal` | idle for `WRAPPER_IDLE_TIMEOUT` (1h, `0` disables), or SIGTERM while no turn ran |
 | 1 | `claude_died` | claude died after it was ready; also when the wrapper itself cannot start (no events) |
-| 3 | `boot_failed` | claude never became ready, a failing start or resume script included |
+| 3 | `boot_failed` | claude never became ready, a failing start or resume hook included |
 | 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever); the idle timeout does not run before the start |
 | 5 | `interrupted` | SIGTERM cut a running turn or a message short |
 
@@ -120,13 +121,24 @@ by itself (`nohup cmd &`, `setsid`).
 `WRAPPER_MCP_CONFIG` names a `{"mcpServers":{...}}` file, passed as `--mcp-config`. A missing
 or invalid file fails the boot.
 
-## Lifecycle scripts
+## Lifecycle hooks
 
-`WRAPPER_SCRIPT_START`, `WRAPPER_SCRIPT_RESUME` and `WRAPPER_SCRIPT_STOP` are paths of
-executables, run in the workdir with claude's environment. `start`, or `resume` when
-`/v1/start` names a session, runs before claude launches, within `WRAPPER_SCRIPT_TIMEOUT`
-(`10m`); a non-zero exit fails the boot. `stop` runs after claude stopped, on every exit of a
-process that was started, within `WRAPPER_STOP_TIMEOUT` (`30s`); its failure changes nothing
-else. Give the pod a grace period above the stop timeout plus `WRAPPER_EXIT_GRACE` plus 5s.
+`WRAPPER_HOOK_DIR` holds files named `<phase>-<NN>-<name>`, phase `start`, `resume` or `stop`.
+The files of a phase run one by one, sorted by name, in the workdir with claude's environment. A
+file without `#!` runs as `/bin/sh <file>`.
+
+`start`, or `resume` when `/v1/start` names a session, runs before claude launches. The first
+failure ends the list and fails the boot; all of them together have `WRAPPER_HOOK_TIMEOUT`
+(`10m`).
+
+`stop` runs after claude stopped, on every exit of a process that was started, with
+`AASO_STOP_REASON` set to `idle_timeout`, `signal` or `failed`. Every one runs, and their
+failures change nothing else. All of them together have `WRAPPER_STOP_TIMEOUT` (`30s`): each gets
+the time left divided by the hooks left. Give the pod a grace period above the stop timeout plus
+`WRAPPER_EXIT_GRACE` plus 5s.
+
+The output of a hook also goes to the log, one line per output line (`hook output` with `phase`,
+`hook` and `line`), redacted, the last 64 KiB at most.
+
 Also read: `WRAPPER_WORKDIR` (`/workspace`), `WRAPPER_CLAUDE_BIN` (`claude`),
 `CLAUDE_CONFIG_DIR`. Everything but `WRAPPER_*` is passed to claude.
