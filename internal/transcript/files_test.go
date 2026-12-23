@@ -1,7 +1,9 @@
 package transcript
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -263,6 +265,24 @@ func TestFollowersTakeNoLinkAndNoPipe(t *testing.T) {
 		if got := c.take(); len(got) != 0 {
 			t.Fatalf("tailer read %q from %s", got, path)
 		}
+	}
+}
+
+func TestTooManySubagentsAreLoggedOnce(t *testing.T) {
+	dir := filepath.Join(sessionDir(t, "s1"), "subagents")
+	mkdir(t, dir)
+	for i := range maxAgents + 1 {
+		write(t, filepath.Join(dir, fmt.Sprintf("agent-%d.jsonl", i)), "")
+	}
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	s := NewSubagents(SubagentOptions{Dirs: func() []string { return []string{dir} }})
+	s.Flush()
+	s.Flush()
+	if n := strings.Count(log.String(), "too many subagents"); n != 1 {
+		t.Fatalf("logged %d times", n)
 	}
 }
 
