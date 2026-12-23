@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -22,6 +22,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/logs"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
@@ -29,6 +30,11 @@ import (
 )
 
 func main() {
+	component := "operator"
+	if len(os.Args) > 1 {
+		component = os.Args[1]
+	}
+	logs.Setup(os.Stderr, component)
 	if err := run(os.Args[1:]); err != nil {
 		slog.Error("operator failed", "err", err)
 		os.Exit(1)
@@ -54,6 +60,7 @@ func run(args []string) error {
 
 func runController(args []string) error {
 	flags := flag.NewFlagSet("controller", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // the returned error is logged
 	metrics := flags.String("metrics-address", ":8081", "metrics listener")
 	health := flags.String("health-address", ":8082", "health listener")
 	leader := flags.Bool("leader-elect", true, "elect one active controller")
@@ -88,8 +95,6 @@ func runController(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
-
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
 		return err

@@ -508,7 +508,7 @@ func (s *Session) onExit(gen int, code int) {
 		s.mu.Unlock()
 		return // a booting claude is seen by bootWait
 	}
-	slog.Warn("claude exited unexpectedly", "code", code, "tail", s.Tail(300))
+	slog.Warn("claude exited unexpectedly", "code", code)
 	if t := s.cur; t != nil {
 		s.endTurnLocked(t, outFailed, "", "claude_exited")
 	}
@@ -690,7 +690,7 @@ func (s *Session) stoppedTurnLocked(p hooks.Payload) *turn {
 	switch {
 	case t == nil:
 	case p.SessionID != "" && p.SessionID != s.knownSID():
-		slog.Info("ignoring stop of another session", "session", p.SessionID)
+		slog.Info("ignoring stop of another session", "claude_session", p.SessionID)
 	case s.lastMarker != "" && s.lastMarker != t.id:
 		slog.Info("ignoring stale stop", "marker", s.lastMarker, "turn", t.id)
 	default:

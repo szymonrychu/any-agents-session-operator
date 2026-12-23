@@ -236,6 +236,9 @@ spec:
             {{- else }}
             - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
+            {{- with $s.pull }}
+            - --session-pull-secret={{ .name }}
+            {{- end }}
             {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
             {{- if ne (toString $value) "" }}
             - --{{ $flag }}={{ $value }}
