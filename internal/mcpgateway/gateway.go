@@ -113,6 +113,8 @@ type call struct {
 	server *v1alpha1.AgentMcpServer
 }
 
+var errNotAllowed = errors.New("the tool is not allowed")
+
 type refusal struct {
 	status int
 	text   string
@@ -198,7 +200,11 @@ func (g *Gateway) policy(ctx context.Context, c call) (policy, error) {
 	if err := g.kube.Get(ctx, types.NamespacedName{Namespace: ns, Name: c.server.Name}, &server); err != nil {
 		return policy{}, fmt.Errorf("reading the server: %w", err)
 	}
-	return newPolicy(ref, overrides, server.Status.Tools), nil
+	known := server.Status.Tools
+	if known == nil && server.Status.LastDiscovered != nil {
+		known = []string{}
+	}
+	return newPolicy(ref, overrides, known), nil
 }
 
 // ServeHTTP serves Path plus a server name. Nothing is cleaned or redirected: any other path is
@@ -251,6 +257,9 @@ type exchange struct {
 	rpc    string // the JSON-RPC method, empty on GET, DELETE and for answers of the agent
 	id     any
 	tool   string // the server tool of a tools/call
+	asked  string // and the name the agent gave it
+	// check runs right before the request is sent.
+	check func() error
 }
 
 // protocolHeaders are the headers of the agent a server gets.
@@ -373,7 +382,19 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 			g.rejected(w, r, m.method, m.id, codeParams, "tool not allowed: "+name)
 			return
 		}
-		m.params["name"], name, x.tool = tool, tool, tool
+		asked := name
+		m.params["name"], name, x.tool, x.asked = tool, tool, tool, asked
+		// A login can take long, and the lists may change meanwhile.
+		x.check = func() error {
+			p, err := g.policy(r.Context(), c)
+			if err != nil {
+				return err
+			}
+			if now, ok := p.call(asked); !ok || now != tool {
+				return errNotAllowed
+			}
+			return nil
+		}
 		// A tool with x-mcp-header mirrors arguments into these.
 		for k, v := range r.Header {
 			if strings.HasPrefix(k, "Mcp-Param-") {
@@ -443,7 +464,12 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 		w.Header().Set("Content-Type", "application/json")
 		write(w, status, errorMessage(x.id, codeInternal, text))
 	}
-	resp, err := g.send(ctx, c.server, x.method, x.header, x.body)
+	resp, err := g.send(ctx, c.server, x.method, x.header, x.body, x.check)
+	if errors.Is(err, errNotAllowed) {
+		result = "refused"
+		write(w, http.StatusOK, errorMessage(x.id, codeParams, "tool not allowed: "+x.asked))
+		return
+	}
 	if err != nil {
 		slog.Warn("no answer", "namespace", c.claims.Namespace, "server", c.server.Name, "err", err)
 		text := "the MCP server cannot be reached"

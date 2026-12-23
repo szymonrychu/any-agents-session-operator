@@ -2,11 +2,13 @@ package mcpgateway
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -283,12 +285,13 @@ func TestPolicy(t *testing.T) {
 			calls: map[string]string{"x": "a", "a": "", "A": "", "X": ""}},
 		"rename of a denied tool": {ref: v1alpha1.McpServerRef{DeniedTools: []v1alpha1.ToolName{"a"}}, overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x")},
 			calls: map[string]string{"x": "", "a": ""}},
-		"name in use":         {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "b")}, known: known, calls: map[string]string{"a": "", "b": "b"}},
-		"two for one tool":    {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x"), spec("a", "y")}, known: known, calls: map[string]string{"a": "", "x": "", "y": "", "b": "b"}},
-		"one name for two":    {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x"), spec("b", "x")}, known: known, calls: map[string]string{"a": "", "b": "", "x": "", "c": "c"}},
-		"swap":                {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "b"), spec("b", "a")}, calls: map[string]string{"a": "", "b": ""}},
-		"description only":    {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "")}, known: known, calls: map[string]string{"a": "a"}},
-		"unknown, not listed": {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x")}, calls: map[string]string{"x": "a", "a": ""}},
+		"name in use":             {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "b")}, known: known, calls: map[string]string{"a": "", "b": "b"}},
+		"two for one tool":        {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x"), spec("a", "y")}, known: known, calls: map[string]string{"a": "", "x": "", "y": "", "b": "b"}},
+		"one name for two":        {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x"), spec("b", "x")}, known: known, calls: map[string]string{"a": "", "b": "", "x": "", "c": "c"}},
+		"swap":                    {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "b"), spec("b", "a")}, calls: map[string]string{"a": "", "b": ""}},
+		"description only":        {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "")}, known: known, calls: map[string]string{"a": "a"}},
+		"a tool the server lacks": {overrides: []v1alpha1.McpToolOverrideSpec{spec("gone", "x")}, known: known, calls: map[string]string{"x": "", "gone": "", "a": "a"}},
+		"unknown, not listed":     {overrides: []v1alpha1.McpToolOverrideSpec{spec("a", "x")}, calls: map[string]string{"x": "a", "a": ""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPolicy(c.ref, c.overrides, c.known)
@@ -302,5 +305,49 @@ func TestPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// slowSecrets holds every read back until released.
+type slowSecrets struct {
+	client.Client
+	in, release chan struct{}
+	once        sync.Once
+}
+
+func (s *slowSecrets) Get(ctx context.Context, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	s.once.Do(func() { close(s.in) })
+	<-s.release
+	return s.Client.Get(ctx, k, o, opts...)
+}
+
+func TestDeniedWhileTheLoginWaits(t *testing.T) {
+	h := newHarness(t)
+	in, release := make(chan struct{}), make(chan struct{})
+	h.update("notes", &v1alpha1.AgentMcpServer{}, func(o client.Object) {
+		s := o.(*v1alpha1.AgentMcpServer)
+		s.Spec.Headers = append(s.Spec.Headers, v1alpha1.McpHeader{Name: "X-Key", SecretRef: ref("token")})
+	}, false)
+	h.gateway.logins.kube = &slowSecrets{Client: fakeKube(t, adminSecret("sessions")), in: in, release: release}
+	done := make(chan response)
+	go func() { done <- h.post(toolCall("items")) }()
+	<-in
+	h.update("helper", &v1alpha1.Agent{}, func(o client.Object) {
+		o.(*v1alpha1.Agent).Spec.McpServerRefs[0].DeniedTools = []v1alpha1.ToolName{"list_items"}
+	}, false)
+	close(release)
+	if res := <-done; !strings.Contains(res.body, "tool not allowed") || len(h.requests()) != 0 {
+		t.Errorf("%s, %d requests", res.body, len(h.requests()))
+	}
+}
+
+func TestConfiguredHeaderWins(t *testing.T) {
+	h := newHarness(t)
+	h.update("notes", &v1alpha1.AgentMcpServer{}, func(o client.Object) {
+		o.(*v1alpha1.AgentMcpServer).Spec.Headers = []v1alpha1.McpHeader{{Name: "Mcp-Param-Region", Value: "configured"}}
+	}, false)
+	h.post(toolCall("items"), "Mcp-Param-Region", "asked")
+	if got := h.requests(); len(got) != 1 || got[0].header.Get("Mcp-Param-Region") != "configured" {
+		t.Errorf("%+v", got)
 	}
 }

@@ -29,7 +29,7 @@ type policy struct {
 }
 
 // newPolicy of ref, with the overrides of the Agent for that server and the tools the server
-// listed last.
+// listed last, nil while it never listed any.
 func newPolicy(ref v1alpha1.McpServerRef, overrides []v1alpha1.McpToolOverrideSpec, known []string) policy {
 	p := policy{
 		denied: map[string]bool{}, blocked: map[string]bool{}, reserved: map[string]bool{},
@@ -51,7 +51,7 @@ func newPolicy(ref v1alpha1.McpServerRef, overrides []v1alpha1.McpToolOverrideSp
 			name = tool
 		}
 		lowTool, lowName := strings.ToLower(tool), strings.ToLower(name)
-		if why != "" {
+		if why != "" || (known != nil && !slices.Contains(known, tool)) {
 			p.blocked[lowTool] = true
 			if !slices.Contains(known, name) {
 				p.reserved[lowName] = true

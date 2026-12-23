@@ -144,7 +144,7 @@ func gatewayOn(t *testing.T, kube client.Client, p *idp, c *clock) *Gateway {
 
 // ping sends one request and returns the status the server answered.
 func ping(g *Gateway, s *v1alpha1.AgentMcpServer) (int, error) {
-	resp, err := g.send(context.Background(), s, http.MethodPost, http.Header{}, []byte(`{}`))
+	resp, err := g.send(context.Background(), s, http.MethodPost, http.Header{}, []byte(`{}`), nil)
 	if err != nil {
 		return 0, err
 	}

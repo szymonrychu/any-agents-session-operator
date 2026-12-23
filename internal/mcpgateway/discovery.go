@@ -460,7 +460,7 @@ func (c *mcpClient) post(ctx context.Context, message map[string]any, method str
 	header.Set("Content-Type", "application/json")
 	header.Set("Accept", "application/json, text/event-stream")
 	header.Set("Mcp-Method", method)
-	return c.g.send(ctx, c.server, http.MethodPost, header, body)
+	return c.g.send(ctx, c.server, http.MethodPost, header, body, nil)
 }
 
 func closeBody(resp *http.Response) {
@@ -485,7 +485,7 @@ func (c *mcpClient) notify(ctx context.Context, method string) error {
 func (c *mcpClient) end(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, clientTimeout)
 	defer cancel()
-	resp, err := c.g.send(ctx, c.server, http.MethodDelete, c.header, nil)
+	resp, err := c.g.send(ctx, c.server, http.MethodDelete, c.header, nil, nil)
 	if err != nil {
 		slog.Debug("ending the session failed", "server", c.server.Name, "err", err)
 		return

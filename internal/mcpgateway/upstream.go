@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -138,8 +139,9 @@ func newTransport(denied []netip.Prefix) *http.Transport {
 
 // send sends one HTTP request to a server, with its static headers and its login. header holds
 // the headers of the MCP protocol. Redirects are not followed. A 401 is the only answer after
-// which a request is sent again: the server has not run it.
-func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method string, header http.Header, body []byte) (*http.Response, error) {
+// which a request is sent again: the server has not run it. check, when given, may stop either.
+func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method string, header http.Header, body []byte,
+	check func() error) (*http.Response, error) {
 	address, err := serverURL(s, g.serviceNamespaces)
 	if err != nil {
 		return nil, err
@@ -147,6 +149,11 @@ func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method s
 	login, err := g.logins.headers(ctx, s, nil)
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := g.sendOnce(ctx, s, method, address, header, login, body)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized || len(login) == 0 {
@@ -162,6 +169,11 @@ func (g *Gateway) send(ctx context.Context, s *v1alpha1.AgentMcpServer, method s
 	}
 	if err := resp.Body.Close(); err != nil {
 		slog.Debug("closing the answer failed", "err", transportError(err))
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	return g.sendOnce(ctx, s, method, address, header, fresh, body)
 }
@@ -181,10 +193,15 @@ func (g *Gateway) sendOnce(ctx context.Context, s *v1alpha1.AgentMcpServer, meth
 			req.Header.Set(h.Name, h.Value)
 		}
 	}
-	for _, from := range []http.Header{login, header} {
-		for k, v := range from {
-			req.Header[http.CanonicalHeaderKey(k)] = v
+	for k, v := range login {
+		req.Header[http.CanonicalHeaderKey(k)] = v
+	}
+	for k, v := range header {
+		// A configured header wins over one that mirrors an argument of the agent.
+		if strings.HasPrefix(k, "Mcp-Param-") && req.Header[k] != nil {
+			continue
 		}
+		req.Header[http.CanonicalHeaderKey(k)] = v
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
