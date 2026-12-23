@@ -80,14 +80,14 @@ const (
 )
 
 type step struct {
-	Text     *string  `json:"text"`
+	Text *string `json:"text"`
 	// AfterStop writes the record of Text that many seconds after the Stop hook has returned.
-	AfterStop float64 `json:"after_stop"`
-	Thinking *string  `json:"thinking"`
-	Sleep    *float64 `json:"sleep"`
-	Print    *string  `json:"print"`
-	Exit     *int     `json:"exit"`
-	APIError *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
+	AfterStop float64  `json:"after_stop"`
+	Thinking  *string  `json:"thinking"`
+	Sleep     *float64 `json:"sleep"`
+	Print     *string  `json:"print"`
+	Exit      *int     `json:"exit"`
+	APIError  *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
 	// Background makes a tool step a background task running for that many seconds. It is listed
 	// in every Stop hook until then, and reports back with a task notification.
 	Background float64        `json:"background"`
