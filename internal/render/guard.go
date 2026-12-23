@@ -1,6 +1,7 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 )
 
 // operatorPaths of the agent container hold what the sandbox relies on.
@@ -29,11 +31,11 @@ func within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 
-func checkMountPath(field, p string) error {
+func checkMountPath(field, p string, reserved []string) error {
 	if !path.IsAbs(p) || path.Clean(p) != p {
 		return fmt.Errorf("%s: %q must be a clean absolute path", field, p)
 	}
-	for _, own := range operatorPaths {
+	for _, own := range reserved {
 		if within(p, own) || within(own, p) {
 			return fmt.Errorf("%s: %q would shadow %s of the operator", field, p, own)
 		}
@@ -41,66 +43,101 @@ func checkMountPath(field, p string) error {
 	return nil
 }
 
+// proxyPaths of the proxy hold its configuration, its CA and the tokens.
+var proxyPaths = []string{dirProxyConfig, caDir, dirCreds}
+
+// Limits of one Agent: the shell texts of the hooks share one ConfigMap.
+const (
+	maxHooks       = 16
+	maxShell       = 512 << 10
+	maxStopMessage = 16 << 10
+)
+
 // ValidateAgent refuses pod fields and environment that would weaken the sandbox.
 func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) error {
-	for i, e := range spec.Env {
+	if spec.Harness.Image == "" {
+		return errors.New("harness.image: required")
+	}
+	for i, e := range spec.Envs {
 		if reservedEnv(e.Name) {
-			return fmt.Errorf("env[%d].name: %s is set by the operator", i, e.Name)
+			return fmt.Errorf("envs[%d].name: %s is set by the operator", i, e.Name)
 		}
 	}
 	if _, err := managedSettings(spec.ClaudeSettings); err != nil {
 		return err
 	}
-	p := spec.Pod
-	for field, set := range map[string]bool{
-		"hostNetwork": p.HostNetwork, "hostPID": p.HostPID, "hostIPC": p.HostIPC,
-		"shareProcessNamespace": p.ShareProcessNamespace,
-	} {
-		if set {
-			return fmt.Errorf("pod.%s: not allowed", field)
-		}
-	}
-	if err := checkSecurityContext(p.SecurityContext); err != nil {
+	if err := checkSecurityContext(spec.Harness.SecurityContext); err != nil {
 		return err
 	}
-	if err := checkPodSecurityContext(p.PodSecurityContext); err != nil {
+	if err := checkPodSecurityContext(spec.SecurityContext); err != nil {
 		return err
 	}
-	for k := range p.Annotations {
+	for k := range spec.Annotations {
 		if !slices.ContainsFunc(annotationPrefixes, func(prefix string) bool { return strings.HasPrefix(k, prefix) }) {
-			return fmt.Errorf("pod.annotations: %s is not allowed, only %s", k, strings.Join(annotationPrefixes, " "))
+			return fmt.Errorf("annotations: %s is not allowed, only %s", k, strings.Join(annotationPrefixes, " "))
 		}
 	}
 	var volumes []string
-	for i, v := range p.Volumes {
+	for i, v := range spec.Volumes {
 		if v.HostPath != nil {
-			return fmt.Errorf("pod.volumes[%d].hostPath: not allowed", i)
+			return fmt.Errorf("volumes[%d].hostPath: not allowed", i)
 		}
 		if v.Projected != nil && slices.ContainsFunc(v.Projected.Sources, func(s corev1.VolumeProjection) bool { return s.ServiceAccountToken != nil }) {
-			return fmt.Errorf("pod.volumes[%d].projected.serviceAccountToken: not allowed", i)
+			return fmt.Errorf("volumes[%d].projected.serviceAccountToken: not allowed", i)
 		}
 		if reservedVolume(v.Name) {
-			return fmt.Errorf("pod.volumes[%d].name: %s is a volume of the operator", i, v.Name)
+			return fmt.Errorf("volumes[%d].name: %s is a volume of the operator", i, v.Name)
 		}
 		volumes = append(volumes, v.Name)
 	}
-	for i, m := range p.VolumeMounts {
-		if !slices.Contains(volumes, m.Name) {
-			return fmt.Errorf("pod.volumeMounts[%d].name: %s is not in pod.volumes", i, m.Name)
-		}
-		if err := checkMountPath(fmt.Sprintf("pod.volumeMounts[%d].mountPath", i), m.MountPath); err != nil {
-			return err
-		}
+	if err := checkMounts("volumeMounts", spec.VolumeMounts, volumes, operatorPaths); err != nil {
+		return err
+	}
+	if err := checkMounts("proxy.volumeMounts", spec.Proxy.VolumeMounts, volumes, proxyPaths); err != nil {
+		return err
 	}
 	// A pod with the operator's labels would pass the ingress rule of other sessions.
 	matches := 0
 	for k, v := range operatorLabels {
-		if p.Labels[k] == v {
+		if spec.Labels[k] == v {
 			matches++
 		}
 	}
 	if matches > 0 && matches == len(operatorLabels) {
-		return fmt.Errorf("pod.labels: these are the labels of the operator")
+		return errors.New("labels: these are the labels of the operator")
+	}
+	return checkHooks(spec)
+}
+
+func checkMounts(field string, mounts []corev1.VolumeMount, volumes, reserved []string) error {
+	for i, m := range mounts {
+		if !slices.Contains(volumes, m.Name) {
+			return fmt.Errorf("%s[%d].name: %s is not in volumes", field, i, m.Name)
+		}
+		if err := checkMountPath(fmt.Sprintf("%s[%d].mountPath", field, i), m.MountPath, reserved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkHooks(spec v1alpha1.AgentSpec) error {
+	shell := 0
+	for _, l := range hookLists(spec) {
+		if len(l.hooks) > maxHooks {
+			return fmt.Errorf("%s: more than %d hooks", l.field, maxHooks)
+		}
+		for i, h := range l.hooks {
+			if shell += len(h.Shell); shell > maxShell {
+				return fmt.Errorf("%s[%d].shell: the hooks hold more than %d bytes of shell", l.field, i, maxShell)
+			}
+		}
+	}
+	if len(spec.StopMessage) > maxStopMessage {
+		return fmt.Errorf("stopMessage: more than %d bytes", maxStopMessage)
+	}
+	if _, _, ok := session.SlashCommand(spec.StopMessage); ok {
+		return errors.New("stopMessage: must not be a slash command")
 	}
 	return nil
 }
@@ -134,7 +171,7 @@ func checkSecurityContext(c *corev1.SecurityContext) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("pod.securityContext.%s: not allowed", field)
+	return fmt.Errorf("harness.securityContext.%s: not allowed", field)
 }
 
 func checkPodSecurityContext(c *corev1.PodSecurityContext) error {
@@ -160,17 +197,17 @@ func checkPodSecurityContext(c *corev1.PodSecurityContext) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("pod.podSecurityContext.%s: not allowed", field)
+	return fmt.Errorf("securityContext.%s: not allowed", field)
 }
 
 func validateMounts(in Input) error {
 	paths := map[string]bool{}
-	for _, m := range in.Agent.Spec.Pod.VolumeMounts {
+	for _, m := range in.Agent.Spec.VolumeMounts {
 		paths[m.MountPath] = true
 	}
 	for i, m := range in.Session.Spec.Mounts {
 		field := fmt.Sprintf("mounts[%d].mountPath", i)
-		if err := checkMountPath(field, m.MountPath); err != nil {
+		if err := checkMountPath(field, m.MountPath, operatorPaths); err != nil {
 			return err
 		}
 		if paths[m.MountPath] {

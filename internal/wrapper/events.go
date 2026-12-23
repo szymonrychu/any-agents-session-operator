@@ -1,66 +1,38 @@
 package wrapper
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
-	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
 
 const (
-	ringEvents = 4096
-	ringBytes  = 16 << 20
-
-	eventBootFailed = "boot_failed"
-	eventExiting    = "exiting"
-	eventScript     = "script_finished"
-	eventReady      = "session_ready"
-	eventExited     = "exited" // the last one, with the reason and the exit code
-	eventConfirmed  = "message_confirmed"
-	eventTrimmed    = "transcript_trimmed"
+	ringEvents = 16384
+	ringBytes  = 64 << 20
 
 	// maxEventData keeps one event below the line limit of wrapperclient.
 	maxEventData = 768 << 10
-	cutText      = 32 << 10
 
 	timeFormat = "2006-01-02T15:04:05.000Z"
 )
 
-// Event is the data of one server-sent event; only the fields of its Type are set.
-type Event struct {
-	Seq             uint64                 `json:"seq"`  // the SSE id
-	Time            string                 `json:"time"` // UTC, set on publish
-	Type            string                 `json:"type"`
-	Script          string                 `json:"script,omitempty"`
-	TurnID          string                 `json:"turn_id,omitempty"`
-	Source          string                 `json:"source,omitempty"`
-	MessageID       string                 `json:"message_id,omitempty"`
-	ClaudeSessionID string                 `json:"claude_session_id,omitempty"`
-	Text            string                 `json:"text,omitempty"`
-	Reason          string                 `json:"reason,omitempty"`
-	ToolID          string                 `json:"tool_id,omitempty"`
-	ToolName        string                 `json:"tool_name,omitempty"`
-	Input           any                    `json:"input,omitempty"`
-	IsError         bool                   `json:"is_error,omitempty"`
-	Model           string                 `json:"model,omitempty"`
-	NewTurn         bool                   `json:"new_turn,omitempty"`
-	Usage           *transcript.TokenUsage `json:"usage,omitempty"`
-	ExitCode        *int                   `json:"exit_code,omitempty"`
-	Bytes           int64                  `json:"bytes,omitempty"`     // transcript_trimmed: how many were cut
-	Truncated       bool                   `json:"truncated,omitempty"` // too large: parts are left out
-}
-
-func wireEvent(e session.Event) Event {
-	out := Event{
-		Type: string(e.Type), TurnID: e.TurnID, Source: e.Source, MessageID: e.MessageID,
-		ClaudeSessionID: e.ClaudeSessionID, Text: e.Text, Reason: e.Reason, ToolID: e.ToolID,
-		ToolName: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
+func wireEvent(e session.Event) events.Event {
+	out := events.Event{
+		Type: e.Type, TurnID: e.TurnID, Source: e.Source, MessageID: e.MessageID,
+		ClaudeSessionID: e.ClaudeSessionID, Text: e.Text, Reason: e.Reason, ToolUseID: e.ToolID,
+		Name: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
+		AgentID: e.AgentID, ParentToolUseID: e.ParentToolUseID, ParentAgentID: e.ParentAgentID,
+		AgentType: e.AgentType, Description: e.Description, Depth: e.Depth, DurationMS: e.DurationMS,
+		Truncated: e.Truncated, Bytes: e.Bytes,
 	}
-	if e.Type == session.EventUsage {
+	if e.Type == events.AgentUsage {
 		out.Usage = &e.Usage
 	}
 	return out
@@ -68,7 +40,7 @@ func wireEvent(e session.Event) Event {
 
 type item struct {
 	id   uint64
-	kind string
+	kind events.Type
 	data []byte
 }
 
@@ -80,6 +52,7 @@ type broker struct {
 	max      int
 	maxBytes int
 	last     uint64
+	end      uint64        // seq of the run.ended event: nothing follows it
 	changed  chan struct{} // closed and replaced on every change
 	closed   bool
 }
@@ -88,23 +61,22 @@ func newBroker(max, maxBytes int) *broker {
 	return &broker{max: max, maxBytes: maxBytes, changed: make(chan struct{})}
 }
 
-func (b *broker) publish(e Event) {
+func (b *broker) publish(e events.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed || b.end > 0 {
 		return
 	}
 	e.Seq, e.Time = b.last+1, time.Now().UTC().Format(timeFormat)
-	data, err := json.Marshal(e)
-	if err == nil && len(data) > maxEventData {
-		e.Text, e.Reason, e.Input, e.Truncated = cut(e.Text), cut(e.Reason), nil, true
-		data, err = json.Marshal(e)
-	}
+	data, err := encodeBounded(e)
 	if err != nil {
 		slog.Error("event not encodable", "type", e.Type, "err", err)
 		return
 	}
 	b.last++
+	if e.Type == events.RunEnded {
+		b.end = b.last
+	}
 	b.items = append(b.items, item{id: b.last, kind: e.Type, data: data})
 	b.size += len(data)
 	for len(b.items) > 1 && (len(b.items) > b.max || b.size > b.maxBytes) {
@@ -114,11 +86,61 @@ func (b *broker) publish(e Event) {
 	b.wake()
 }
 
-func cut(text string) string {
-	if len(text) <= cutText {
-		return text
+// encodeBounded encodes e below maxEventData. One that is too large keeps the start of its
+// input, as a string of JSON, or else of its text.
+func encodeBounded(e events.Event) ([]byte, error) {
+	data, err := encode(e)
+	if err != nil || len(data) <= maxEventData {
+		return data, err
 	}
-	return strings.ToValidUTF8(text[:cutText], "")
+	e.Truncated = true
+	var input string
+	if e.Input != nil {
+		raw, err := encode(e.Input)
+		if err != nil {
+			return nil, err
+		}
+		input = string(raw)
+		e.Input = input
+		e.Bytes = max(e.Bytes, int64(len(input)))
+	} else {
+		e.Bytes = max(e.Bytes, int64(len(e.Text)))
+	}
+	fits := func() bool {
+		data, err = encode(e)
+		return err != nil || len(data) <= maxEventData
+	}
+	// longest sets the longest start of text that fits, found by the encoded size: an escape
+	// takes up to six bytes.
+	longest := func(text string, set func(string)) {
+		n := sort.Search(min(len(text), maxEventData), func(n int) bool {
+			set(strings.ToValidUTF8(text[:n+1], ""))
+			return !fits()
+		})
+		set(strings.ToValidUTF8(text[:n], ""))
+	}
+	if input != "" {
+		longest(input, func(v string) { e.Input = v })
+	}
+	if !fits() {
+		longest(e.Text, func(v string) { e.Text = v })
+	}
+	if !fits() {
+		longest(e.Reason, func(v string) { e.Reason = v })
+	}
+	fits()
+	return data, err
+}
+
+// encode is json.Marshal without HTML escaping, which would make code several times longer.
+func encode(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 func (b *broker) wake() {
@@ -133,6 +155,13 @@ func (b *broker) close() {
 		b.closed = true
 		b.wake()
 	}
+}
+
+// endSeq is the seq of the last event, 0 before it.
+func (b *broker) endSeq() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.end
 }
 
 func (b *broker) lastSeq() uint64 {

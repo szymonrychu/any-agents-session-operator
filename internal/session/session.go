@@ -15,12 +15,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/pty"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
@@ -44,7 +47,7 @@ type Lane string
 
 const (
 	// LaneRegular queues the message: Claude takes it at the next tool boundary (Enter).
-	LaneRegular Lane = "regular"
+	LaneRegular Lane = "next"
 	// LaneInterrupt hands it over now (Ctrl+Enter).
 	LaneInterrupt Lane = "interrupt"
 )
@@ -59,6 +62,10 @@ const (
 
 	// compactWait bounds a /compact, which reports nothing until it is done.
 	compactWait = 5 * time.Minute
+
+	subagentPoll = 500 * time.Millisecond
+	// maxConversations bounds the conversations of a run whose subagents are followed.
+	maxConversations = 32
 )
 
 // Errors returned by Submit, Deliver and Interrupt.
@@ -127,6 +134,8 @@ type Session struct {
 	ring *pty.Ring
 	disp *dispatcher
 	tail *transcript.Tailer
+	subs *transcript.Subagents
+	read atomic.Int64 // records and subagent states taken from the files
 
 	scanMu  sync.Mutex // guards the scanners
 	fatal   *pty.Scanner
@@ -149,8 +158,11 @@ type Session struct {
 	background       map[string]time.Time // unfinished background task -> first seen
 	pending          *pendingInterrupt
 	stopping         bool
-	command          [2]string // name and ref of a slash command typed as a turn, until recorded
-	seenUsage        map[string]bool
+	command          [2]string              // name and ref of a slash command typed as a turn, until recorded
+	conversations    []string               // ids of this run, the latest maxConversations
+	usage            map[string]*agentUsage // by agent id, "" for the main one
+	calls            map[[2]string]string   // agent and tool use id -> tool name of an open call
+	callOrder        [][2]string
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -174,9 +186,12 @@ func New(cfg Config) (*Session, error) {
 
 		background: map[string]time.Time{},
 		retired:    map[string]bool{},
-		seenUsage:  map[string]bool{},
-		done:       make(chan struct{}),
-		tailStop:   make(chan struct{}),
+
+		conversations: []string{cfg.SessionID},
+		usage:         map[string]*agentUsage{},
+		calls:         map[[2]string]string{},
+		done:          make(chan struct{}),
+		tailStop:      make(chan struct{}),
 	}
 	if cfg.Hooks != nil {
 		cfg.Hooks.Handle(hooks.SessionStart, s.onSessionStart)
@@ -269,15 +284,77 @@ func (s *Session) Start(ctx context.Context) error {
 	tail := transcript.NewTailer(transcript.TailerOptions{
 		Path:     s.transcriptPath,
 		OnEvents: s.onTranscript,
-		Poll:     s.cfg.Timings.TranscriptPoll,
 		Redactor: s.cfg.Redactor,
 		FromEnd:  s.transcriptPath() != "", // a resumed session's history is not ours
 	})
+	subs := transcript.NewSubagents(transcript.SubagentOptions{
+		Dirs:     s.SubagentDirs,
+		OnEvents: s.onTranscript,
+		Redactor: s.cfg.Redactor,
+		FromEnd:  s.transcriptPath() != "",
+	})
+	subs.Flush() // what is there before claude runs is history
 	s.mu.Lock()
-	s.tail = tail
+	s.tail, s.subs = tail, subs
 	s.mu.Unlock()
-	go tail.Run(s.tailStop)
+	go s.follow(tail, subs)
 	return s.boot(ctx)
+}
+
+// follow reads the main transcript and the subagents' files until the session ends.
+func (s *Session) follow(tail *transcript.Tailer, subs *transcript.Subagents) {
+	tick := time.NewTicker(s.cfg.Timings.TranscriptPoll)
+	defer tick.Stop()
+	var last time.Time
+	for {
+		tail.Flush()
+		if time.Since(last) >= subagentPoll {
+			subs.Flush()
+			last = time.Now()
+		}
+		select {
+		case <-s.tailStop:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// drain reads what is left once claude has ended, until nothing new comes. Who still writes
+// cannot hold the closing: it takes at most KillGrace.
+func (s *Session) drain() {
+	s.mu.Lock()
+	tail, subs := s.tail, s.subs
+	s.mu.Unlock()
+	if tail == nil {
+		return
+	}
+	for deadline := time.Now().Add(s.cfg.Timings.KillGrace); ; {
+		before := s.read.Load()
+		tail.Flush()
+		subs.Final()
+		if s.read.Load() == before || time.Now().After(deadline) {
+			break
+		}
+	}
+	s.mu.Lock()
+	s.closeAllUsageLocked()
+	s.mu.Unlock()
+}
+
+// SubagentDirs are where claude keeps the subagents of the conversations of this run.
+func (s *Session) SubagentDirs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirs := make([]string, len(s.conversations))
+	for i, id := range s.conversations {
+		dirs[i] = filepath.Join(s.conversationDir(id), "subagents")
+	}
+	return dirs
+}
+
+func (s *Session) conversationDir(id string) string {
+	return filepath.Join(s.cfg.ConfigDir, "projects", s.cfg.ProjectDirName, id)
 }
 
 // boot launches claude (a relaunch once when it never gets ready) and waits for ready.
@@ -314,7 +391,7 @@ func (s *Session) boot(ctx context.Context) error {
 			if s.cur != nil {
 				s.state = StateBusy
 			}
-			s.emit(Event{Type: EventSessionStarted, ClaudeSessionID: s.knownSID()})
+			s.emit(Event{Type: events.SessionStarted, ClaudeSessionID: s.knownSID()})
 			s.mu.Unlock()
 			return nil
 		}
@@ -334,8 +411,15 @@ func (s *Session) die(reason string) {
 		s.mu.Unlock()
 		return
 	}
+	s.mu.Unlock()
+	s.drain()
+	s.mu.Lock()
+	if s.stopping { // Stop took over meanwhile
+		s.mu.Unlock()
+		return
+	}
 	s.state = StateDead
-	s.emit(Event{Type: EventSessionDead, Reason: reason})
+	s.emit(Event{Type: events.SessionDead, Reason: reason})
 	s.mu.Unlock()
 	s.finish()
 	s.release()
@@ -508,7 +592,7 @@ func (s *Session) onExit(gen int, code int) {
 		s.mu.Unlock()
 		return // a booting claude is seen by bootWait
 	}
-	slog.Warn("claude exited unexpectedly", "code", code, "tail", s.Tail(300))
+	slog.Warn("claude exited unexpectedly", "code", code)
 	if t := s.cur; t != nil {
 		s.endTurnLocked(t, outFailed, "", "claude_exited")
 	}
@@ -516,8 +600,9 @@ func (s *Session) onExit(gen int, code int) {
 	proc := s.proc
 	if s.restarts >= s.cfg.MaxRestarts {
 		s.state = StateDead
-		s.emit(Event{Type: EventSessionDead, Reason: "claude_exited"})
 		s.mu.Unlock()
+		s.drain()
+		s.emit(Event{Type: events.SessionDead, Reason: "claude_exited"})
 		s.finish()
 		s.release()
 		go proc.Close(time.Second) // leftover members of the process group
@@ -546,11 +631,15 @@ func (s *Session) onSessionStart(_ context.Context, p hooks.Payload) error {
 	}
 	changed := p.SessionID != s.knownSID()
 	s.claudeSID = p.SessionID
+	if changed && !slices.Contains(s.conversations, p.SessionID) && uuidLike.MatchString(p.SessionID) {
+		s.conversations = append(s.conversations, p.SessionID)
+		s.conversations = s.conversations[max(0, len(s.conversations)-maxConversations):]
+	}
 	if s.state != StateReady && s.state != StateBusy {
 		return nil
 	}
 	if changed {
-		s.emit(Event{Type: EventSessionChanged, ClaudeSessionID: p.SessionID})
+		s.emit(Event{Type: events.SessionChanged, ClaudeSessionID: p.SessionID})
 	}
 	if t := s.cur; t != nil && t.command != "" && (p.Source == "clear" || p.Source == "compact" && t.command == "compact") {
 		s.endTurnLocked(t, outCompleted, "", "")
@@ -589,7 +678,7 @@ func (s *Session) blockedLocked(ids []string) {
 			m.dropped = true
 			delete(s.queued, id)
 			s.retired[id] = true
-			s.emit(Event{Type: EventMessageDropped, MessageID: id, TurnID: m.turn.id, Reason: "input_mismatch"})
+			s.emit(Event{Type: events.MessageDropped, MessageID: id, TurnID: m.turn.id, Reason: "input_mismatch"})
 		}
 	}
 	t := s.cur
@@ -690,7 +779,7 @@ func (s *Session) stoppedTurnLocked(p hooks.Payload) *turn {
 	switch {
 	case t == nil:
 	case p.SessionID != "" && p.SessionID != s.knownSID():
-		slog.Info("ignoring stop of another session", "session", p.SessionID)
+		slog.Info("ignoring stop of another session", "claude_session", p.SessionID)
 	case s.lastMarker != "" && s.lastMarker != t.id:
 		slog.Info("ignoring stale stop", "marker", s.lastMarker, "turn", t.id)
 	default:
@@ -732,65 +821,64 @@ func (s *Session) onInterrupt(_ context.Context, p hooks.Payload) error {
 
 // --- transcript ---
 
-func (s *Session) onTranscript(events []transcript.Event) {
-	for _, ev := range events {
-		if ev.Sidechain {
-			continue
+func (s *Session) onTranscript(records []transcript.Event) {
+	for _, ev := range records {
+		s.read.Add(1)
+		if ev.Kind == transcript.ToolResult {
+			s.wholeOutput(&ev)
 		}
 		s.mu.Lock()
-		switch ev.Kind {
-		case transcript.AssistantText, transcript.Thinking, transcript.ToolUse:
-			// Claude speaks with no turn running: it started one itself. A record older than
-			// the last turn's end is only that turn's late line.
-			if s.cur == nil && ev.Time.After(s.idleSince) {
-				s.startSelfTurnLocked()
-			}
-			if s.cur != nil {
-				s.answeredLocked(s.cur)
-			}
-		}
-		t := s.cur
-		switch ev.Kind {
-		case transcript.UserPrompt:
-			if ev.TurnMarker != "" {
-				s.lastMarker = ev.TurnMarker
-			}
-			s.markersReadLocked(ev.Text)
-			s.messageReadLocked(ev.MessageMarker)
-		case transcript.AssistantText:
-			if t != nil {
-				t.lastText = ev.Text
-				s.emit(Event{Type: EventAssistantText, TurnID: t.id, Text: ev.Text, Model: ev.Model})
-			}
-		case transcript.ToolUse:
-			if t != nil {
-				s.emit(Event{Type: EventToolCall, TurnID: t.id, ToolID: ev.ToolID, ToolName: ev.ToolName, Input: ev.Input})
-			}
-		case transcript.ToolResult:
-			s.dialogOpen = false
-			if t != nil {
-				s.emit(Event{Type: EventToolResult, TurnID: t.id, ToolID: ev.ToolID, IsError: ev.IsError, Text: ev.Text})
-			}
-		case transcript.UsageEvent:
-			if t != nil && !s.seenUsage[ev.MessageID] {
-				s.seenUsage[ev.MessageID] = true
-				s.emit(Event{Type: EventUsage, TurnID: t.id, MessageID: ev.MessageID, Model: ev.Model, Usage: ev.Usage})
-			}
-		case transcript.Interrupted:
-			s.dialogOpen = false
-			// A line written late belongs to a turn that already ended.
-			if s.cur == nil || ev.Time.IsZero() || !ev.Time.Before(s.cur.started.Truncate(time.Millisecond)) {
-				s.onInterruptLineLocked()
-			}
+		// Records of subagents and those claude wrote itself are logged and nothing else.
+		if ev.Sidechain || ev.Meta {
+			s.logLocked(ev)
+		} else {
+			s.recordLocked(ev)
 		}
 		s.mu.Unlock()
 	}
 }
 
+// recordLocked lets a record of the main conversation act on the turn, then logs it.
+func (s *Session) recordLocked(ev transcript.Event) {
+	switch ev.Kind {
+	case transcript.AssistantText, transcript.Thinking, transcript.ToolUse:
+		// Claude speaks with no turn running: it started one itself. A record older than
+		// the last turn's end is only that turn's late line.
+		if s.cur == nil && ev.Time.After(s.idleSince) {
+			s.startSelfTurnLocked()
+		}
+		if s.cur != nil {
+			s.answeredLocked(s.cur)
+		}
+	}
+	switch ev.Kind {
+	case transcript.UserPrompt:
+		if ev.TurnMarker != "" {
+			s.lastMarker = ev.TurnMarker
+		}
+		s.markersReadLocked(ev)
+		s.messageReadLocked(ev.MessageMarker)
+	case transcript.AssistantText:
+		if s.cur != nil {
+			s.cur.lastText = ev.Text
+		}
+	case transcript.ToolResult:
+		s.dialogOpen = false
+	}
+	s.logLocked(ev)
+	if ev.Kind == transcript.Interrupted {
+		s.dialogOpen = false
+		// A line written late belongs to a turn that already ended.
+		if s.cur == nil || ev.Time.IsZero() || !ev.Time.Before(s.cur.started.Truncate(time.Millisecond)) {
+			s.onInterruptLineLocked()
+		}
+	}
+}
+
 // markersReadLocked reports what a recorded prompt holds.
-func (s *Session) markersReadLocked(text string) {
-	ids := transcript.MarkerIDs(text)
-	if name, ref := s.command[0], s.command[1]; ref != "" && strings.Contains(text, "<command-name>/"+name+"</command-name>") {
+func (s *Session) markersReadLocked(ev transcript.Event) {
+	ids := ev.MarkerIDs
+	if name, ref := s.command[0], s.command[1]; ref != "" && strings.Contains(ev.Text, "<command-name>/"+name+"</command-name>") {
 		ids, s.command = append(ids, ref), [2]string{}
 	}
 	var turnID string
@@ -816,15 +904,15 @@ func (s *Session) messageReadLocked(id string) {
 		m.delivered = true
 		delete(s.queued, id)
 		s.cur.messages = append(s.cur.messages, id)
-		s.emit(Event{Type: EventMessageDelivered, MessageID: m.id, TurnID: s.cur.id})
+		s.emit(Event{Type: events.MessageDelivered, MessageID: m.id, TurnID: s.cur.id})
 	case s.state == StateReady:
 		m.delivered = true
 		delete(s.queued, id)
 		t := s.startTurnLocked(m.text)
 		t.messages = append(t.messages, id)
 		s.lastMarker = t.id // the Stop of this turn names it by this marker
-		s.emit(Event{Type: EventMessageDelivered, MessageID: m.id, TurnID: t.id, NewTurn: true})
-		s.emit(Event{Type: EventTurnStarted, TurnID: t.id, Text: m.text, Source: SourceUser})
+		s.emit(Event{Type: events.MessageDelivered, MessageID: m.id, TurnID: t.id, NewTurn: true})
+		s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Source: SourceUser})
 	}
 }
 
@@ -872,7 +960,7 @@ func (s *Session) endTurnLocked(t *turn, how outcome, final, reason string) {
 		s.state = StateReady
 	}
 	s.dialogOpen = false
-	s.seenUsage = map[string]bool{}
+	s.closeUsageLocked("", "")
 	dropReason := "not_delivered"
 	if reason == "claude_exited" || reason == "session_stopped" {
 		dropReason = reason
@@ -882,17 +970,18 @@ func (s *Session) endTurnLocked(t *turn, how outcome, final, reason string) {
 			m.dropped = true
 			delete(s.queued, id)
 			s.retired[id] = true
-			s.emit(Event{Type: EventMessageDropped, MessageID: m.id, TurnID: m.turn.id, Reason: dropReason})
+			s.emit(Event{Type: events.MessageDropped, MessageID: m.id, TurnID: m.turn.id, Reason: dropReason})
 		}
 	}
+	took := time.Since(t.started).Milliseconds()
+	end := Event{Type: events.TurnFailed, TurnID: t.id, Reason: reason, DurationMS: &took}
 	switch how {
 	case outCompleted:
-		s.emit(Event{Type: EventTurnCompleted, TurnID: t.id, Text: final})
+		end = Event{Type: events.TurnCompleted, TurnID: t.id, Text: final, DurationMS: &took}
 	case outInterrupted:
-		s.emit(Event{Type: EventTurnInterrupted, TurnID: t.id})
-	default:
-		s.emit(Event{Type: EventTurnFailed, TurnID: t.id, Reason: reason})
+		end = Event{Type: events.TurnInterrupted, TurnID: t.id, DurationMS: &took}
 	}
+	s.emit(end)
 }
 
 // dropMessagesLocked gives up on every message not read yet and emits their events.
@@ -900,7 +989,7 @@ func (s *Session) dropMessagesLocked(reason string) {
 	for id, m := range s.queued {
 		if !m.delivered && !m.dropped {
 			m.dropped = true
-			s.emit(Event{Type: EventMessageDropped, MessageID: m.id, TurnID: m.turn.id, Reason: reason})
+			s.emit(Event{Type: events.MessageDropped, MessageID: m.id, TurnID: m.turn.id, Reason: reason})
 		}
 		delete(s.queued, id)
 	}
@@ -913,7 +1002,7 @@ func (s *Session) startSelfTurnLocked() {
 	}
 	t := s.startTurnLocked("")
 	s.lastMarker = t.id // its prompt carries no marker: keeps its Stop from looking stale
-	s.emit(Event{Type: EventTurnStarted, TurnID: t.id, Source: SourceSelf})
+	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Source: SourceSelf})
 }
 
 func (s *Session) answeredLocked(t *turn) {
@@ -973,9 +1062,17 @@ func (s *Session) beginTurn(text, ref string) (*turn, error) {
 		s.command = [2]string{name, ref}
 		s.lastMarker = t.id // no marker is typed: it would become the command's argument
 	}
-	s.emit(Event{Type: EventTurnStarted, TurnID: t.id, Text: text, Source: SourceUser})
+	// Claude may not record a slash command: only then does the turn carry the text.
+	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: SourceUser})
 	s.mu.Unlock()
 	return t, nil
+}
+
+func (t *turn) commandText() string {
+	if t.command == "" {
+		return ""
+	}
+	return t.text
 }
 
 // startTurnLocked makes a new turn for text the running one.
@@ -1041,7 +1138,7 @@ type Delivery struct {
 
 // Deliver types text into the running turn. On the regular lane Claude queues it to the next tool
 // boundary, on the interrupt lane it hands it over now. Delivery is confirmed later by
-// EventMessageDelivered, or EventMessageDropped when the turn ends first. On a ready session with
+// events.MessageDelivered, or events.MessageDropped when the turn ends first. On a ready session with
 // no turn the text starts a new one. A real dialog (permission prompt, question, usage limit)
 // refuses delivery with ErrDialogOpen.
 func (s *Session) Deliver(text string, lane Lane) (Delivery, error) {
@@ -1131,7 +1228,7 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		s.mu.Lock()
 		s.menuAhead = true
 		s.mu.Unlock()
-		s.emit(Event{Type: EventMessageQueued, MessageID: m.id, TurnID: t.id})
+		s.emit(Event{Type: events.MessageQueued, MessageID: m.id, TurnID: t.id, Text: text})
 	}
 	return Delivery{TurnID: t.id, MessageID: m.id, Queued: command}, nil
 }
@@ -1189,7 +1286,14 @@ func (s *Session) interrupt(ctx context.Context, t *turn, how outcome, reason st
 	return nil
 }
 
-// Stop ends the running turn (failed, session_stopped), closes claude and stops the session.
+// DialogOpen reports whether a real dialog holds the running turn: nothing may be typed.
+func (s *Session) DialogOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialogOpen
+}
+
+// Stop closes claude, ends the running turn (failed, session_stopped) and stops the session.
 func (s *Session) Stop() {
 	s.flushTranscript()
 	s.mu.Lock()
@@ -1200,17 +1304,18 @@ func (s *Session) Stop() {
 	}
 	s.stopping = true
 	s.state = StateStopping
+	proc := s.proc
+	s.mu.Unlock()
+	if proc != nil {
+		proc.Close(s.cfg.Timings.KillGrace)
+	}
+	s.tailOnce.Do(func() { close(s.tailStop) })
+	s.drain() // what claude wrote while it ended
+	s.mu.Lock()
 	if t := s.cur; t != nil {
 		s.endTurnLocked(t, outFailed, "", "session_stopped")
 	}
 	s.dropMessagesLocked("session_stopped")
-	proc := s.proc
-	s.mu.Unlock()
-	s.tailOnce.Do(func() { close(s.tailStop) })
-	if proc != nil {
-		proc.Close(s.cfg.Timings.KillGrace)
-	}
-	s.mu.Lock()
 	s.state = StateStopped
 	s.mu.Unlock()
 	s.finish()

@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -43,12 +44,18 @@ func goldenInput() render.Input {
 			Spec:       v1alpha1.SessionSpec{AgentRef: "a"},
 		},
 		Agent: &v1alpha1.Agent{Spec: v1alpha1.AgentSpec{
-			Image: "img:1",
-			Env:   []v1alpha1.EnvVar{{Name: "CLAUDE_CODE_OAUTH_TOKEN", Value: "placeholder"}},
-			Pod: v1alpha1.PodOverrides{
-				NodeSelector:     map[string]string{"example.com/sessions": "true"},
-				ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry-credentials"}},
-			},
+			Harness:          v1alpha1.Harness{Image: "img:1"},
+			Envs:             []corev1.EnvVar{{Name: "CLAUDE_CODE_OAUTH_TOKEN", Value: "placeholder"}},
+			NodeSelector:     map[string]string{"example.com/sessions": "true"},
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry-credentials"}},
+			InitContainers:   []corev1.Container{{Name: "fetch", Image: "tools:1", Command: []string{"fetch"}}},
+			SidecarContainers: []corev1.Container{{
+				Name: "database", Image: "db:1", Ports: []corev1.ContainerPort{{ContainerPort: 5432}},
+			}},
+			StartHooks:  []v1alpha1.Hook{{Name: "clone", Shell: "git clone x"}},
+			ResumeHooks: []v1alpha1.Hook{{Name: "pull", ConfigMapRef: &v1alpha1.ConfigMapKeyRef{Name: "shared-hooks", Key: "pull.sh"}}},
+			StopHooks:   []v1alpha1.Hook{{Name: "push", Shell: "#!/bin/bash\ngit push"}},
+			StopMessage: "Wrap up.",
 		}},
 		MCPServers: []*v1alpha1.AgentMcpServer{{
 			ObjectMeta: metav1.ObjectMeta{Name: "docs"},
@@ -182,9 +189,22 @@ func TestPodMatchesGolden(t *testing.T) {
 	same(t, "imagePullSecrets", g.ImagePullSecrets, w.ImagePullSecrets)
 	same(t, "podSecurityContext", g.SecurityContext, w.SecurityContext)
 
-	if len(g.InitContainers) != 1 || len(g.Containers) != 1 {
+	if len(g.InitContainers) != 3 || len(g.Containers) != 1 {
 		t.Fatalf("containers: %d init, %d", len(g.InitContainers), len(g.Containers))
 	}
+	same(t, "own containers", g.InitContainers[1:], w.InitContainers[1:])
+	for _, v := range w.Volumes {
+		if v.Name == "agent-config" {
+			i := slices.IndexFunc(g.Volumes, func(o corev1.Volume) bool { return o.Name == v.Name })
+			if i < 0 {
+				t.Fatal("no agent-config volume")
+			}
+			same(t, "agent-config", g.Volumes[i], v)
+		}
+	}
+	files := mustRender(t, goldenInput()).AgentConfig.Data
+	same(t, "start hook", files["start-00-clone"], "git clone x")
+	same(t, "stop hook", files["stop-00-push"], "#!/bin/bash\ngit push")
 	gp, wp := g.InitContainers[0], w.InitContainers[0]
 	for _, c := range []struct{ got, want corev1.Container }{{gp, wp}, {g.Containers[0], w.Containers[0]}} {
 		same(t, c.want.Name+" name", c.got.Name, c.want.Name)
@@ -192,8 +212,8 @@ func TestPodMatchesGolden(t *testing.T) {
 		same(t, c.want.Name+" resources", c.got.Resources, c.want.Resources)
 		want := mounts(w, c.want)
 		if c.want.Name == "agent" {
-			// The settings, MCP list and scripts are what the operator adds.
-			want = append(want, "configMap /etc/aaso ro", "configMap /etc/claude-code ro")
+			// The settings are what the operator adds.
+			want = append(want, "configMap /etc/claude-code ro")
 			sort.Strings(want)
 		}
 		same(t, c.want.Name+" mounts", mounts(g, c.got), want)
@@ -207,7 +227,8 @@ func TestPodMatchesGolden(t *testing.T) {
 	same(t, "agent ports", []int32{ga.Ports[0].ContainerPort}, []int32{wa.Ports[0].ContainerPort})
 	same(t, "agent probe", ga.ReadinessProbe.ProbeHandler, wa.ReadinessProbe.ProbeHandler)
 	names := []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
-		"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "CLAUDE_CODE_OAUTH_TOKEN"}
+		"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "CLAUDE_CODE_OAUTH_TOKEN",
+		"WRAPPER_HOOK_DIR", "WRAPPER_STOP_MESSAGE", "WRAPPER_STOP_GRACE"}
 	same(t, "agent env", env(ga, names...), env(wa, names...))
 }
 
@@ -379,49 +400,52 @@ func TestCA(t *testing.T) {
 
 func TestGuardrails(t *testing.T) {
 	yes, no, root, proxy := true, false, int64(0), int64(65531)
-	pod := func(f func(p *v1alpha1.PodOverrides)) func(in *render.Input) {
-		return func(in *render.Input) { f(&in.Agent.Spec.Pod) }
+	agent := func(f func(a *v1alpha1.AgentSpec)) func(in *render.Input) {
+		return func(in *render.Input) { f(&in.Agent.Spec) }
 	}
 	sc := func(c corev1.SecurityContext) func(in *render.Input) {
-		return pod(func(p *v1alpha1.PodOverrides) { p.SecurityContext = &c })
+		return agent(func(a *v1alpha1.AgentSpec) { a.Harness.SecurityContext = &c })
 	}
 	psc := func(c corev1.PodSecurityContext) func(in *render.Input) {
-		return pod(func(p *v1alpha1.PodOverrides) { p.PodSecurityContext = &c })
+		return agent(func(a *v1alpha1.AgentSpec) { a.SecurityContext = &c })
 	}
+	mine := []corev1.Volume{{Name: "mine", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	volumeMount := func(name, path string) func(in *render.Input) {
-		return pod(func(p *v1alpha1.PodOverrides) {
-			p.Volumes = []corev1.Volume{{Name: "mine", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
-			p.VolumeMounts = []corev1.VolumeMount{{Name: name, MountPath: path}}
+		return agent(func(a *v1alpha1.AgentSpec) {
+			a.Volumes, a.VolumeMounts = mine, []corev1.VolumeMount{{Name: name, MountPath: path}}
 		})
 	}
 	for field, mutate := range map[string]func(in *render.Input){
-		"securityContext.runAsUser":                sc(corev1.SecurityContext{RunAsUser: &root}),
-		"securityContext.runAsGroup":               sc(corev1.SecurityContext{RunAsGroup: &proxy}),
-		"securityContext.runAsNonRoot":             sc(corev1.SecurityContext{RunAsNonRoot: &no}),
-		"securityContext.privileged":               sc(corev1.SecurityContext{Privileged: &yes}),
-		"securityContext.capabilities.add":         sc(corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_RAW"}}}),
-		"securityContext.allowPrivilegeEscalation": sc(corev1.SecurityContext{AllowPrivilegeEscalation: &yes}),
-		"podSecurityContext.runAsUser":             psc(corev1.PodSecurityContext{RunAsUser: &proxy}),
-		"podSecurityContext.runAsGroup":            psc(corev1.PodSecurityContext{RunAsGroup: &proxy}),
-		"podSecurityContext.runAsNonRoot":          psc(corev1.PodSecurityContext{RunAsNonRoot: &no}),
-		"pod.hostNetwork":                          pod(func(p *v1alpha1.PodOverrides) { p.HostNetwork = true }),
-		"pod.hostPID":                              pod(func(p *v1alpha1.PodOverrides) { p.HostPID = true }),
-		"pod.hostIPC":                              pod(func(p *v1alpha1.PodOverrides) { p.HostIPC = true }),
-		"pod.shareProcessNamespace":                pod(func(p *v1alpha1.PodOverrides) { p.ShareProcessNamespace = true }),
-		"pod.volumes[0].hostPath": pod(func(p *v1alpha1.PodOverrides) {
-			p.Volumes = []corev1.Volume{{Name: "h", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
+		"harness.image":                                    agent(func(a *v1alpha1.AgentSpec) { a.Harness.Image = "" }),
+		"harness.securityContext.runAsUser":                sc(corev1.SecurityContext{RunAsUser: &root}),
+		"harness.securityContext.runAsGroup":               sc(corev1.SecurityContext{RunAsGroup: &proxy}),
+		"harness.securityContext.runAsNonRoot":             sc(corev1.SecurityContext{RunAsNonRoot: &no}),
+		"harness.securityContext.privileged":               sc(corev1.SecurityContext{Privileged: &yes}),
+		"harness.securityContext.capabilities.add":         sc(corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_RAW"}}}),
+		"harness.securityContext.allowPrivilegeEscalation": sc(corev1.SecurityContext{AllowPrivilegeEscalation: &yes}),
+		"securityContext.runAsUser":                        psc(corev1.PodSecurityContext{RunAsUser: &proxy}),
+		"securityContext.runAsGroup":                       psc(corev1.PodSecurityContext{RunAsGroup: &proxy}),
+		"securityContext.runAsNonRoot":                     psc(corev1.PodSecurityContext{RunAsNonRoot: &no}),
+		"volumes[0].hostPath": agent(func(a *v1alpha1.AgentSpec) {
+			a.Volumes = []corev1.Volume{{Name: "h", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 		}),
-		"pod.volumes[0].name": pod(func(p *v1alpha1.PodOverrides) {
-			p.Volumes = []corev1.Volume{{Name: "ca"}}
+		"volumes[0].name":           agent(func(a *v1alpha1.AgentSpec) { a.Volumes = []corev1.Volume{{Name: "ca"}} }),
+		"volumeMounts[0].name":      volumeMount("cred-0", "/x"),
+		"volumeMounts[0].mountPath": volumeMount("mine", "/etc/claude-code/managed-settings.d"),
+		"proxy.volumeMounts[0].mountPath": agent(func(a *v1alpha1.AgentSpec) {
+			a.Volumes, a.Proxy.VolumeMounts = mine, []corev1.VolumeMount{{Name: "mine", MountPath: "/creds/cred-0"}}
 		}),
-		"pod.volumeMounts[0].name":      volumeMount("cred-0", "/x"),
-		"pod.volumeMounts[0].mountPath": volumeMount("mine", "/etc/claude-code/managed-settings.d"),
 		"mounts[0].mountPath": func(in *render.Input) {
 			in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "m", MountPath: "/etc", ExistingClaim: "c"}}
 		},
-		"env[0].name": func(in *render.Input) {
-			in.Agent.Spec.Env = []v1alpha1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
-		},
+		"envs[0].name": agent(func(a *v1alpha1.AgentSpec) {
+			a.Envs = []corev1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
+		}),
+		"stopMessage": agent(func(a *v1alpha1.AgentSpec) { a.StopMessage = "/compact" }),
+		"stopHooks[0].shell": agent(func(a *v1alpha1.AgentSpec) {
+			a.StartHooks = []v1alpha1.Hook{{Name: "a", Shell: strings.Repeat("a", 256<<10)}}
+			a.StopHooks = []v1alpha1.Hook{{Name: "b", Shell: strings.Repeat("b", 256<<10+1)}}
+		}),
 	} {
 		t.Run(field, func(t *testing.T) {
 			in := goldenInput()
@@ -552,27 +576,64 @@ func TestMountTemplatesBecomePVCs(t *testing.T) {
 	}
 }
 
-func TestScriptsAreExecutable(t *testing.T) {
+func TestHooksKeepTheirOrder(t *testing.T) {
 	in := goldenInput()
-	in.Agent.Spec.Scripts = v1alpha1.Scripts{Start: "git clone x", Stop: "#!/bin/bash\ntrue"}
-	out := mustRender(t, in)
-	same(t, "start", out.AgentConfig.Data["start.sh"], "#!/bin/sh\ngit clone x")
-	same(t, "stop", out.AgentConfig.Data["stop.sh"], "#!/bin/bash\ntrue")
-	spec := out.Job.Spec.Template.Spec
-	paths := env(spec.Containers[0], "WRAPPER_SCRIPT_START", "WRAPPER_SCRIPT_RESUME", "WRAPPER_SCRIPT_STOP")
-	same(t, "env", paths, map[string]string{"WRAPPER_SCRIPT_START": "/etc/aaso/start.sh", "WRAPPER_SCRIPT_STOP": "/etc/aaso/stop.sh"})
-	for _, v := range spec.Volumes {
-		if v.Name == "agent-config" && (v.ConfigMap.DefaultMode == nil || *v.ConfigMap.DefaultMode&0o111 == 0) {
-			t.Error("the wrapper cannot execute the scripts")
+	var want []string
+	in.Agent.Spec.StartHooks = nil
+	for i := range 12 {
+		// Names that sort against the list order.
+		name := string(rune('z' - i))
+		in.Agent.Spec.StartHooks = append(in.Agent.Spec.StartHooks, v1alpha1.Hook{Name: name, Shell: "true"})
+		want = append(want, fmt.Sprintf("start-%02d-%s", i, name))
+	}
+	var got []string
+	for file := range mustRender(t, in).AgentConfig.Data {
+		if strings.HasPrefix(file, "start-") {
+			got = append(got, file)
 		}
 	}
+	slices.Sort(got)
+	same(t, "files", got, want)
+}
+
+func TestTheProxyKeepsTheOperatorsIdentity(t *testing.T) {
+	in := goldenInput()
+	root := int64(0)
+	in.ProxyImage = "flag:1"
+	in.Agent.Spec.Volumes = []corev1.Volume{{Name: "mine"}}
+	in.Agent.Spec.Proxy = v1alpha1.Proxy{
+		Image:           "own:1",
+		SecurityContext: &corev1.SecurityContext{RunAsUser: &root, AllowPrivilegeEscalation: new(true)},
+		Envs:            []corev1.EnvVar{{Name: "A", Value: "b"}},
+		VolumeMounts:    []corev1.VolumeMount{{Name: "mine", MountPath: "/mine"}},
+	}
+	got := mustRender(t, in).Job.Spec.Template.Spec.InitContainers[0]
+	want := mustRender(t, goldenInput()).Job.Spec.Template.Spec.InitContainers[0]
+	same(t, "image", got.Image, "own:1")
+	same(t, "securityContext", got.SecurityContext, want.SecurityContext)
+	same(t, "env", got.Env, in.Agent.Spec.Proxy.Envs)
+	same(t, "mounts", got.VolumeMounts, append(want.VolumeMounts, in.Agent.Spec.Proxy.VolumeMounts...))
 }
 
 func TestRunIdentity(t *testing.T) {
 	in := goldenInput()
 	in.Session.UID, in.Run = "u-1", 3
 	spec := mustRender(t, in).Job.Spec.Template.Spec
-	same(t, "env", env(spec.Containers[0], "WRAPPER_RUN_ID"), map[string]string{"WRAPPER_RUN_ID": "u-1/3"})
+	same(t, "env", env(spec.Containers[0], "WRAPPER_RUN_ID", "WRAPPER_PROTOCOL"),
+		map[string]string{"WRAPPER_RUN_ID": "u-1/3", "WRAPPER_PROTOCOL": "3"})
+}
+
+func TestThePullSecretIsAddedOnce(t *testing.T) {
+	in := goldenInput()
+	own := []corev1.LocalObjectReference{{Name: "registry-credentials"}}
+	for secret, want := range map[string][]corev1.LocalObjectReference{
+		"":                     own,
+		"registry-credentials": own,
+		"operator-pull":        {own[0], {Name: "operator-pull"}},
+	} {
+		in.PullSecret = secret
+		same(t, secret, mustRender(t, in).Job.Spec.Template.Spec.ImagePullSecrets, want)
+	}
 }
 
 func TestRunNames(t *testing.T) {
@@ -585,31 +646,31 @@ func TestRunNames(t *testing.T) {
 
 // What would change how the pod is isolated is refused.
 func TestIsolationCannotBeChanged(t *testing.T) {
-	for name, change := range map[string]func(*v1alpha1.PodOverrides){
-		"token": func(p *v1alpha1.PodOverrides) {
+	for name, change := range map[string]func(*v1alpha1.AgentSpec){
+		"token": func(p *v1alpha1.AgentSpec) {
 			p.Volumes = []corev1.Volume{{Name: "t", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 				Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}}}}}}}
 		},
-		"apparmor": func(p *v1alpha1.PodOverrides) {
+		"apparmor": func(p *v1alpha1.AgentSpec) {
 			p.Annotations = map[string]string{"container.apparmor.security.beta.kubernetes.io/agent": "unconfined"}
 		},
-		"network": func(p *v1alpha1.PodOverrides) {
+		"network": func(p *v1alpha1.AgentSpec) {
 			p.Annotations = map[string]string{"k8s.v1.cni.cncf.io/networks": "lan"}
 		},
-		"injector": func(p *v1alpha1.PodOverrides) {
+		"injector": func(p *v1alpha1.AgentSpec) {
 			p.Annotations = map[string]string{"sidecar.istio.io/inject": "true"}
 		},
 	} {
 		in := goldenInput()
-		change(&in.Agent.Spec.Pod)
+		change(&in.Agent.Spec)
 		if _, err := render.Run(in); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	in := goldenInput()
-	in.Agent.Spec.Pod.Annotations = map[string]string{"prometheus.io/scrape": "true"}
+	in.Agent.Spec.Annotations = map[string]string{"prometheus.io/scrape": "true"}
 	mustRender(t, in)
-	in.Agent.Spec.Env = []v1alpha1.EnvVar{{Name: "ALL_PROXY", Value: "x"}}
+	in.Agent.Spec.Envs = []corev1.EnvVar{{Name: "ALL_PROXY", Value: "x"}}
 	if _, err := render.Run(in); err == nil {
 		t.Error("ALL_PROXY accepted")
 	}

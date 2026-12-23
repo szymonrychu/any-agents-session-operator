@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -53,20 +54,24 @@ func target(s *v1alpha1.Session) wrapperclient.Target {
 	return wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)}
 }
 
-// session returns the Session of the path if the token may see it and it is not being deleted.
+// session is sessionOf the path.
 func (s *Server) session(r *http.Request, token string) (*v1alpha1.Session, error) {
-	ns := r.PathValue("ns")
-	if !s.served(ns) {
+	return s.sessionOf(r.Context(), token, r.PathValue("ns"), r.PathValue("name"))
+}
+
+// sessionOf returns a Session if the token may see it and it is not being deleted.
+func (s *Server) sessionOf(ctx context.Context, token, namespace, name string) (*v1alpha1.Session, error) {
+	if !s.served(namespace) {
 		return nil, errNotFound
 	}
 	sess := &v1alpha1.Session{}
-	if err := s.Client.Get(r.Context(), types.NamespacedName{Namespace: ns, Name: r.PathValue("name")}, sess); err != nil {
+	if err := s.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, sess); err != nil {
 		return nil, err
 	}
 	if !sess.DeletionTimestamp.IsZero() {
 		return nil, errNotFound
 	}
-	return sess, s.allow(r.Context(), token, ns, string(sess.Spec.PoolRef))
+	return sess, s.allow(ctx, token, namespace, string(sess.Spec.PoolRef))
 }
 
 // tokenPools returns the pools the token opens; all is true for the admin.
@@ -85,7 +90,8 @@ func (s *Server) tokenPools(r *http.Request, token string) (pools []queue.PoolRe
 		}
 		want, err := s.poolToken(r.Context(), p)
 		if err != nil {
-			return nil, false, err
+			unreadable(p, err) // only this pool stays closed
+			continue
 		}
 		if equal(want, token) {
 			pools = append(pools, queue.PoolRef{Namespace: p.Namespace, Name: p.Name})
@@ -159,35 +165,6 @@ type messageView struct {
 	State  queue.MessageState `json:"state"`
 	TurnID string             `json:"turnId,omitempty"`
 	Reason string             `json:"reason,omitempty"`
-}
-
-func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		ID   string     `json:"id"`
-		Text string     `json:"text"`
-		Lane queue.Lane `json:"lane"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		return err
-	}
-	if body.Lane == "" {
-		body.Lane = queue.LaneRegular
-	}
-	if body.Lane != queue.LaneRegular && body.Lane != queue.LaneInterrupt {
-		return errBadRequest
-	}
-	if err := checkText(body.ID, body.Text); err != nil {
-		return err
-	}
-	m, created, err := s.Queue.AddMessage(r.Context(), ref(sess), body.ID, body.Text, body.Lane)
-	if err != nil {
-		return err
-	}
-	return reply(w, http.StatusAccepted, map[string]any{"id": m.ID, "duplicate": !created, "state": m.State})
 }
 
 func (s *Server) getMessages(w http.ResponseWriter, r *http.Request, token string) error {

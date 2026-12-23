@@ -58,13 +58,25 @@ func TestEndlessAnswersStayFlat(t *testing.T) {
 			}
 			return err
 		},
+		"subagents": func(c *wrapperclient.Client, to wrapperclient.Target) error {
+			body, err := c.Subagents(context.Background(), to)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = body.Close() }()
+			n, err := io.Copy(io.Discard, body)
+			if n > 4<<20 {
+				t.Errorf("subagents: %d bytes passed the limit", n)
+			}
+			return err
+		},
 	} {
 		prefix := "data: "
 		if name == "state" {
 			prefix = `{"state":"`
 		}
 		c, to := client(t, endless(prefix))
-		c.MaxTranscript = 4 << 20
+		c.MaxTranscript, c.MaxSubagents = 4<<20, 4<<20
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		err := call(c, to)
@@ -79,7 +91,7 @@ func TestEndlessAnswersStayFlat(t *testing.T) {
 }
 
 func TestSeqMustIncrease(t *testing.T) {
-	event := func(id, data string) string { return "id: " + id + "\nevent: assistant_text\ndata: " + data + "\n\n" }
+	event := func(id, data string) string { return "id: " + id + "\nevent: agent.message\ndata: " + data + "\n\n" }
 	gap := func(id string) string { return "id: " + id + "\nevent: gap\ndata: {\"seq\":" + id + "}\n\n" }
 	for name, c := range map[string]struct {
 		stream string
@@ -91,7 +103,7 @@ func TestSeqMustIncrease(t *testing.T) {
 		"gap after a restart":  {gap("0") + event("1", `{}`), 9, 2, false},
 		"gap ahead":            {gap("8") + event("9", `{}`), 4, 2, false},
 		"zero":                 {event("0", `{}`), 0, 0, true},
-		"no id":                {"event: assistant_text\ndata: {}\n\n", 0, 0, true},
+		"no id":                {"event: agent.message\ndata: {}\n\n", 0, 0, true},
 		"not a number":         {event("-1", `{}`), 0, 0, true},
 		"too large":            {event("9223372036854775807", `{}`), 0, 0, true},
 		"repeated":             {event("2", `{}`) + event("2", `{}`), 0, 1, true},

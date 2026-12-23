@@ -1,18 +1,18 @@
 package wrapper
 
 import (
-	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -27,6 +27,9 @@ const (
 	maxIdleTick     = time.Second
 	// commandGrace is how long the record of a slash command may follow the end of its turn.
 	commandGrace = 2 * time.Second
+	// unreadyLogWait is how long a run that never became ready waits for POST /v1/saved: its
+	// pod is not followed, so nobody will send it.
+	unreadyLogWait = 5 * time.Second
 )
 
 // Exit codes of the process, see README.md.
@@ -64,7 +67,7 @@ func (m *message) settle() {
 
 // ending is how a turn ended.
 type ending struct {
-	kind   session.EventType
+	kind   events.Type
 	reason string
 }
 
@@ -92,6 +95,9 @@ type Runtime struct {
 	ended    map[string]ending // turns that are over, by id
 	empty    string            // session id of an uploaded transcript without a conversation
 
+	saved     chan struct{} // closed by POST /v1/saved after the last event
+	savedOnce sync.Once
+
 	sendMu     sync.Mutex        // one delivery at a time; guards messageIDs
 	messageIDs map[string]string // session message id -> caller's id
 }
@@ -118,7 +124,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	return &Runtime{
 		cfg: cfg, hooks: srv, redactor: redact.FromEnv(cfg.Env), broker: newBroker(ringEvents, ringBytes),
-		dir: dir, dead: make(chan struct{}), activity: time.Now(),
+		dir: dir, dead: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
 	}, nil
 }
@@ -138,8 +144,8 @@ func (r *Runtime) Close() {
 	_ = os.RemoveAll(r.dir)
 }
 
-// Run serves the session until ctx ends, a timeout passes or claude dies, then stops claude,
-// waits out the exit grace and returns the process exit code.
+// Run serves the session until ctx ends, a timeout passes or claude dies, then closes it within
+// the grace period and returns the process exit code.
 func (r *Runtime) Run(ctx context.Context) int {
 	tick := maxIdleTick
 	for _, timeout := range []time.Duration{r.cfg.IdleTimeout, r.cfg.StartTimeout} {
@@ -160,26 +166,44 @@ func (r *Runtime) Run(ctx context.Context) int {
 			reason = r.expired()
 		}
 	}
+	from := time.Now()
 	r.mu.Lock()
 	r.exiting = true
-	sess, booted := r.sess, r.booted
+	sess, booted, ready := r.sess, r.booted, r.ready
 	interrupted := reason == "signal" && sess != nil &&
 		(sess.State() == session.StateBusy || r.inflight > 0)
 	if r.stopBoot != nil {
 		r.stopBoot()
 	}
 	r.mu.Unlock()
+	message := reason == "signal" && sess != nil && ready && r.cfg.StopMessage != ""
+	until := r.cfg.budget(from, message)
 	slog.Info("exiting", "reason", reason)
-	r.broker.publish(Event{Type: eventExiting, Reason: reason})
+	r.broker.publish(events.Event{Type: events.RunClosing, Reason: reason})
 	if sess != nil {
-		sess.Stop()
-		<-booted
-		<-sess.Drained()
-		_ = r.runScript(context.Background(), "stop", r.cfg.ScriptStop, r.cfg.StopTimeout) // it reports itself
+		if message {
+			ctx, cancel := context.WithDeadline(context.Background(), until.message)
+			if id, err := r.handover(ctx, sess); err != nil {
+				slog.Warn("no handover", "message", id, "err", err)
+			}
+			cancel()
+		}
+		// Half of what the hooks have left at most: claude may not hold them up.
+		stopClaude(sess, booted, time.Until(until.hooks)/2)
+		ctx, cancel := context.WithDeadline(context.Background(), until.hooks)
+		_ = r.runHooks(ctx, phaseStop, []string{"AASO_STOP_REASON=" + reason}) // every hook reports itself
+		cancel()
 	}
 	code, why := r.outcome(reason, interrupted)
-	r.broker.publish(Event{Type: eventExited, Reason: why, ExitCode: &code})
-	time.Sleep(r.cfg.ExitGrace)
+	r.broker.publish(events.Event{Type: events.RunEnded, Reason: why, ExitCode: &code})
+	wait := time.Until(until.log)
+	if !ready {
+		wait = min(wait, unreadyLogWait)
+	}
+	select {
+	case <-r.saved:
+	case <-time.After(wait):
+	}
 	r.broker.close()
 	return code
 }
@@ -244,28 +268,35 @@ func (r *Runtime) OnEvent(e session.Event) {
 		return
 	}
 	out := wireEvent(e)
-	if e.MessageID != "" && (e.Type == session.EventMessageDelivered || e.Type == session.EventMessageDropped || e.Type == session.EventMessageQueued) {
+	if e.MessageID != "" && (e.Type == events.MessageDelivered || e.Type == events.MessageDropped || e.Type == events.MessageQueued) {
 		r.sendMu.Lock()
 		out.MessageID = r.messageIDs[e.MessageID]
 		r.sendMu.Unlock()
 	}
-	out.Text = r.redactor.Redact(out.Text)
+	// The agent writes the records these come from, ids and names included.
+	for _, field := range []*string{&out.Text, &out.Name, &out.ToolUseID, &out.AgentID, &out.ParentToolUseID,
+		&out.ParentAgentID, &out.AgentType, &out.Description, &out.Model} {
+		*field = r.redactor.Redact(*field)
+	}
 	r.mu.Lock()
-	r.activity = time.Now()
-	first := e.Type == session.EventSessionStarted && !r.ready
+	// Subagent files can be written by anyone for ever: they do not put off the idle end.
+	if e.AgentID == "" {
+		r.activity = time.Now()
+	}
+	first := e.Type == events.SessionStarted && !r.ready
 	r.ready = r.ready || first
 	r.mu.Unlock()
 	r.broker.publish(out)
 	switch e.Type {
-	case session.EventMessageDropped:
+	case events.MessageDropped:
 		r.drop(out.MessageID)
-	case session.EventTurnCompleted, session.EventTurnFailed, session.EventTurnInterrupted:
+	case events.TurnCompleted, events.TurnFailed, events.TurnInterrupted:
 		r.turnOver(e.TurnID, ending{e.Type, out.Reason})
 	}
 	if first {
-		r.broker.publish(Event{Type: eventReady, ClaudeSessionID: e.ClaudeSessionID})
+		r.broker.publish(events.Event{Type: events.RunReady, ClaudeSessionID: e.ClaudeSessionID})
 	}
-	if e.Type == session.EventSessionDead {
+	if e.Type == events.SessionDead {
 		r.fail()
 	}
 }
@@ -284,7 +315,7 @@ func (r *Runtime) confirm(id, turnID string) {
 		turnID = m.turnID
 	}
 	r.mu.Unlock()
-	r.broker.publish(Event{Type: eventConfirmed, MessageID: id, TurnID: turnID})
+	r.broker.publish(events.Event{Type: events.MessageConfirmed, MessageID: id, TurnID: turnID})
 }
 
 // drop gives up a message typed into a turn that claude never read.
@@ -308,7 +339,7 @@ func (r *Runtime) turnOver(turnID string, how ending) {
 	}
 	r.mu.Unlock()
 	for _, id := range lost {
-		r.broker.publish(Event{Type: string(session.EventMessageDropped), MessageID: id, TurnID: turnID, Reason: how.reason})
+		r.broker.publish(events.Event{Type: events.MessageDropped, MessageID: id, TurnID: turnID, Reason: how.reason})
 	}
 }
 
@@ -327,11 +358,11 @@ func (r *Runtime) overLocked(m *message) bool {
 			defer r.mu.Unlock()
 			m.settle()
 		})
-	case how.kind == session.EventTurnCompleted: // the record is late
+	case how.kind == events.TurnCompleted: // the record is late
 	default:
 		m.state = wrapperclient.MessageDropped
 		m.settle()
-		return how.kind == session.EventTurnFailed
+		return how.kind == events.TurnFailed
 	}
 	return false
 }
@@ -362,12 +393,14 @@ func (r *Runtime) start(resume string) (string, error) {
 	if r.cfg.MCPConfig != "" {
 		args = append(args, "--mcp-config", r.cfg.MCPConfig)
 	}
+	timings := r.cfg.Timings
+	timings.KillGrace = min(cmp.Or(timings.KillGrace, killGrace), cmp.Or(r.cfg.StopGrace, defaultStopGrace)/18)
 	sess, err := session.New(session.Config{
 		// Claude resumes only a transcript that holds a conversation.
 		Claude: r.cfg.ClaudeBin, SessionID: id, Resume: resume != "" && resume != r.empty,
 		ExtraArgs: args,
 		Env:       r.cfg.Env, Workdir: r.cfg.Workdir, ConfigDir: r.cfg.ConfigDir, ProjectDirName: projectDir,
-		Hooks: r.hooks, Listener: r, Redactor: r.redactor, Timings: r.cfg.Timings,
+		Hooks: r.hooks, Listener: r, Redactor: r.redactor, Timings: timings,
 		MaxRestarts: -1, // a dead claude ends the process
 	})
 	if err != nil {
@@ -381,11 +414,11 @@ func (r *Runtime) start(resume string) (string, error) {
 	r.sess, r.booted, r.activity = sess, make(chan struct{}), time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopBoot = cancel
-	script, path := "start", r.cfg.ScriptStart
+	phase := phaseStart
 	if resume != "" {
-		script, path = "resume", r.cfg.ScriptResume
+		phase = phaseResume
 	}
-	go r.boot(sess, r.booted, func() error { return r.prepare(ctx, script, path) })
+	go r.boot(sess, r.booted, func() error { return r.prepare(ctx, phase) })
 	return id, nil
 }
 
@@ -405,9 +438,12 @@ func (r *Runtime) boot(sess *session.Session, booted chan struct{}, prepare func
 	}
 	if bootErr != nil {
 		<-sess.Drained() // session_dead first
+		// The error holds the screen, which may show prompts and answers.
+		slog.Error("start failed", "code", bootErr.Code)
+	} else {
+		slog.Error("start failed", "err", r.redactor.Redact(err.Error()))
 	}
-	slog.Error("start failed", "err", r.redactor.Redact(err.Error()))
-	r.broker.publish(Event{Type: eventBootFailed, Reason: r.redactor.Redact(err.Error())})
+	r.broker.publish(events.Event{Type: events.RunBootFailed, Reason: r.redactor.Redact(err.Error())})
 	r.fail()
 }
 
@@ -426,23 +462,9 @@ func (r *Runtime) loadSeen(resume string) error {
 	defer func() { _ = f.Close() }()
 	done := make(chan struct{})
 	close(done)
-	for lines := bufio.NewReader(f); ; {
-		line, err := lines.ReadBytes('\n')
-		for _, e := range transcript.ParseLine(line, nil) {
-			if e.Kind != transcript.UserPrompt || e.Sidechain {
-				continue
-			}
-			for _, id := range transcript.MarkerIDs(e.Text) {
-				r.messages[id] = &message{done: done, settled: done, state: wrapperclient.MessageConfirmed}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
+	return transcript.ReadMarkers(f, func(id string) {
+		r.messages[id] = &message{done: done, settled: done, state: wrapperclient.MessageConfirmed}
+	})
 }
 
 // deliver types text into the running turn or as a new one. id is the caller's message id, which
@@ -522,7 +544,7 @@ func (r *Runtime) send(ctx context.Context, id, text string, lane session.Lane) 
 		case err != nil:
 			return d, err
 		case lost:
-			r.broker.publish(Event{Type: string(session.EventMessageDropped), MessageID: id, TurnID: typed.TurnID, Reason: why})
+			r.broker.publish(events.Event{Type: events.MessageDropped, MessageID: id, TurnID: typed.TurnID, Reason: why})
 		case typed.NewTurn:
 			disposition = "started"
 		case typed.Queued:

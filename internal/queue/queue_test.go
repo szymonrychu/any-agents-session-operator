@@ -149,7 +149,7 @@ func TestOrderAndMoves(t *testing.T) {
 	low := add(t, q, poolA, "low", 0)
 	high := add(t, q, poolA, "high", 5)
 	low2 := add(t, q, poolA, "low2", 0)
-	res := must(q.EnqueueResume(ctx, SessionRef{"ns", "old"}, poolA))(t)
+	res := must(q.EnqueueResume(ctx, SessionRef{"ns", "old"}, poolA, 0))(t)
 	wantOrder(t, q, poolA, "resume:", "new:high", "new:low", "new:low2")
 
 	check(t, q.MoveBefore(ctx, low2.ID, low.ID))
@@ -222,8 +222,8 @@ func TestSessionsAndResume(t *testing.T) {
 	if got == nil || got.ID != a.ID || got.Session != s {
 		t.Fatalf("a session without a pool must start: %+v", got)
 	}
-	r := must(q.EnqueueResume(ctx, s, PoolRef{}))(t)
-	if r2 := must(q.EnqueueResume(ctx, s, PoolRef{}))(t); r2.ID != r.ID {
+	r := must(q.EnqueueResume(ctx, s, PoolRef{}, 0))(t)
+	if r2 := must(q.EnqueueResume(ctx, s, PoolRef{}, 0))(t); r2.ID != r.ID {
 		t.Fatal("resume enqueued twice")
 	}
 	if c := must(q.Claim(ctx, Limits{}))(t); c != nil {
@@ -234,7 +234,7 @@ func TestSessionsAndResume(t *testing.T) {
 		t.Fatalf("resume not claimed: %+v", c)
 	}
 	check(t, q.Release(ctx, r.ID, true))
-	if r3 := must(q.EnqueueResume(ctx, s, PoolRef{}))(t); r3.ID == r.ID {
+	if r3 := must(q.EnqueueResume(ctx, s, PoolRef{}, must(q.Finished(ctx, s))(t)))(t); r3.ID == r.ID {
 		t.Fatal("a finished resume blocks the next one")
 	}
 	_, _, err := q.AddMessage(ctx, s, "m", "hi", LaneRegular)

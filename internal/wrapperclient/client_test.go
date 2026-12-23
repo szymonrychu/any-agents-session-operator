@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
@@ -18,6 +19,7 @@ func client(t *testing.T, h http.HandlerFunc) (*wrapperclient.Client, wrappercli
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
+		w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -37,7 +39,7 @@ func TestAnotherRunIsRefused(t *testing.T) {
 			if header != "" {
 				w.Header().Set("X-Aaso-Run", header)
 			}
-			_, _ = io.WriteString(w, "id: 1\nevent: assistant_text\ndata: {}\n\n")
+			_, _ = io.WriteString(w, "id: 1\nevent: agent.message\ndata: {}\n\n")
 		}))
 		t.Cleanup(srv.Close)
 		c, to := dial(srv)
@@ -58,9 +60,33 @@ func TestAnotherRunIsRefused(t *testing.T) {
 	}
 }
 
+// An image of another release answers: nothing of it is used.
+func TestAnotherProtocolIsAViolation(t *testing.T) {
+	for _, header := range []string{"", "2", wrapperclient.Protocol} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
+			if header != "" {
+				w.Header().Set("X-Aaso-Protocol", header)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		c, to := dial(srv)
+		err := c.Ready(context.Background(), to)
+		if header == wrapperclient.Protocol {
+			if err != nil {
+				t.Errorf("own protocol: %v", err)
+			}
+			continue
+		}
+		if !errors.Is(err, wrapperclient.ErrViolation) || !strings.Contains(err.Error(), "spec.harness.image") {
+			t.Errorf("protocol %q: %v", header, err)
+		}
+	}
+}
+
 func TestEventsResumesAfterTheLastID(t *testing.T) {
 	c, to := client(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "event: gap\ndata: {\"type\":\"gap\"}\n\n: heartbeat\n\nid: %s0\nevent: assistant_text\ndata: {\"text\":\"hi\"}\n\n",
+		_, _ = fmt.Fprintf(w, "event: gap\ndata: {\"type\":\"gap\"}\n\n: heartbeat\n\nid: %s0\nevent: agent.message\ndata: {\"text\":\"hi\"}\n\n",
 			r.Header.Get("Last-Event-ID"))
 	})
 	var got []string
@@ -71,7 +97,7 @@ func TestEventsResumesAfterTheLastID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[0 gap {"type":"gap"} 40 assistant_text {"text":"hi"}]`
+	want := `[0 gap {"type":"gap"} 40 agent.message {"text":"hi"}]`
 	if fmt.Sprint(got) != want {
 		t.Errorf("got %v", got)
 	}

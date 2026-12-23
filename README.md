@@ -11,7 +11,7 @@ This project is not made, endorsed or supported by Anthropic.
 
 | Kind | What it says |
 |---|---|
-| `Agent` | what a session pod looks like: image, resources, environment, Claude settings; its MCP servers and egress |
+| `Agent` | what a session pod looks like: image, resources, environment, containers, hooks, Claude settings; its MCP servers and egress |
 | `AgentMcpServer` | an MCP server, its login and extra headers |
 | `AgentMcpServerToolOverride` | another name or description for one tool of a server |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
@@ -20,8 +20,8 @@ This project is not made, endorsed or supported by Anthropic.
 
 How a prompt travels:
 
-1. A client posts `{id, prompt}` to a pool of the API. It is queued in PostgreSQL; the same `id`
-   is taken once.
+1. A client posts `{id, namespace, pool, text}` to `/v1/messages` of the API. It is queued in
+   PostgreSQL; the same `id` is taken once.
 2. When the pool and the operator have a free slot, the operator creates a `Session` and for it a
    Job: the pod holds the wrapper with Claude Code, the proxy sidecar and its own network policy.
 3. The wrapper types the prompt into Claude Code. The client follows the events through the API.
@@ -103,9 +103,9 @@ kubectl -n any-agents-session-operator port-forward svc/aaso-any-agents-session-
 auth() { printf 'Authorization: Bearer %s\n' "$(kubectl -n sessions get secret quickstart-pool-token -o jsonpath='{.data.token}' | base64 --decode)"; }
 api=http://127.0.0.1:8080/v1
 
-curl -sS -H @<(auth) -d '{"id":"hello-1","prompt":"Say hello"}' $api/pools/sessions/quickstart/events
+curl -sS -H @<(auth) -d '{"id":"hello-1","namespace":"sessions","pool":"quickstart","text":"Say hello"}' $api/messages
 name=$(curl -sS -H @<(auth) $api/sessions | jq -r '.sessions[0].name')   # empty for a moment
-curl -sN -H @<(auth) $api/sessions/sessions/$name/events                  # the answer: turn_completed
+curl -sN -H @<(auth) "$api/events?namespace=sessions&session=$name"       # the answer: turn.completed
 ```
 
 ### Secrets
@@ -190,7 +190,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -227,12 +227,89 @@ Each session pod runs a wrapper that drives Claude Code and serves it to the ope
 
 ## Agents
 
-An Agent cannot change how its pod is isolated. Its `pod.annotations` must start with
+An `Agent` describes its session pod with the names a Pod uses:
+
+```yaml
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: builder}
+spec:
+  harness:                      # the agent container; image is required
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
+    resources: {requests: {cpu: "1", memory: 2Gi}}
+    # securityContext: {...}
+  envs:
+    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+  volumes: [{name: cache, emptyDir: {}}]
+  volumeMounts: [{name: cache, mountPath: /cache}]
+  proxy:                        # the sidecar: image, resources, securityContext, envs, volumeMounts
+    resources: {limits: {memory: 512Mi}}
+  initContainers:
+    - {name: fetch, image: busybox, command: ["true"]}
+  sidecarContainers:
+    - {name: redis, image: redis, ports: [{containerPort: 6379}]}
+  startHooks:
+    - {name: clone, shell: "git clone https://example.com/project.git ."}
+  resumeHooks:
+    - name: update
+      configMapRef: {name: my-hooks, key: update.sh}
+  stopHooks:
+    - {name: push, shell: "git push"}
+  stopMessage: Commit your work and write a short handover.
+  terminationGracePeriodSeconds: 300
+```
+
+Also read as in a Pod: `securityContext`, `nodeSelector`, `tolerations`, `affinity`,
+`topologySpreadConstraints`, `imagePullSecrets`, `priorityClassName`, `serviceAccountName`,
+`schedulerName`, `runtimeClassName`, `labels` and `annotations`.
+
+- **Proxy.** `proxy.image` wins over the operator's `--proxy-image`. Own `envs` and
+  `volumeMounts` are added. Its user, group, capabilities and privilege escalation are the
+  operator's, and a mount may not cover its configuration, CA or tokens.
+- **Own containers.** `initContainers` and `sidecarContainers` are copied into the pod without
+  any check, after the proxy and in that order; sidecars get `restartPolicy: Always`. They are
+  as trusted as whoever writes the `Agent`: they can read the pod's tokens, use its network and
+  reach the wrapper API. The operator sets nothing for them, so they must set `HTTPS_PROXY`
+  (`http://127.0.0.1:3128`) and the CA (`ca.crt` of the volume `ca-cert`) themselves.
+- **Hooks.** At most 16 per list and 512 KiB of `shell` per Agent; each has exactly one of
+  `shell` and `configMapRef`, and runs in list order. A `shell` without a shebang runs with
+  `/bin/sh`.
+- **Stopping.** `stopMessage` (at most 16 KiB, no slash command) is typed to Claude when the
+  pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
+  180, at least 30). On a hard kill or the loss of the node, nothing runs.
+
+An Agent cannot change how its agent container is isolated. Its `annotations` must start with
 `prometheus.io/`, `checksum/`, `cluster-autoscaler.kubernetes.io/` or `karpenter.sh/`
 (others select AppArmor and seccomp profiles, extra networks or injected sidecars), projected
 service account tokens are refused, and so are environment variables that override the proxy
 or the CA of the operator. An egress rule injects a credential over `http` only towards a
 Service of the cluster.
+
+## Metrics
+
+The controller serves the business metrics on port 8081 at `/metrics`. Only the leader answers
+with them, and it asks the database at most every 10 seconds. The counters are kept in PostgreSQL,
+so a restart loses and doubles nothing. With the chart, `metrics.serviceMonitor.enabled` has
+Prometheus scrape them.
+
+`pool` and `agent` are `namespace/name`; a session without a pool has the pool `none`.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `aaso_queue_items` | gauge | `pool`, `state` (`queued`, `claimed`) | Items in the queue |
+| `aaso_queue_oldest_wait_seconds` | gauge | `pool` | How long the oldest item waits for its first start |
+| `aaso_queue_wait_seconds` | histogram | `pool`, `kind` (`new`, `resume`) | Wait until the first start |
+| `aaso_sessions` | gauge | `pool`, `phase` | Sessions that exist |
+| `aaso_runs_total` | counter | `pool`, `agent`, `reason` | Ended runs: `idle`, `stopped`, `claude_died`, `boot_failed`, `never_started`, `interrupted`, `aborted`, `lost` |
+| `aaso_oldest_turn_seconds` | gauge | `pool`, `agent` | How long the oldest running turn takes; absent without one |
+| `aaso_turns_total` | counter | `pool`, `agent`, `result` (`completed`, `failed`, `interrupted`) | Ended turns of the main agent |
+| `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
+| `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
+| `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
+
+The pod reports what is counted, so the labels are bounded: `model` has at most 16 Claude models
+per agent, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and
+anything else is `other`.
 
 ## Operator start
 

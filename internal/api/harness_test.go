@@ -162,10 +162,14 @@ func (m *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 func (m *memory) Delete(context.Context, archive.SessionKey) error { return nil }
 
 func data(n int64) json.RawMessage {
-	return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"assistant_text"}`, n))
+	return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"agent.message"}`, n))
 }
 
 func (m *memory) add(k archive.SessionKey, run int, from, to int64) {
+	m.put(k, run, from, to, data)
+}
+
+func (m *memory) put(k archive.SessionKey, run int, from, to int64, data func(int64) json.RawMessage) {
 	var events []archive.Event
 	for n := from; n <= to; n++ {
 		events = append(events, archive.Event{Seq: n, Data: data(n)})
@@ -185,6 +189,7 @@ type pod struct {
 	dead        bool
 	busy        bool
 	violate     bool // answer the events with a seq that is past
+	data        func(int64) json.RawMessage
 	asked       int
 	run         string // the run id the wrapper was started with
 	changed     chan struct{}
@@ -212,6 +217,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dead, busy, run, newest := p.dead, p.busy, p.run, p.last
 	p.mu.Unlock()
 	w.Header().Set("X-Aaso-Run", run)
+	w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 	switch {
 	case dead:
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -233,7 +239,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	violate := p.violate
 	p.mu.Unlock()
 	if violate {
-		_, _ = fmt.Fprintf(w, "id: 0\nevent: assistant_text\ndata: {\"seq\":0}\n\n")
+		_, _ = fmt.Fprintf(w, "id: 0\nevent: agent.message\ndata: {\"seq\":0}\n\n")
 		return
 	}
 	next, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
@@ -250,7 +256,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			next = floor
 		}
 		for ; next <= last; next++ {
-			_, _ = fmt.Fprintf(w, "id: %d\nevent: assistant_text\ndata: %s\n\n", next, data(next))
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: agent.message\ndata: %s\n\n", next, p.data(next))
 		}
 		w.(http.Flusher).Flush()
 		select {
@@ -262,6 +268,8 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const adminToken = "admin-token"
+
+const eventsURL = "/v1/events?namespace=team&session=s-a"
 
 var marker = strconv.FormatInt(archive.RunCompleteSeq, 10)
 
@@ -330,7 +338,7 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) pod(ip string, floor, last int64) *pod {
-	p := &pod{floor: floor, last: last, run: "uid-a/1", changed: make(chan struct{})}
+	p := &pod{floor: floor, last: last, data: data, run: "uid-a/1", changed: make(chan struct{})}
 	p.srv = httptest.NewServer(p)
 	h.t.Cleanup(func() {
 		p.srv.CloseClientConnections()
@@ -402,7 +410,7 @@ func (h *harness) follow(query, lastEventID string) *sse {
 	h.t.Helper()
 	ctx, cancel := context.WithCancel(h.t.Context())
 	h.t.Cleanup(cancel)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url+"/v1/sessions/team/s-a/events"+query, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url+eventsURL+query, nil)
 	check(h.t, err)
 	req.Header.Set("Authorization", "Bearer pool-a")
 	if lastEventID != "" {
@@ -440,12 +448,12 @@ func (s *sse) want(events ...string) {
 	for _, want := range events {
 		name, done := strings.CutSuffix(want, "done")
 		switch {
-		case done: // the run_complete marker of a run
-			want = name + marker + " run_complete"
+		case done: // the run.complete marker of a run
+			want = name + marker + " run.complete"
 		case strings.HasSuffix(want, "lost"): // a run given up on
 			want = strings.TrimSuffix(want, "lost") + marker + " gap"
 		case !strings.Contains(want, " "):
-			want += " assistant_text"
+			want += " agent.message"
 		}
 		select {
 		case got, ok := <-s.lines:

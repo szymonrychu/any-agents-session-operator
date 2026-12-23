@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 )
 
 var (
@@ -53,7 +55,7 @@ const (
 type Lane string
 
 const (
-	LaneRegular   Lane = "regular"
+	LaneRegular   Lane = "next"
 	LaneInterrupt Lane = "interrupt"
 )
 
@@ -126,7 +128,11 @@ type Queue interface {
 	// Enqueue returns false and the first item for a DedupID already seen in the pool.
 	Enqueue(ctx context.Context, e Event) (Item, bool, error)
 	EnqueueSession(ctx context.Context, s SessionRef, p PoolRef, priority int) (Item, error)
-	EnqueueResume(ctx context.Context, s SessionRef, p PoolRef) (Item, error)
+	// Finished is to be read before deciding that a resume is due, and handed to EnqueueResume.
+	Finished(ctx context.Context, s SessionRef) (int, error)
+	// EnqueueResume returns the open resume of the session, or queues one. It queues none, and
+	// returns a zero Item, if an item of the session ended since Finished answered finished.
+	EnqueueResume(ctx context.Context, s SessionRef, p PoolRef, finished int) (Item, error)
 	// Claim returns nil when nothing can start.
 	Claim(ctx context.Context, l Limits) (*Item, error)
 	Assigned(ctx context.Context, s SessionRef) (*Item, error)
@@ -148,6 +154,12 @@ type Queue interface {
 	MarkDelivered(ctx context.Context, messageID uuid.UUID, turnID string) error
 	Unread(ctx context.Context, s SessionRef) (int, error)
 	Forget(ctx context.Context, s SessionRef) error
+	// The counters of the business metrics; Forget leaves them.
+	RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error)
+	CountEvents(ctx context.Context, run metrics.Run, upTo int64, s metrics.RunState, samples []metrics.Sample) error
+	EndRun(ctx context.Context, run metrics.Run, reason string) error
+	Totals(ctx context.Context) ([]metrics.Sample, error)
+	Gauges(ctx context.Context) (metrics.Gauges, error)
 	// Wait signals when something may have become claimable and closes when ctx ends.
 	// Signals can be lost or spurious, so callers still poll slowly.
 	Wait(ctx context.Context) <-chan struct{}

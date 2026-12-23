@@ -1,7 +1,6 @@
 package worker_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,10 +127,16 @@ type memory struct {
 	failPuts int
 	// slow delays every append of events.
 	slow time.Duration
+	// down refuses the events of the session of this name; most is the largest refused append.
+	down string
+	most int
+	// past is added to the size of every run.
+	past      int64
+	subagents map[string]string // by session name
 }
 
 func newMemory() *memory {
-	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}}
+	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}, subagents: map[string]string{}}
 }
 
 func (a *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, id string, r io.Reader) error {
@@ -163,6 +168,17 @@ func (a *memory) AppendEvents(_ context.Context, k archive.SessionKey, run int, 
 	time.Sleep(slow)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if k.Name == a.down {
+		size := 0
+		for _, e := range events {
+			size += len(e.Data)
+		}
+		a.most = max(a.most, size)
+		return errors.New("s3 is down")
+	}
+	if len(events) > archive.MaxChunkEvents || events[len(events)-1].Seq-events[0].Seq != int64(len(events)-1) {
+		a.broken = append(a.broken, fmt.Sprintf("%s: append of %d events from seq %d", k.Name, len(events), events[0].Seq))
+	}
 	for _, e := range events {
 		e.Run = run
 		if (e.Seq == archive.RunCompleteSeq || e.Seq == archive.OperatorSeq) && slices.ContainsFunc(a.events[k], func(have archive.Event) bool {
@@ -193,12 +209,50 @@ func (a *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 	}
 }
 
+func (a *memory) LastSeq(_ context.Context, k archive.SessionKey, run int) (seq, size int64, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	size = a.past
+	for _, e := range a.events[k] {
+		if e.Run == run && e.Seq != archive.RunCompleteSeq {
+			seq, size = max(seq, e.Seq), size+int64(len(e.Data))
+		}
+	}
+	return seq, size, nil
+}
+
+func (a *memory) PutSubagents(_ context.Context, k archive.SessionKey, _ int, r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.subagents[k.Name] = string(raw)
+	return nil
+}
+
 func (a *memory) Delete(_ context.Context, k archive.SessionKey) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.transcripts, k)
 	delete(a.events, k)
 	return nil
+}
+
+// holds fails the test unless the archive has the event seq of the run and the transcript.
+func (a *memory) holds(t *testing.T, name, runID string, seq uint64, transcript string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	uid, run, _ := strings.Cut(runID, "/")
+	for k, events := range a.events {
+		if k.Name == name && k.UID == uid && slices.ContainsFunc(events, func(e archive.Event) bool {
+			return strconv.Itoa(e.Run) == run && e.Seq == int64(seq)
+		}) && a.transcripts[k][1] == transcript {
+			return
+		}
+	}
+	t.Errorf("%s: told that run %s is saved before the archive had it", name, run)
 }
 
 // completed are the runs of a session whose end is marked.
@@ -247,6 +301,8 @@ func (a *memory) saved(name string) (types []string, transcript string, keys int
 const (
 	turnTime  = 100 * time.Millisecond
 	exitGrace = 300 * time.Millisecond
+	// savedWait is how long an ended pod waits for POST /v1/saved.
+	savedWait = 5 * time.Second
 )
 
 type sse struct {
@@ -291,6 +347,19 @@ type pod struct {
 	failGets int
 	// bootFails ends the pod before claude is ready.
 	bootFails bool
+	// stuck keeps an exiting pod from saying that it ended.
+	stuck bool
+	// subagents is what the pod packs; hangs never ends that download. savedWith is what the
+	// archive had of it when the operator said it has everything.
+	subagents, savedWith string
+	hangs                bool
+	// deaf fails every POST /v1/saved.
+	deaf bool
+	// ended is the seq of the run.ended event, savedSeq what the operator said it has.
+	ended, savedSeq uint64
+	saved           chan struct{}
+	// wrote counts the bytes of the event stream that left the pod.
+	wrote atomic.Int64
 }
 
 func (p *pod) stateOf(id string) string {
@@ -314,7 +383,7 @@ func (p *pod) interrupt(turnID string) {
 		delete(p.slow, id)
 	}
 	p.busy = 0
-	p.publishLocked("turn_interrupted", map[string]any{"turn_id": turnID})
+	p.publishLocked("turn.interrupted", map[string]any{"turn_id": turnID})
 }
 
 // write has claude record a message it was slow with.
@@ -392,7 +461,7 @@ func (p *pod) turnLocked(id, text string) {
 	} else {
 		p.transcript += record(id, text)
 	}
-	p.publishLocked("turn_started", map[string]any{"text": text})
+	p.publishLocked("turn.started", map[string]any{"text": text})
 	if strings.HasPrefix(text, "long") || strings.HasPrefix(text, "slow") || p.crashOnce(text) || p.c.holds() {
 		return
 	}
@@ -406,7 +475,7 @@ func (p *pod) turnLocked(id, text string) {
 			return
 		}
 		p.c.done(p.session, text)
-		p.publishLocked("turn_completed", nil)
+		p.publishLocked("turn.completed", nil)
 	}()
 }
 
@@ -422,9 +491,13 @@ func (p *pod) exitLocked() {
 		return
 	}
 	p.state = "exiting"
-	p.publishLocked("exiting", map[string]any{"reason": "idle_timeout"})
+	p.publishLocked("run.closing", map[string]any{"reason": "idle_timeout"})
+	if p.stuck {
+		return
+	}
 	go func() {
 		time.Sleep(exitGrace)
+		p.end(0)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.exited = true
@@ -433,11 +506,41 @@ func (p *pod) exitLocked() {
 	}()
 }
 
+// end says that the run ended and waits, as the wrapper does, until the operator has saved it.
+func (p *pod) end(code int) {
+	p.mu.Lock()
+	p.publishLocked("run.ended", map[string]any{"exit_code": code})
+	p.ended = uint64(len(p.events))
+	p.mu.Unlock()
+	select {
+	case <-p.saved:
+	case <-time.After(savedWait):
+	}
+}
+
+// drain plays a node drain that cuts a turn: the pod hands over, ends and its Job fails.
+func (p *pod) drain() {
+	p.mu.Lock()
+	p.state = "exiting"
+	p.publishLocked("run.closing", map[string]any{"reason": "signal"})
+	p.publishLocked("turn.started", map[string]any{"text": "hand over"})
+	p.publishLocked("turn.completed", nil)
+	p.mu.Unlock()
+	p.end(wrapperclient.ExitInterrupted)
+	p.crash()
+}
+
+func (p *pod) savedUpTo() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.savedSeq
+}
+
 // violate sends an event no wrapper would: one with a seq already past.
 func (p *pod) violate() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.events = append(p.events, sse{1, "assistant_text", `{"type":"assistant_text","seq":1}`})
+	p.events = append(p.events, sse{1, "agent.message", `{"type":"agent.message","seq":1}`})
 	close(p.changed)
 	p.changed = make(chan struct{})
 }
@@ -468,6 +571,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Aaso-Run", p.run)
+	w.Header().Set("X-Aaso-Protocol", wrapperclient.Protocol)
 	p.mu.Lock()
 	if p.exited {
 		p.mu.Unlock()
@@ -497,7 +601,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.c.started(p.session, in.Prompt+"|"+in.Resume)
 		p.state, p.last = "idle", time.Now()
 		if p.bootFails {
-			p.publishLocked("boot_failed", nil)
+			p.publishLocked("run.boot_failed", nil)
 			p.exitLocked()
 			reply(202, map[string]string{"claude_session_id": "11111111-1111-4111-8111-111111111111"})
 			break
@@ -505,7 +609,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.claude = in.Resume; p.claude == "" {
 			p.claude = "11111111-1111-4111-8111-" + fmt.Sprintf("%012d", schemas.Add(1))
 		}
-		p.publishLocked("session_started", map[string]any{"claude_session_id": p.claude})
+		p.publishLocked("session.started", map[string]any{"claude_session_id": p.claude})
 		reply(202, map[string]string{"claude_session_id": p.claude})
 	case "POST /v1/messages":
 		var in struct{ ID, Text string }
@@ -539,6 +643,38 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(202, map[string]any{"disposition": "started", "turn_id": "t-" + in.ID,
 				"state": p.stateOf(in.ID), "confirmed": p.stateOf(in.ID) == "confirmed"})
 		}
+	case "GET /v1/subagents":
+		files, hangs := p.subagents, p.hangs
+		p.mu.Unlock()
+		switch {
+		case hangs:
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case files == "":
+			reply(404, map[string]string{"error": "no_subagents"})
+		default:
+			_, _ = io.WriteString(w, files)
+		}
+		return
+	case "POST /v1/saved":
+		var in struct{ Seq uint64 }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if p.deaf {
+			reply(500, map[string]string{"error": "deaf"})
+			break
+		}
+		if p.ended == 0 || in.Seq < p.ended {
+			reply(409, map[string]string{"error": "not_ended"})
+			break
+		}
+		p.c.archive.holds(p.c.t, p.session, p.run, p.ended, p.transcript)
+		if p.savedSeq == 0 {
+			close(p.saved)
+			p.c.archive.mu.Lock()
+			p.savedWith = p.c.archive.subagents[p.session]
+			p.c.archive.mu.Unlock()
+		}
+		p.savedSeq = in.Seq
 	case "GET /v1/events":
 		p.mu.Unlock()
 		p.stream(w, r)
@@ -559,15 +695,20 @@ func (p *pod) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	for {
 		p.mu.Lock()
-		var out bytes.Buffer
-		for ; next < len(p.events); next++ {
-			e := p.events[next]
-			fmt.Fprintf(&out, "id: %d\nevent: %s\ndata: %s\n\n", e.id, e.kind, e.data)
-		}
+		pending := p.events[min(next, len(p.events)):]
 		changed, exited := p.changed, p.exited
 		p.mu.Unlock()
+		// One at a time, as a wrapper: a follower that stops reading stops the writes.
+		for _, e := range pending {
+			n, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.id, e.kind, e.data)
+			if err != nil {
+				return
+			}
+			p.wrote.Add(int64(n))
+			next++
+		}
 		sent := next
-		if _, err := w.Write(out.Bytes()); err != nil || flush.Flush() != nil || exited {
+		if flush.Flush() != nil || exited {
 			return
 		}
 		p.mu.Lock()
@@ -583,8 +724,9 @@ func (p *pod) stream(w http.ResponseWriter, r *http.Request) {
 
 // cluster plays the Job controller, the kubelet and the garbage collector of one namespace.
 type cluster struct {
-	t  *testing.T
-	ns string
+	t       *testing.T
+	ns      string
+	archive *memory
 
 	mu        sync.Mutex
 	idle      time.Duration
@@ -746,7 +888,7 @@ func (c *cluster) create(ctx context.Context, job *batchv1.Job, meta metav1.Obje
 		}
 		c.mu.Lock()
 		run, _ := strconv.Atoi(job.Labels[render.LabelRun])
-		c.pods[ip] = &pod{c: c, session: session, run: wrapperclient.RunID(string(s.UID), int32(run)), bootFails: s.Spec.Prompt == "bootfails", changed: make(chan struct{}), state: "waiting", seen: map[string]bool{}, slow: map[string]string{}, dropped: map[string]string{}}
+		c.pods[ip] = &pod{c: c, session: session, run: wrapperclient.RunID(string(s.UID), int32(run)), bootFails: s.Spec.Prompt == "bootfails", changed: make(chan struct{}), saved: make(chan struct{}), state: "waiting", seen: map[string]bool{}, slow: map[string]string{}, dropped: map[string]string{}}
 		c.mu.Unlock()
 	}
 	c.mu.Lock()
@@ -785,7 +927,7 @@ func newWorld(t *testing.T) *world {
 	must(t, k8s.Create(t.Context(), ns))
 	w := &world{t: t, ns: ns.Name, schema: fmt.Sprintf("w%d", schemas.Add(1)), archive: newMemory()}
 	w.cluster = &cluster{
-		t: t, ns: ns.Name, idle: 700 * time.Millisecond,
+		t: t, ns: ns.Name, archive: w.archive, idle: 700 * time.Millisecond,
 		pods: map[string]*pod{}, byJob: map[string]string{}, processed: map[string][]string{}, starts: map[string][]string{}, crashed: map[string]bool{},
 	}
 	var err error
@@ -815,7 +957,7 @@ func newWorld(t *testing.T) *world {
 			<-stopped
 		})
 	})
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Image: "img:1"}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
 	return w
 }
 

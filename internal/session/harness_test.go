@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/settings"
@@ -59,15 +60,15 @@ func (l *eventLog) snapshot() []Event {
 	return append([]Event(nil), l.events...)
 }
 
-func (l *eventLog) types() []EventType {
-	var out []EventType
+func (l *eventLog) types() []events.Type {
+	var out []events.Type
 	for _, e := range l.snapshot() {
 		out = append(out, e.Type)
 	}
 	return out
 }
 
-func (l *eventLog) count(t EventType) int {
+func (l *eventLog) count(t events.Type) int {
 	n := 0
 	for _, e := range l.snapshot() {
 		if e.Type == t {
@@ -78,7 +79,7 @@ func (l *eventLog) count(t EventType) int {
 }
 
 // index is the position of the first event of type t (-1 when none).
-func (l *eventLog) index(t EventType) int {
+func (l *eventLog) index(t events.Type) int {
 	for i, e := range l.snapshot() {
 		if e.Type == t {
 			return i
@@ -192,7 +193,7 @@ func waitEvent(t *testing.T, l *eventLog, what string, pred func(Event) bool) Ev
 	return Event{}
 }
 
-func ofType(tp EventType) func(Event) bool { return func(e Event) bool { return e.Type == tp } }
+func ofType(tp events.Type) func(Event) bool { return func(e Event) bool { return e.Type == tp } }
 
 func (h *harness) waitState(want State) {
 	h.t.Helper()

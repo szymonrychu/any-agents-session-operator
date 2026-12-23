@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,7 @@ import (
 	"time"
 
 	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 var prefixes atomic.Int64
@@ -262,7 +265,11 @@ func TestEvents(t *testing.T) {
 	check(t, a.AppendEvents(ctx, key, 2, events(1, 2)))
 	check(t, a.AppendEvents(ctx, key, 1, events(1, 2, 3)))
 	check(t, a.AppendEvents(ctx, key, 1, events(3, 4, 5)))
-	check(t, a.AppendEvents(ctx, key, 1, events(2, 6)))
+	check(t, a.AppendEvents(ctx, key, 1, events(2, 3)))
+	check(t, a.AppendEvents(ctx, key, 1, events(6)))
+	if a.AppendEvents(ctx, key, 1, events(7, 9)) == nil || a.AppendEvents(ctx, key, 1, events(make([]int64, MaxChunkEvents+1)...)) == nil {
+		t.Fatal("took a jump or too many events")
+	}
 	check(t, a.AppendEvents(ctx, key, 1, events(3, 4, 5))) // repeated
 	check(t, a.AppendEvents(ctx, key, 10, events(1)))
 	all := []string{"1/1", "1/2", "1/3", "1/4", "1/5", "1/6", "2/1", "2/2", "10/1"}
@@ -282,6 +289,115 @@ func TestEvents(t *testing.T) {
 	check(t, err)
 	if got := list(t, a, key, Cursor{1, 3}); !slices.Equal(got, all[3:]) {
 		t.Fatalf("after 1/3: %v", got)
+	}
+}
+
+// listed counts the keys the listings returned.
+type listed struct {
+	next http.RoundTripper
+	keys *atomic.Int64
+}
+
+func (l listed) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := l.next.RoundTrip(r)
+	if err != nil || r.URL.Query().Get("list-type") == "" {
+		return res, err
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	l.keys.Add(int64(bytes.Count(body, []byte("<Key>"))))
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	return res, err
+}
+
+// fill appends n chunks of one event each, from seq 1.
+func fill(t *testing.T, a *S3, k SessionKey, run, n int) {
+	t.Helper()
+	work := make(chan int64)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for seq := range work {
+				if err := a.AppendEvents(t.Context(), k, run, events(seq)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	for seq := range n {
+		work <- int64(seq + 1)
+	}
+	close(work)
+	wg.Wait()
+}
+
+func TestEventsListOnlyWhatFollows(t *testing.T) {
+	a := newArchive(t)
+	fill(t, a, key, 1, 3000)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(testConfig.CABundle)
+	var keys atomic.Int64
+	client, err := minio.New(strings.TrimPrefix(testConfig.Endpoint, "https://"), &minio.Options{
+		Creds:        credentials.NewStaticV4(testConfig.AccessKey, testConfig.SecretKey, ""),
+		Secure:       true,
+		Region:       testConfig.Region,
+		BucketLookup: minio.BucketLookupPath,
+		Transport:    listed{&http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}, &keys},
+	})
+	check(t, err)
+	a.s3 = client
+	if got := list(t, a, key, Cursor{1, 2990}); !slices.Equal(got, []string{"1/2991", "1/2992", "1/2993", "1/2994", "1/2995", "1/2996", "1/2997", "1/2998", "1/2999", "1/3000"}) {
+		t.Fatalf("got %v", got)
+	}
+	if n := keys.Load(); n == 0 || n > MaxChunkEvents+20 {
+		t.Errorf("listed %d keys", n)
+	}
+}
+
+func TestLastSeqAndSubagents(t *testing.T) {
+	a := newArchive(t)
+	ctx := t.Context()
+	lastSeq := func(run int) (int64, int64) {
+		seq, size, err := a.LastSeq(ctx, key, run)
+		check(t, err)
+		return seq, size
+	}
+	if seq, size := lastSeq(1); seq != 0 || size != 0 {
+		t.Fatalf("empty: %d, %d", seq, size)
+	}
+	check(t, a.AppendEvents(ctx, key, 1, events(1, 2)))
+	check(t, a.AppendEvents(ctx, key, 1, events(5)))
+	_, two := lastSeq(1)
+	check(t, a.AppendEvents(ctx, key, 1, []Event{RunComplete()}))
+	check(t, a.AppendEvents(ctx, key, 2, events(9)))
+	if seq, size := lastSeq(1); seq != 5 || size != two || size < int64(3*len(events(1)[0].Data)) {
+		t.Fatalf("seq %d, size %d, %d before the marker", seq, size, two)
+	}
+
+	// Several parts, and a source that breaks off stores nothing over them.
+	files := strings.Repeat("0123456789abcdef", 12<<20/16)
+	check(t, a.PutSubagents(ctx, key, 1, strings.NewReader(files)))
+	broken := io.MultiReader(strings.NewReader(files[:7<<20]), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := a.PutSubagents(ctx, key, 1, broken); err == nil {
+		t.Fatal("stored a broken source")
+	}
+	name := a.dir(key) + "subagents/0000000001.tar.gz"
+	stored, _, _, err := a.core().GetObject(ctx, a.bucket, name, minio.GetObjectOptions{})
+	check(t, err)
+	got, err := io.ReadAll(stored)
+	check(t, err)
+	_ = stored.Close()
+	if string(got) != files {
+		t.Fatalf("%d bytes", len(got))
+	}
+	_, err = a.core().NewMultipartUpload(ctx, a.bucket, a.dir(key)+"subagents/0000000002.tar.gz", minio.PutObjectOptions{})
+	check(t, err)
+	check(t, a.Delete(ctx, key))
+	for o := range a.s3.ListObjects(ctx, a.bucket, minio.ListObjectsOptions{Prefix: a.dir(key), Recursive: true}) {
+		t.Fatalf("left: %s %v", o.Key, o.Err)
+	}
+	for u := range a.s3.ListIncompleteUploads(ctx, a.bucket, a.dir(key), true) {
+		t.Fatalf("upload left: %s %v", u.Key, u.Err)
 	}
 }
 

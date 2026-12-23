@@ -214,10 +214,23 @@ func (p *Process) writeLocked(data []byte) error {
 	if !p.writable() {
 		return ErrClosed
 	}
-	if _, err := p.ptmx.Write(data); err != nil {
-		return errors.Join(ErrClosed, err)
+	// The write blocks while the child reads nothing, and closing the master does not end it, nor
+	// does the child's exit. It is left behind then.
+	written := make(chan error, 1)
+	go func() {
+		_, err := p.ptmx.Write(data)
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			return errors.Join(ErrClosed, err)
+		}
+		return nil
+	case <-p.closing:
+	case <-p.done:
 	}
-	return nil
+	return ErrClosed
 }
 
 // sleep waits d, or returns false when the process is closing.

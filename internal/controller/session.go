@@ -86,6 +86,8 @@ type SessionReconciler struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// SessionPullSecret is an image pull secret every session pod gets.
+	SessionPullSecret string
 	// Gateway serves the MCP servers of the Agents.
 	Gateway render.Gateway
 	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
@@ -162,6 +164,12 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 		if err := r.Dispatcher.Released(ctx, ref(s, s.Status.Run)); err != nil {
 			return ctrl.Result{}, err
 		}
+		// Before the cleanup forgets the run.
+		if r.Follower != nil {
+			if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 	if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run)); err != nil {
 		return ctrl.Result{}, err
@@ -173,6 +181,16 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 // teardown deletes the Job of the current run with its pod and saves what is left to save. It
 // returns how long to wait, 0 once everything of the run is gone.
 func (r *SessionReconciler) teardown(ctx context.Context, s *v1alpha1.Session) (time.Duration, error) {
+	alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
+		render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
+	})
+	if err != nil {
+		return 0, err
+	}
+	// A closing pod waits for what it says to be saved, also from an operator that just started.
+	if alive && s.Status.Phase == v1alpha1.PhaseRunning {
+		r.follow(s)
+	}
 	job, _, err := r.job(ctx, s)
 	if err != nil {
 		return 0, err
@@ -186,12 +204,7 @@ func (r *SessionReconciler) teardown(ctx context.Context, s *v1alpha1.Session) (
 		}
 		return startingRequeue, nil
 	}
-	alive, err := PodsAlive(ctx, r.Reader, s.Namespace, client.MatchingLabels{
-		render.LabelSession: s.Name, render.LabelRun: strconv.Itoa(int(s.Status.Run)),
-	})
 	switch {
-	case err != nil:
-		return 0, err
 	case alive:
 		return startingRequeue, nil
 	case !r.drained(s):
@@ -355,6 +368,8 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	// A run is Running once claude was ready; the wrapper may still say that it never was.
 	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
 	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
+	// Before the switch: it turns a run that never was ready into a failed one.
+	reason := endReason(s, phase, report.Code, ready)
 	switch {
 	case s.Spec.Stop:
 	case ready:
@@ -395,7 +410,41 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	}
 	s.Status.Phase, s.Status.Message, s.Status.PodIP = phase, message, ""
 	s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+	if r.Follower != nil {
+		if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), reason); err != nil {
+			return err
+		}
+	}
 	return r.save(ctx, s)
+}
+
+// endReason is why a run ended, as the metrics count it.
+func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready bool) string {
+	switch {
+	case s.Spec.Stop:
+		return "stopped"
+	case timedOut(s):
+		return "never_started"
+	case meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
+		return "aborted"
+	case code == wrapperclient.ExitBootFailed:
+		return "boot_failed"
+	case !ready:
+		return "never_started"
+	case phase != v1alpha1.PhaseFailed:
+		return "idle"
+	case code == wrapperclient.ExitClaudeDied:
+		return "claude_died"
+	case code == wrapperclient.ExitInterrupted:
+		return "interrupted"
+	}
+	return "lost"
+}
+
+// timedOut reports a run given up because it was not Running in time.
+func timedOut(s *v1alpha1.Session) bool {
+	c := meta.FindStatusCondition(s.Status.Conditions, ConditionAborted)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == "StartTimeout"
 }
 
 // exitCode of the wrapper as the pod of the current run shows it, -1 when it does not.
@@ -523,7 +572,15 @@ func (r *SessionReconciler) starting(ctx context.Context, s *v1alpha1.Session) (
 	call, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	to := wrapperclient.Target{IP: ip, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)}
-	if ip == "" || r.Wrapper.Ready(call, to) != nil {
+	var notReady error
+	if ip != "" {
+		notReady = r.Wrapper.Ready(call, to)
+	}
+	// An image that speaks another protocol never gets better.
+	if errors.Is(notReady, wrapperclient.ErrViolation) {
+		return r.setAbort(ctx, s, "Protocol", notReady.Error())
+	}
+	if ip == "" || notReady != nil {
 		message, err := r.podProblem(ctx, pod)
 		if err == nil && r.overdue(s) {
 			return r.timeout(ctx, s, message)
@@ -760,7 +817,7 @@ func (r *SessionReconciler) cleanup(ctx context.Context, s *v1alpha1.Session, ru
 func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (render.Input, error) {
 	in := render.Input{
 		Session: s, Agent: &v1alpha1.Agent{}, Run: s.Status.Run, Services: map[string]render.Service{},
-		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage,
+		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage, PullSecret: r.SessionPullSecret,
 		Gateway: r.Gateway,
 	}
 	get := func(name v1alpha1.ObjectName, o client.Object) error {

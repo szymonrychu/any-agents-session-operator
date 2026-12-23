@@ -1,10 +1,11 @@
 name: release
 
 # Pushing a tag vX.Y.Z publishes both images and the chart to ghcr.io/szymonrychu and makes the
-# GitHub release. The tag commit must be on main.
+# GitHub release. The tag commit must be on main. A tag vX.Y.Z-rc.N publishes the same way, as a
+# prerelease that does not become the latest release.
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"]
 
 permissions:
   contents: read
@@ -81,4 +82,7 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          flags=()
+          [[ $GITHUB_REF_NAME != *-rc.* ]] || flags=(--prerelease --latest=false)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"

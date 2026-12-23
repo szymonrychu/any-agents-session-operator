@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 )
@@ -107,10 +106,8 @@ func TestParseQueuedCommandAttachmentCarriesMessageMarker(t *testing.T) {
 	}
 }
 
-func TestParseSkipsMetaCompactMalformedAndUnknown(t *testing.T) {
+func TestParseSkipsMalformedAndUnknown(t *testing.T) {
 	lines := []string{
-		`{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}`,
-		`{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}`,
 		`not json`,
 		`[1,2]`,
 		`{"type":"queue-operation","operation":"enqueue"}`,
@@ -135,10 +132,43 @@ func TestParseThinkingSidechainAndTruncation(t *testing.T) {
 			t.Fatalf("sidechain flags lost: %+v", e)
 		}
 	}
-	long := strings.Repeat("x", MaxResultChars+50)
+	long := strings.Repeat("x", redact.MaxText+50)
 	res := ParseLine([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"`+long+`"}]}}`), nil)
-	if len(res) != 1 || !strings.HasSuffix(res[0].Text, "...[truncated]") || len(res[0].Text) != MaxResultChars+len("...[truncated]") {
+	if len(res) != 1 || len(res[0].Text) != redact.MaxText || !res[0].Truncated || res[0].Bytes != int64(len(long)) {
 		t.Fatalf("result = %d chars", len(res[0].Text))
+	}
+}
+
+func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
+	one := func(line string) Event {
+		t.Helper()
+		ev := ParseLine([]byte(line), nil)
+		if len(ev) != 1 {
+			t.Fatalf("%s -> %+v", line, ev)
+		}
+		return ev[0]
+	}
+	if e := one(`{"type":"user","isMeta":true,"message":{"content":"note"}}`); e.Kind != UserPrompt || !e.Meta || e.Text != "note" {
+		t.Fatalf("meta = %+v", e)
+	}
+	if e := one(`{"type":"user","isCompactSummary":true,"message":{"content":"summary"}}`); e.Kind != Compacted || e.Text != "summary" {
+		t.Fatalf("compact = %+v", e)
+	}
+	e := one(`{"type":"user","toolUseResult":{"persistedOutputPath":"/p/tool-results/b1.txt","persistedOutputSize":200000},"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"a"},{"type":"image","source":{}}]}]}}`)
+	if e.Kind != ToolResult || e.OutputPath != "/p/tool-results/b1.txt" || e.Text != "a\n[image]" {
+		t.Fatalf("result = %+v", e)
+	}
+	if e := one(`{"type":"user","message":{"content":[{"type":"document"}]}}`); e.Kind != UserPrompt || e.Text != "[document]" {
+		t.Fatalf("document = %+v", e)
+	}
+}
+
+// An unknown block is named, as thinking: it is never the answer text of a turn.
+func TestParseNamesUnknownAssistantBlocks(t *testing.T) {
+	line := `{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"},{}],"usage":{"output_tokens":3}}}`
+	ev := ParseLine([]byte(line), nil)
+	if len(ev) != 2 || ev[0].Kind != Thinking || ev[0].Text != "[redacted_thinking]" || ev[1].Usage.OutputTokens != 3 {
+		t.Fatalf("events = %+v", ev)
 	}
 }
 
@@ -190,6 +220,23 @@ func TestLocateFindsSessionFileByGlob(t *testing.T) {
 	}
 	if got := Locate(cfg, "abc", "workdir"); got != other {
 		t.Fatalf("got %q, want the glob match", got)
+	}
+}
+
+// Whoever opens what Locate returns must not hang: a pipe is no transcript.
+func TestLocateSkipsWhatIsNotARegularFile(t *testing.T) {
+	cfg := t.TempDir()
+	piped := filepath.Join(cfg, "projects", "-a")
+	mkdir(t, piped)
+	fifo(t, filepath.Join(piped, "abc.jsonl"))
+	if got := Locate(cfg, "abc", "workdir"); got != "" {
+		t.Fatalf("located %q", got)
+	}
+	file := filepath.Join(cfg, "projects", "-b", "abc.jsonl")
+	mkdir(t, filepath.Dir(file))
+	write(t, file, "")
+	if got := Locate(cfg, "abc", "workdir"); got != file {
+		t.Fatalf("got %q, want the file behind the pipe", got)
 	}
 }
 
@@ -285,23 +332,13 @@ func TestTailerFollowsPathWhenFileAppears(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "late.jsonl")
 	c := &collector{}
-	var mu sync.Mutex
 	found := ""
-	tl := NewTailer(TailerOptions{
-		Path: func() string { mu.Lock(); defer mu.Unlock(); return found }, OnEvents: c.add, Poll: 10 * time.Millisecond,
-	})
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() { tl.Run(stop); close(done) }()
-	defer func() { close(stop); <-done }()
+	tl := NewTailer(TailerOptions{Path: func() string { return found }, OnEvents: c.add})
+	tl.Flush()
 	appendFile(t, path, assistantLine("hello"))
-	mu.Lock()
+	tl.Flush() // the path is not known yet
 	found = path
-	mu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(c.texts()) == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	tl.Flush()
 	if got := strings.Join(c.texts(), ","); got != "hello" {
 		t.Fatalf("texts = %q", got)
 	}

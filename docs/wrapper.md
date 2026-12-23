@@ -8,23 +8,28 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `PUT /v1/transcript?claude_session_id=<uuid>` | upload a transcript to resume, before start |
 | `GET /v1/transcript` | the current transcript (JSONL), id in `X-Claude-Session-Id` |
 | `POST /v1/start` `{"resume"}` | boot claude, once; `resume` may be empty. It types nothing |
-| `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `regular` or `interrupt` |
+| `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `next` or `interrupt` |
 | `GET /v1/messages/{id}` | the state of a message |
 | `POST /v1/interrupt` | stop the running turn |
+| `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `run.ended` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
+| `GET /v1/subagents` | the subagent files of this run, `application/gzip`: a tar of `<claude session id>/agent-<id>.jsonl` and `.meta.json`; 404 `no_subagents` |
 | `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
+
+`WRAPPER_PROTOCOL` must be `3`, the protocol of this wrapper, or the process does not start. Every
+answer names it as `X-Aaso-Protocol`, and the operator gives up a run whose wrapper names another.
 
 `WRAPPER_RUN_ID` names the run of the pod. It is returned as `X-Aaso-Run` on every answer, and a
 request with another `X-Aaso-Run` is refused with 421 `wrong_run`: pod addresses are reused.
 Without the header a request is served.
 
 `/exit`, `/quit`, `/login` and `/logout` are refused. Text starting with `!` is typed after a
-space, so claude never runs it in the shell. A turn ended by an API error is `turn_failed`.
+space, so claude never runs it in the shell. A turn ended by an API error is `turn.failed`.
 
 ## Messages
 
 The starting prompt is the first message. `/v1/start` answers before claude is up: wait for
-`ready_once` or `session_ready`, before which a message is refused with 409 `not_ready`. An id
+`ready_once` or `run.ready`, before which a message is refused with 409 `not_ready`. An id
 is 1 to 128 of `A-Z a-z 0-9 . _ : -`, chosen by the caller.
 
 `POST /v1/messages` answers 202 `{disposition, turn_id, confirmed, state}` once claude has
@@ -39,14 +44,14 @@ longer timeout than that. A text typed into a running turn is answered at once, 
 | `dropped` | claude gave it up: it exited, the turn failed or was interrupted first |
 
 The proof is the marker `<!-- aaso message: <id> -->` in a `user` record or a `queued_command`
-attachment of the transcript, and `message_confirmed` follows it. The `UserPromptSubmit` hook
+attachment of the transcript, and `message.confirmed` follows it. The `UserPromptSubmit` hook
 is no proof: on Claude Code 2.1.357 a message queued during a turn is at that point only in
 memory, and a resume does not replay its `queue-operation` record. An idle claude records a
 message within a second (about 6s for the first of a conversation); one typed into a running
 turn is recorded at the next tool boundary, or when the turn ends, so it can stay `typed` for
 as long as a tool or a reply takes. It may still become `confirmed` later, even from `dropped`.
 A repeated id is never typed again: it answers `disposition: duplicate` with the present state.
-`message_dropped` names a message to send again under a new id; a turn interrupted before
+`message.dropped` names a message to send again under a new id; a turn interrupted before
 claude recorded its text drops it without that event.
 
 `disposition` is `started`, `delivered`, `duplicate` or `queued`. A slash command is confirmed
@@ -54,7 +59,7 @@ only when typed to an idle claude that records it: custom commands, skills, `/co
 `/clear`. Commands the screen handles alone (`/cost`, `/model`, an unknown one) leave no
 record and stay `typed`; the request returns when their turn ends, about 12s. `queued` is a
 slash command typed into a running turn: claude reports nothing that names it, so
-`message_queued` is its last event, it stays `typed` and the request returns at once.
+`message.queued` is its last event, it stays `typed` and the request returns at once.
 
 After an interrupted or crashed run the caller continues the conversation with a message of its
 own, sent like any first message.
@@ -68,33 +73,69 @@ changes on `/clear`. Claude Code 2.1.357 resumes every prefix of whole lines tha
 result, between parallel results and with a subagent running (the subagent's own work is not
 in the file and is lost). Claude closes what is open itself. `PUT` cuts an unfinished last line
 off; a file without any such record, which claude refuses to resume, is left out altogether and
-`/v1/start` with that id starts a new conversation under it. `transcript_trimmed` reports either,
+`/v1/start` with that id starts a new conversation under it. `session.trimmed` reports either,
 with `reason` `cut_line` or `no_conversation` and the `bytes` cut.
 
 ## Events
 
 Every event has `type`, `seq` (also the SSE `id`) and `time` (RFC 3339, UTC, milliseconds).
-A `gap` event means earlier events were dropped from the buffer. `script_finished` carries
-`script` (`start`, `resume`, `stop`), the last 16 KiB of its output in `text`, redacted, and
-`is_error` with `reason` when it failed.
+A `gap` event means earlier events were dropped from the buffer. `hook.finished` reports one
+lifecycle hook: `phase` is `start`, `resume` or `stop`, `hook` its name, `text` the
+last 16 KiB of its output, redacted, `duration_ms` how long it ran, and `is_error` with `reason`
+say that it failed.
 
-`session_ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
-(`/v1/start` answers before the boot). `exited` is the last event, with `reason` and
-`exit_code`. An event above 768 KiB is sent without its `input` and with a shortened `text`,
-marked `truncated`.
+`run.ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
+(`/v1/start` answers before the boot). `run.ended` is the last event, with `reason` and
+`exit_code`.
+
+The log holds every record claude writes to its transcripts, secrets masked:
+
+- `user.message`: `text` without the markers, `source` `user` (sent over the API or a slash
+  command), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
+  notifications, interrupt notes and what claude writes itself). `turn.started` carries `text`
+  only for a slash command, which claude may not record; `message.queued` carries it too.
+- `agent.message`, `agent.thinking` (a summary, when the model thinks at all), `agent.tool_use`,
+  `agent.tool_result` with the tool's `name` and the whole output (of a failed command claude
+  keeps about 10,000 characters), `session.compacted`. A block of an unknown type in an answer
+  (`redacted_thinking`) shows as `agent.thinking` with the text `[<type>]`.
+- `agent.usage`: once per message, with its highest counts, when the next message of that agent
+  follows or the turn, the subagent or the run ends.
+- `subagent.started` and `subagent.finished`, more than once for one that is woken again, with
+  `parent_agent_id`, `agent_type`, `description` and `depth`. Every event of a subagent has
+  `agent_id` and `parent_tool_use_id`, the call that started it, and no `turn_id`.
+
+A record of the main agent outside a turn has no `turn_id`. The ends of a turn have
+`duration_ms`. An event above 768 KiB loses the end of its `text`, or has as `input` a string
+with the start of its JSON; `truncated` is set and `bytes` is the full size. The wrapper keeps
+the last 16384 events or 64 MiB. Once claude has ended, what it wrote last is read for at most
+the time it had to end.
 
 ## Exit codes
 
-| Code | `reason` of `exited` | When |
+| Code | `reason` of `run.ended` | When |
 |---|---|---|
 | 0 | `idle_timeout`, `signal` | idle for `WRAPPER_IDLE_TIMEOUT` (1h, `0` disables), or SIGTERM while no turn ran |
 | 1 | `claude_died` | claude died after it was ready; also when the wrapper itself cannot start (no events) |
-| 3 | `boot_failed` | claude never became ready, a failing start or resume script included |
+| 3 | `boot_failed` | claude never became ready, a failing start or resume hook included |
 | 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever); the idle timeout does not run before the start |
 | 5 | `interrupted` | SIGTERM cut a running turn or a message short |
 
-The process keeps answering for `WRAPPER_EXIT_GRACE` (5s) before it exits. A turn may run as
-long as it likes unless `WRAPPER_TURN_MAX` (a duration, default `0`: off) says otherwise.
+A turn may run as long as it likes unless `WRAPPER_TURN_MAX` (a duration, default `0`: off) says
+otherwise.
+
+## Closing
+
+From the moment it closes (`run.closing`), messages and interrupts are refused with 409. On SIGTERM,
+when claude was ready and `WRAPPER_STOP_MESSAGE` is set, that text is typed into the
+conversation on the interrupt lane, without an Escape, with the id `aaso:stop:<uuid>`. The
+wrapper waits for claude to record it and be ready again, or for a dialog or claude's end. Then
+it ends the turn that still runs and claude with its background work, runs the stop hooks,
+publishes `run.ended` and waits for `POST /v1/saved`.
+
+`WRAPPER_STOP_GRACE` (`180s`) is the time for all of that, G, counted from the signal: the message
+has until 2/3 G, the hooks until 8/9 G, `saved` until G minus 2s (G/15 when that is less). Without
+a message the hooks have 2/9 G and `saved` until G/3. A run that never became ready waits at most
+5s for `saved`. Give the pod a grace period of G.
 
 ## What the operator accepts from a pod
 
@@ -117,13 +158,23 @@ by itself (`nohup cmd &`, `setsid`).
 `WRAPPER_MCP_CONFIG` names a `{"mcpServers":{...}}` file, passed as `--mcp-config`. A missing
 or invalid file fails the boot.
 
-## Lifecycle scripts
+## Lifecycle hooks
 
-`WRAPPER_SCRIPT_START`, `WRAPPER_SCRIPT_RESUME` and `WRAPPER_SCRIPT_STOP` are paths of
-executables, run in the workdir with claude's environment. `start`, or `resume` when
-`/v1/start` names a session, runs before claude launches, within `WRAPPER_SCRIPT_TIMEOUT`
-(`10m`); a non-zero exit fails the boot. `stop` runs after claude stopped, on every exit of a
-process that was started, within `WRAPPER_STOP_TIMEOUT` (`30s`); its failure changes nothing
-else. Give the pod a grace period above the stop timeout plus `WRAPPER_EXIT_GRACE` plus 5s.
+`WRAPPER_HOOK_DIR` holds files named `<phase>-<NN>-<name>`, phase `start`, `resume` or `stop`.
+The files of a phase run one by one, sorted by name, in the workdir with claude's environment. A
+file without `#!` runs as `/bin/sh <file>`.
+
+`start`, or `resume` when `/v1/start` names a session, runs before claude launches. The first
+failure ends the list and fails the boot; all of them together have `WRAPPER_HOOK_TIMEOUT`
+(`10m`).
+
+`stop` runs after claude stopped, on every exit of a process that was started, with
+`AASO_STOP_REASON` set to `idle_timeout`, `signal` or `failed`. Every one runs, and their
+failures change nothing else. All of them share the time until the end of the hooks (see
+Closing): each gets the time left divided by the hooks left.
+
+The output of a hook also goes to the log, one line per output line (`hook output` with `phase`,
+`hook` and `line`), redacted, the last 64 KiB at most.
+
 Also read: `WRAPPER_WORKDIR` (`/workspace`), `WRAPPER_CLAUDE_BIN` (`claude`),
 `CLAUDE_CONFIG_DIR`. Everything but `WRAPPER_*` is passed to claude.

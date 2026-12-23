@@ -18,9 +18,12 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -35,7 +38,7 @@ const (
 
 var (
 	errCaughtUp = errors.New("caught up")
-	eventName   = regexp.MustCompile(`^[a-z_]{1,40}$`)
+	eventName   = regexp.MustCompile(`^[a-z_.]{1,40}$`)
 )
 
 // gapError: the pod dropped events up to seq that the client has not seen.
@@ -73,6 +76,8 @@ type stream struct {
 	name   types.NamespacedName
 	key    archive.SessionKey
 	follow bool
+	// mainOnly leaves the events of subagents out.
+	mainOnly bool
 	// cursor is the last event sent or skipped.
 	cursor archive.Cursor
 	// missing is the last event a pod dropped that the client still waits for.
@@ -102,16 +107,58 @@ func parseCursor(r *http.Request) (archive.Cursor, error) {
 	return c, nil
 }
 
+// openStream takes a slot for an event stream and returns what frees it. A zero pool is the
+// admin's, who counts for the total only.
+func (s *Server) openStream(pool queue.PoolRef) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	admin := pool == queue.PoolRef{}
+	if s.streams >= maxStreams || !admin && s.poolStreams[pool] >= maxPoolStreams {
+		return nil, apiError{http.StatusServiceUnavailable, "too_many_streams"}
+	}
+	if s.poolStreams == nil {
+		s.poolStreams = map[queue.PoolRef]int{}
+	}
+	s.streams++
+	if !admin {
+		s.poolStreams[pool]++
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.streams--
+		if !admin {
+			s.poolStreams[pool]--
+		}
+	}, nil
+}
+
 // getEvents streams the history from the archive, then live from the pod of each run.
 func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
-	if err != nil {
-		return err
+	q := r.URL.Query()
+	namespace, name := q.Get("namespace"), q.Get("session")
+	// A cache would read a "/" in a name as the namespace.
+	if len(validation.IsDNS1123Subdomain(namespace)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 ||
+		q.Has("agent") && q.Get("agent") != "main" {
+		return errBadRequest
 	}
 	cursor, err := parseCursor(r)
 	if err != nil {
 		return err
 	}
+	sess, err := s.sessionOf(r.Context(), token, namespace, name)
+	if err != nil {
+		return err
+	}
+	var pool queue.PoolRef
+	if !s.admin(token) {
+		pool = queue.PoolRef{Namespace: sess.Namespace, Name: string(sess.Spec.PoolRef)}
+	}
+	free, err := s.openStream(pool)
+	if err != nil {
+		return err
+	}
+	defer free()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	rc := http.NewResponseController(w)
@@ -140,12 +187,12 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, token string)
 	defer wg.Wait()
 	defer cancel()
 	st := &stream{
-		s: s, out: out, cursor: cursor, key: key(sess), follow: r.URL.Query().Get("follow") != "false",
+		s: s, out: out, cursor: cursor, key: key(sess), follow: q.Get("follow") != "false", mainOnly: q.Has("agent"),
 		name: types.NamespacedName{Namespace: sess.Namespace, Name: sess.Name},
 	}
 	if err := st.run(ctx); err != nil && ctx.Err() == nil {
 		// The client reconnects with its last id.
-		slog.Warn("event stream ended", "session", st.name.String(), "err", err)
+		slog.Warn("event stream ended", "namespace", st.name.Namespace, "session", st.name.Name, "err", err)
 	}
 	return nil
 }
@@ -221,7 +268,7 @@ func (st *stream) run(ctx context.Context) error {
 			err := st.pod(ctx, int(run), target(sess))
 			drain = true // the stream ended: what it missed may be archived by now
 			if errors.Is(err, wrapperclient.ErrViolation) {
-				slog.Warn("pod not asked again", "session", st.name.String(), "run", run, "err", err)
+				slog.Warn("pod not asked again", "namespace", st.name.Namespace, "session", st.name.Name, "run", run, "err", err)
 				st.violated = int(run)
 			}
 			var gap gapError
@@ -329,7 +376,7 @@ func (st *stream) pod(ctx context.Context, run int, to wrapperclient.Target) err
 	}
 	err := st.s.Wrapper.Events(ctx, to, uint64(st.seen(run)), func(e wrapperclient.Event) error {
 		seq := int64(e.ID)
-		if e.Type == "gap" {
+		if e.Type == string(events.Gap) {
 			var data struct {
 				Seq int64 `json:"seq"`
 			}
@@ -362,21 +409,34 @@ func (st *stream) pod(ctx context.Context, run int, to wrapperclient.Target) err
 // gap tells the client that the events up to seq are lost to it.
 func (st *stream) gap(run int, seq int64) error {
 	st.cursor = archive.Cursor{Run: run, Seq: seq}
-	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: gap\ndata: {\"type\":\"gap\",\"run\":%d,\"seq\":%d}\n\n", run, seq, run, seq))
+	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: %s\ndata: {\"type\":%q,\"id\":\"%d.%d\",\"run\":%d,\"seq\":%d}\n\n",
+		run, seq, events.Gap, events.Gap, run, seq, run, seq))
 }
 
-// send writes one event. The data comes from a pod, so nothing of it may break the framing.
+// send writes one event under the id and run of the cursor, or only moves the cursor past one
+// that is left out. The data comes from a pod, so nothing of it may break the framing.
 func (st *stream) send(run int, seq int64, data json.RawMessage) error {
 	st.cursor = archive.Cursor{Run: run, Seq: seq}
-	var line bytes.Buffer
-	if err := json.Compact(&line, data); err != nil {
+	var event map[string]json.RawMessage
+	if json.Unmarshal(data, &event) != nil || event == nil {
 		return nil
 	}
-	var event struct {
-		Type string `json:"type"`
+	var agent, kind string
+	_ = json.Unmarshal(event["agent_id"], &agent)
+	if st.mainOnly && agent != "" {
+		return nil
 	}
-	if json.Unmarshal(data, &event) != nil || !eventName.MatchString(event.Type) {
-		event.Type = "message"
+	if _ = json.Unmarshal(event["type"], &kind); !eventName.MatchString(kind) {
+		kind = "message"
 	}
-	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: %s\ndata: %s\n\n", run, seq, event.Type, line.Bytes()))
+	event["id"] = json.RawMessage(fmt.Sprintf(`"%d.%d"`, run, seq))
+	event["run"] = json.RawMessage(strconv.Itoa(run))
+	var line bytes.Buffer
+	enc := json.NewEncoder(&line)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(event); err != nil {
+		return nil
+	}
+	// Encode ends the line.
+	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: %s\ndata: %s\n", run, seq, kind, line.Bytes()))
 }

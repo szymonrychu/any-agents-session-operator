@@ -10,20 +10,20 @@ import (
 	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
+	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
 const (
 	envPrefix          = "WRAPPER_"
 	defaultListen      = ":8080"
 	defaultIdleTimeout = time.Hour
-	defaultExitGrace   = 5 * time.Second
 
 	defaultStartTimeout   = 15 * time.Minute
 	defaultConfirmTimeout = 30 * time.Second
 
 	defaultBackgroundMax = 4 * time.Hour
-	defaultScriptTimeout = 10 * time.Minute
-	defaultStopTimeout   = 30 * time.Second
+	defaultHookTimeout   = 10 * time.Minute
+	defaultStopGrace     = 180 * time.Second
 	defaultWorkdir       = "/workspace"
 	// projectDir pins where claude keeps the transcripts of the workdir.
 	projectDir = "workdir"
@@ -47,11 +47,14 @@ type Config struct {
 	RunID string
 	// MCPConfig is a {"mcpServers":{...}} file passed to claude.
 	MCPConfig string
-	// ScriptStart or ScriptResume runs before claude launches, ScriptStop after it stopped.
-	ScriptStart, ScriptResume, ScriptStop string
-	ScriptTimeout, StopTimeout            time.Duration
-	// ExitGrace keeps the events and the transcript readable after claude stopped.
-	ExitGrace time.Duration
+	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
+	// hooks together; 0 no limit.
+	HookDir     string
+	HookTimeout time.Duration
+	// StopMessage is typed to claude when the process is told to stop; empty types nothing.
+	StopMessage string
+	// StopGrace is the time the process has from then on; 0 is the default.
+	StopGrace time.Duration
 	// Env is claude's environment.
 	Env     []string
 	Timings session.Timings
@@ -68,6 +71,11 @@ func FromEnv(environ []string) (Config, error) {
 			env = append(env, kv)
 		}
 	}
+	// An image of another release than the operator would ignore settings without a word.
+	if got := vars["WRAPPER_PROTOCOL"]; got != wrapperclient.Protocol {
+		return Config{}, fmt.Errorf("WRAPPER_PROTOCOL is %q, this wrapper speaks %q: set Agent spec.harness.image to the image of the operator's release",
+			got, wrapperclient.Protocol)
+	}
 	cfg := Config{
 		Listen:    cmp.Or(vars["WRAPPER_LISTEN"], defaultListen),
 		Workdir:   cmp.Or(vars["WRAPPER_WORKDIR"], defaultWorkdir),
@@ -75,11 +83,11 @@ func FromEnv(environ []string) (Config, error) {
 		ConfigDir: vars["CLAUDE_CONFIG_DIR"],
 		Env:       env,
 
-		RunID:        vars["WRAPPER_RUN_ID"],
-		MCPConfig:    vars["WRAPPER_MCP_CONFIG"],
-		ScriptStart:  vars["WRAPPER_SCRIPT_START"],
-		ScriptResume: vars["WRAPPER_SCRIPT_RESUME"],
-		ScriptStop:   vars["WRAPPER_SCRIPT_STOP"],
+		RunID:     vars["WRAPPER_RUN_ID"],
+		MCPConfig: vars["WRAPPER_MCP_CONFIG"],
+		HookDir:   vars["WRAPPER_HOOK_DIR"],
+
+		StopMessage: vars["WRAPPER_STOP_MESSAGE"],
 	}
 	if cfg.ConfigDir == "" {
 		home, err := os.UserHomeDir()
@@ -93,14 +101,13 @@ func FromEnv(environ []string) (Config, error) {
 		fallback time.Duration
 	}{
 		"WRAPPER_IDLE_TIMEOUT":    {&cfg.IdleTimeout, defaultIdleTimeout},
-		"WRAPPER_EXIT_GRACE":      {&cfg.ExitGrace, defaultExitGrace},
+		"WRAPPER_STOP_GRACE":      {&cfg.StopGrace, defaultStopGrace},
 		"WRAPPER_START_TIMEOUT":   {&cfg.StartTimeout, defaultStartTimeout},
 		"WRAPPER_CONFIRM_TIMEOUT": {&cfg.ConfirmTimeout, defaultConfirmTimeout},
 		"WRAPPER_TURN_MAX":        {&cfg.Timings.TurnMax, 0},
 
 		"WRAPPER_BACKGROUND_MAX": {&cfg.BackgroundMax, defaultBackgroundMax},
-		"WRAPPER_SCRIPT_TIMEOUT": {&cfg.ScriptTimeout, defaultScriptTimeout},
-		"WRAPPER_STOP_TIMEOUT":   {&cfg.StopTimeout, defaultStopTimeout},
+		"WRAPPER_HOOK_TIMEOUT":   {&cfg.HookTimeout, defaultHookTimeout},
 	} {
 		*d.into = d.fallback
 		if v := vars[name]; v != "" {

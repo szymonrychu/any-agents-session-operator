@@ -210,9 +210,34 @@ func (q *Postgres) EnqueueSession(ctx context.Context, s SessionRef, p PoolRef, 
 	return i, err
 }
 
-func (q *Postgres) EnqueueResume(ctx context.Context, s SessionRef, p PoolRef) (Item, error) {
-	i, _, err := q.enqueue(ctx, Item{Kind: KindResume, Pool: p, Session: s},
-		`WHERE session_ns = $1 AND session_name = $2 AND kind = 'resume' AND state IN ('queued', 'claimed')`, s.Namespace, s.Name)
+// Finished counts the items of the session that ended, done or removed.
+func (q *Postgres) Finished(ctx context.Context, s SessionRef) (n int, err error) {
+	err = q.db.QueryRow(ctx, `SELECT count(*) FROM items
+		WHERE session_ns = $1 AND session_name = $2 AND state IN ('done', 'removed')`, s.Namespace, s.Name).Scan(&n)
+	return n, err
+}
+
+func (q *Postgres) EnqueueResume(ctx context.Context, s SessionRef, p PoolRef, finished int) (Item, error) {
+	var id uuid.UUID
+	// One statement, so one view of the items: an open resume that ends meanwhile cannot slip
+	// between the two conditions.
+	err := q.db.QueryRow(ctx, `INSERT INTO items (kind, pool_ns, pool_name, session_ns, session_name)
+		SELECT 'resume', $1, $2, $3, $4 WHERE NOT EXISTS (SELECT 1 FROM items
+			WHERE session_ns = $3 AND session_name = $4 AND kind = 'resume' AND state IN ('queued', 'claimed'))
+		AND (SELECT count(*) FROM items
+			WHERE session_ns = $3 AND session_name = $4 AND state IN ('done', 'removed')) = $5
+		ON CONFLICT DO NOTHING RETURNING id`, p.Namespace, p.Name, s.Namespace, s.Name, finished).Scan(&id)
+	switch {
+	case err == nil:
+		return findItem(ctx, q.db, `WHERE id = $1`, id)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Item{}, typed(err)
+	}
+	i, err := findItem(ctx, q.db, `WHERE session_ns = $1 AND session_name = $2 AND kind = 'resume'
+		AND state IN ('queued', 'claimed')`, s.Namespace, s.Name)
+	if errors.Is(err, ErrNotFound) {
+		return Item{}, nil
+	}
 	return i, err
 }
 
@@ -247,6 +272,9 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 		}
 		if i.Session.Name == "" {
 			i.Session = SessionRef{Namespace: i.Pool.Namespace, Name: q.name(i)}
+		}
+		if err := countFirstWait(ctx, tx, i); err != nil {
+			return err
 		}
 		i.State = StateClaimed
 		err = tx.QueryRow(ctx, `UPDATE items SET state = 'claimed', session_ns = $2, session_name = $3, claimed_at = now()
@@ -443,6 +471,10 @@ func (q *Postgres) Forget(ctx context.Context, s SessionRef) error {
 		if _, err := tx.Exec(ctx, `UPDATE items SET state = CASE WHEN state = 'queued' THEN 'removed' ELSE 'done' END,
 			session_ns = '', session_name = '', prompt = '', labels = NULL, finished_at = now()
 			WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
+			return err
+		}
+		// The counters of its runs stay.
+		if _, err := tx.Exec(ctx, `DELETE FROM runs WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM messages WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name)

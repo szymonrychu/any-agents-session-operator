@@ -259,8 +259,8 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
 		"WRAPPER_LISTEN=" + net.JoinHostPort(ip, "8080"), "WRAPPER_CLAUDE_BIN=" + k.claude,
 		"WRAPPER_WORKDIR=" + filepath.Join(dir, "work"), "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "config"),
-		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
-		"WRAPPER_EXIT_GRACE=2s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
+		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
+		"WRAPPER_STOP_GRACE=20s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -410,8 +410,8 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	defer server.Close()
 
 	check(t, k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: ns},
-		Spec: v1alpha1.AgentSpec{Image: "img:1", IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
-			Env: []v1alpha1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
+		Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
+			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
 		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1,
 			AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "pool-token", Key: "token"}}}))
@@ -445,13 +445,17 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	})
 	var session string
 	eventually(t, "the session", func() bool {
-		session, _ = post("/v1/pools/"+ns+"/p/events", `{"id":"e1","prompt":"hello"}`)["session"].(string)
+		session, _ = post("/v1/messages", `{"namespace":"`+ns+`","pool":"p","id":"e1","text":"hello"}`)["session"].(string)
 		return session != ""
 	})
 	path := "/v1/sessions/" + ns + "/" + session
+	send := func(fields string) {
+		t.Helper()
+		post("/v1/messages", `{"namespace":"`+ns+`","session":"`+session+`",`+fields+`}`)
+	}
 	var res *http.Response
 	eventually(t, "the event stream", func() bool {
-		res, err = call(http.MethodGet, path+"/events", "")
+		res, err = call(http.MethodGet, "/v1/events?namespace="+ns+"&session="+session, "")
 		if err == nil && res.StatusCode != http.StatusOK {
 			_ = res.Body.Close()
 			return false
@@ -465,7 +469,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	answered := func(run, text string) func() bool {
 		return func() bool {
 			return slices.ContainsFunc(out.all(), func(e event) bool {
-				return e.kind == "turn_completed" && e.text == text && strings.HasPrefix(e.id, run+".")
+				return e.kind == "turn.completed" && e.text == text && strings.HasPrefix(e.id, run+".")
 			})
 		}
 	}
@@ -477,18 +481,18 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	eventually(t, "the answer", answered("1", "echo: hello"))
 	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
 
-	post(path+"/messages", `{"id":"m1","text":"again"}`)
+	send(`"id":"m1","text":"again"`)
 	eventually(t, "the answer of the resumed run", answered("2", "echo: again"))
 	eventually(t, "the second idle exit", func() bool {
 		return phase() == v1alpha1.PhaseFinished &&
-			slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run_complete" && strings.HasPrefix(e.id, "2.") })
+			slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run.complete" && strings.HasPrefix(e.id, "2.") })
 	})
 
 	var completed, order []string
 	for _, e := range out.all() {
 		run, _, _ := strings.Cut(e.id, ".")
 		order = append(order, run)
-		if e.kind == "turn_completed" {
+		if e.kind == "turn.completed" {
 			completed = append(completed, run+" "+e.text)
 		}
 		if e.kind == "gap" {
@@ -508,14 +512,14 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		t.Errorf("transcript: %s", saved)
 	}
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
-	post(path+"/messages", `{"id":"m2","text":"long job"}`)
+	send(`"id":"m2","text":"long job"`)
 	eventually(t, "the long turn", func() bool {
-		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "turn_started" && e.text == "long job" })
+		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "user.message" && e.text == "long job" })
 	})
 	time.Sleep(2 * time.Second) // the tool is running
-	post(path+"/messages", `{"id":"m3","text":"later"}`)
+	send(`"id":"m3","text":"later"`)
 	time.Sleep(time.Second)
-	post(path+"/messages", `{"id":"m4","text":"now","lane":"interrupt"}`)
+	send(`"id":"m4","text":"now","lane":"interrupt"`)
 	asked := time.Now()
 	eventually(t, "the interrupt lane", func() bool {
 		res, err := call(http.MethodGet, path+"/messages", "")

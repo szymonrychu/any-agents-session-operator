@@ -1,10 +1,12 @@
 package render
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -44,6 +46,9 @@ const (
 	dirManaged     = "/etc/claude-code"
 	dirWorkspace   = "/workspace"
 	dirHome        = "/home/agent"
+	dirCreds       = "/creds"
+
+	defaultGrace = 180
 
 	// secretMode lets root and the sidecar's group read the files.
 	secretMode = 0o440
@@ -74,30 +79,25 @@ func (in Input) env() []corev1.EnvVar {
 	add("127.0.0.1,localhost", noProxy...)
 	// Whatever uses the proxy sees certificates of this CA only.
 	add(dirCACert+"/ca.crt", caEnv...)
+	add(wrapperclient.Protocol, "WRAPPER_PROTOCOL")
 	add(wrapperclient.RunID(string(in.Session.UID), in.Run), "WRAPPER_RUN_ID")
 	add(spec.IdleTimeout.Duration.String(), "WRAPPER_IDLE_TIMEOUT")
 	add(spec.BackgroundMax.Duration.String(), "WRAPPER_BACKGROUND_MAX")
 	add(spec.TurnMax.Duration.String(), "WRAPPER_TURN_MAX")
 	add(dirAgent+"/"+fileMCP, "WRAPPER_MCP_CONFIG")
-	for _, s := range []struct{ name, file, text string }{
-		{"WRAPPER_SCRIPT_START", "start.sh", spec.Scripts.Start},
-		{"WRAPPER_SCRIPT_RESUME", "resume.sh", spec.Scripts.Resume},
-		{"WRAPPER_SCRIPT_STOP", "stop.sh", spec.Scripts.Stop},
-	} {
-		if s.text != "" {
-			add(dirAgent+"/"+s.file, s.name)
-		}
+	if len(spec.StartHooks)+len(spec.ResumeHooks)+len(spec.StopHooks) > 0 {
+		add(dirAgent+"/"+dirHooks, "WRAPPER_HOOK_DIR")
 	}
-	for _, e := range spec.Env {
-		v := corev1.EnvVar{Name: e.Name, Value: e.Value}
-		if ref := e.SecretKeyRef; ref != nil {
-			v.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: ref.Name}, Key: ref.Key,
-			}}
-		}
-		out = append(out, v)
+	if spec.StopMessage != "" {
+		// The kubelet expands $(NAME) in values.
+		add(strings.ReplaceAll(spec.StopMessage, "$", "$$"), "WRAPPER_STOP_MESSAGE")
 	}
-	return out
+	add((time.Duration(in.grace()) * time.Second).String(), "WRAPPER_STOP_GRACE")
+	return append(out, spec.Envs...)
+}
+
+func (in Input) grace() int64 {
+	return ptr.Deref(in.Agent.Spec.TerminationGracePeriodSeconds, defaultGrace)
 }
 
 func configMapVolume(volume, name string, files ...string) corev1.Volume {
@@ -129,7 +129,7 @@ func restricted(user int64) *corev1.SecurityContext {
 
 func (in Input) agentSecurityContext() *corev1.SecurityContext {
 	out := &corev1.SecurityContext{}
-	if own := in.Agent.Spec.Pod.SecurityContext; own != nil {
+	if own := in.Agent.Spec.Harness.SecurityContext; own != nil {
 		out = own.DeepCopy()
 	}
 	base := restricted(agentUID)
@@ -145,7 +145,7 @@ func (in Input) agentSecurityContext() *corev1.SecurityContext {
 
 func (in Input) podSecurityContext() *corev1.PodSecurityContext {
 	out := &corev1.PodSecurityContext{}
-	if own := in.Agent.Spec.Pod.PodSecurityContext; own != nil {
+	if own := in.Agent.Spec.SecurityContext; own != nil {
 		out = own.DeepCopy()
 	}
 	out.RunAsNonRoot = ptr.To(true)
@@ -157,13 +157,61 @@ func (in Input) podSecurityContext() *corev1.PodSecurityContext {
 	return out
 }
 
-func (in Input) job(egress egressSet) *batchv1.Job {
-	own := in.Agent.Spec.Pod
-	name := RunName(in.Session.Name, in.Session.UID, in.Run)
-	image := in.ProxyImage
-	if image == "" {
-		image = DefaultProxyImage
+func (in Input) proxySecurityContext() *corev1.SecurityContext {
+	out := &corev1.SecurityContext{}
+	if own := in.Agent.Spec.Proxy.SecurityContext; own != nil {
+		out = own.DeepCopy()
 	}
+	base := restricted(proxyUID)
+	out.RunAsUser, out.RunAsGroup = base.RunAsUser, base.RunAsGroup
+	out.AllowPrivilegeEscalation, out.Capabilities = base.AllowPrivilegeEscalation, base.Capabilities
+	if out.ReadOnlyRootFilesystem == nil {
+		out.ReadOnlyRootFilesystem = ptr.To(true)
+	}
+	return out
+}
+
+// proxy is the first init container: it has to listen before anything else talks.
+func (in Input) proxy(mounts []corev1.VolumeMount) corev1.Container {
+	own := in.Agent.Spec.Proxy
+	resources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("96Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
+	}
+	if own.Resources != nil {
+		resources = *own.Resources
+	}
+	return corev1.Container{
+		Name:          containerProxy,
+		Image:         cmp.Or(own.Image, in.ProxyImage, DefaultProxyImage),
+		RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
+		Args:          []string{"-config", dirProxyConfig + "/iron.yaml"},
+		// exec: the listeners are on 127.0.0.1 and the kubelet probes the pod IP.
+		StartupProbe: &corev1.Probe{
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"nc", "-z", "127.0.0.1", strconv.Itoa(tunnelPort)}}},
+			PeriodSeconds:    1,
+			FailureThreshold: 60,
+		},
+		SecurityContext: in.proxySecurityContext(),
+		Resources:       resources,
+		Env:             own.Envs,
+		VolumeMounts:    append(mounts, own.VolumeMounts...),
+	}
+}
+
+// initContainers are the proxy, then the Agent's own init containers and sidecars.
+func (in Input) initContainers(proxyMounts []corev1.VolumeMount) []corev1.Container {
+	out := append([]corev1.Container{in.proxy(proxyMounts)}, in.Agent.Spec.InitContainers...)
+	for _, c := range in.Agent.Spec.SidecarContainers {
+		c.RestartPolicy = ptr.To(corev1.ContainerRestartPolicyAlways)
+		out = append(out, c)
+	}
+	return out
+}
+
+func (in Input) job(egress egressSet) *batchv1.Job {
+	own := in.Agent.Spec
+	name := RunName(in.Session.Name, in.Session.UID, in.Run)
 
 	volumes := []corev1.Volume{
 		configMapVolume(volProxyConfig, name+SuffixProxyConfig),
@@ -178,16 +226,8 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 		proxyMounts = append(proxyMounts, readOnly(volume, credPath(i)))
 	}
 
-	// Two volumes of one ConfigMap: the settings directory holds nothing else.
-	var agentFiles []string
-	for f := range scriptFiles(in.Agent.Spec.Scripts) {
-		agentFiles = append(agentFiles, f)
-	}
-	slices.Sort(agentFiles)
-	config := configMapVolume(volAgentConfig, name+SuffixAgentConfig, append(agentFiles, fileMCP)...)
-	// The wrapper executes the scripts.
-	config.ConfigMap.DefaultMode = ptr.To[int32](0o555)
-	volumes = append(volumes, config,
+	// Two volumes of the run's ConfigMap: the settings directory holds nothing else.
+	volumes = append(volumes, configVolume(own, name+SuffixAgentConfig),
 		configMapVolume(volManaged, name+SuffixAgentConfig, fileSettings))
 	agentMounts := []corev1.VolumeMount{
 		readOnly(volCACert, dirCACert),
@@ -221,23 +261,17 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 	volumes = append(volumes, own.Volumes...)
 	agentMounts = append(agentMounts, own.VolumeMounts...)
 
-	proxySecurity := restricted(proxyUID)
-	proxySecurity.ReadOnlyRootFilesystem = ptr.To(true)
 	resources := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")},
 	}
-	if own.Resources != nil {
-		resources = *own.Resources
+	if own.Harness.Resources != nil {
+		resources = *own.Harness.Resources
 	}
 
 	labels := map[string]string{}
 	maps.Copy(labels, own.Labels)
 	maps.Copy(labels, in.labels())
-	grace := own.TerminationGracePeriodSeconds
-	if grace == nil {
-		grace = ptr.To[int64](60)
-	}
 
 	return &batchv1.Job{
 		ObjectMeta: in.meta(name),
@@ -250,37 +284,23 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 					AutomountServiceAccountToken:  ptr.To(false),
 					EnableServiceLinks:            ptr.To(false),
 					ShareProcessNamespace:         ptr.To(false),
-					TerminationGracePeriodSeconds: grace,
-					ImagePullSecrets:              own.ImagePullSecrets,
+					TerminationGracePeriodSeconds: ptr.To(in.grace()),
+					ImagePullSecrets:              in.pullSecrets(),
 					NodeSelector:                  own.NodeSelector,
 					Affinity:                      own.Affinity,
 					Tolerations:                   own.Tolerations,
 					PriorityClassName:             own.PriorityClassName,
 					ServiceAccountName:            own.ServiceAccountName,
+					SchedulerName:                 own.SchedulerName,
+					RuntimeClassName:              own.RuntimeClassName,
+					TopologySpreadConstraints:     own.TopologySpreadConstraints,
 					// ndots 1: names are asked as written, so the DNS policy can stay exact.
 					DNSConfig:       &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "ndots", Value: ptr.To("1")}}},
 					SecurityContext: in.podSecurityContext(),
-					InitContainers: []corev1.Container{{
-						Name:          containerProxy,
-						Image:         image,
-						RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
-						Args:          []string{"-config", dirProxyConfig + "/iron.yaml"},
-						// exec: the listeners are on 127.0.0.1 and the kubelet probes the pod IP.
-						StartupProbe: &corev1.Probe{
-							ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"nc", "-z", "127.0.0.1", strconv.Itoa(tunnelPort)}}},
-							PeriodSeconds:    1,
-							FailureThreshold: 60,
-						},
-						SecurityContext: proxySecurity,
-						Resources: corev1.ResourceRequirements{
-							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("96Mi")},
-							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
-						},
-						VolumeMounts: proxyMounts,
-					}},
+					InitContainers:  in.initContainers(proxyMounts),
 					Containers: []corev1.Container{{
 						Name:  containerAgent,
-						Image: in.Agent.Spec.Image,
+						Image: own.Harness.Image,
 						Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: WrapperPort}},
 						ReadinessProbe: &corev1.Probe{
 							ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromString("http")}},
@@ -297,6 +317,16 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 			},
 		},
 	}
+}
+
+// pullSecrets are those of the Agent and then the operator's.
+func (in Input) pullSecrets() []corev1.LocalObjectReference {
+	own := in.Agent.Spec.ImagePullSecrets
+	added := corev1.LocalObjectReference{Name: in.PullSecret}
+	if in.PullSecret == "" || slices.Contains(own, added) {
+		return own
+	}
+	return append(slices.Clone(own), added)
 }
 
 func podMeta(labels, annotations map[string]string) metav1.ObjectMeta {

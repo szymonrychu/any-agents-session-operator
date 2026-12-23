@@ -31,7 +31,7 @@ type Dispatcher interface {
 	// Released frees the slot of run ref.Run. It may be repeated and must then do nothing.
 	Released(ctx context.Context, ref SessionRef) error
 	// Continue prepares run ref.Run as the continuation of one that was cut: it tells claude so,
-	// ahead of the waiting messages, and records a run_continued event. It may be repeated.
+	// ahead of the waiting messages, and records a run.continued event. It may be repeated.
 	Continue(ctx context.Context, s *v1alpha1.Session, ref SessionRef, restarts int32, reason string) error
 	// Cancel drops all a stopped or deleted Session waits for.
 	Cancel(ctx context.Context, ref SessionRef) error
@@ -56,6 +56,8 @@ type Follower interface {
 	Complete(ctx context.Context, ref SessionRef) error
 	// Report is what the events of a run say.
 	Report(ctx context.Context, ref SessionRef) (RunReport, error)
+	// Ended counts the end of a run for the metrics, once. It may be repeated.
+	Ended(ctx context.Context, ref SessionRef, reason string) error
 	// Recover settles what went to a run that ended: what the saved transcript holds counts as
 	// delivered. Of a run that died the rest is made pending again, and lost says there was one.
 	Recover(ctx context.Context, ref SessionRef, died bool) (lost bool, err error)

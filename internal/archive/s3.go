@@ -24,9 +24,12 @@ import (
 const (
 	transcriptName = "transcript.jsonl"
 	eventsDir      = "events/"
+	subagentsDir   = "subagents/"
 	sessionIDMeta  = "Claude-Session-Id"
 	// partSize bounds the memory of an upload of unknown length.
 	partSize = 16 << 20
+	// subagentsPartSize is smaller: such an upload runs beside everything else of an ending run.
+	subagentsPartSize = 5 << 20
 )
 
 type Config struct {
@@ -166,13 +169,16 @@ func (a *S3) AppendEvents(ctx context.Context, k SessionKey, run int, events []E
 	if len(events) == 0 {
 		return nil
 	}
+	if len(events) > MaxChunkEvents {
+		return fmt.Errorf("archive: %d events in one append, above %d", len(events), MaxChunkEvents)
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	previous := int64(-1)
 	for _, e := range events {
-		if run < 0 || e.Seq <= previous {
-			return fmt.Errorf("archive: run %d, seq %d after %d: seq must ascend from 0", run, e.Seq, previous)
+		if run < 0 || e.Seq < 0 || previous >= 0 && e.Seq != previous+1 {
+			return fmt.Errorf("archive: run %d, seq %d after %d: seqs must follow one another from 0", run, e.Seq, previous)
 		}
 		previous = e.Seq
 		if err := enc.Encode(storedEvent{e.Seq, e.Data}); err != nil {
@@ -187,11 +193,58 @@ func (a *S3) AppendEvents(ctx context.Context, k SessionKey, run int, events []E
 	return nil
 }
 
-func (a *S3) list(ctx context.Context, prefix string) ([]minio.ObjectInfo, error) {
+// parseChunk reads what chunkName wrote.
+func parseChunk(key string) (run int, first, last int64, err error) {
+	if _, err = fmt.Sscanf(path.Base(key), "%d-%d-%d.jsonl", &run, &first, &last); err != nil {
+		err = fmt.Errorf("archive: unexpected object %s", key)
+	}
+	return run, first, last, err
+}
+
+// LastSeq is the seq of the last archived event of a run, 0 when there is none, and the bytes its
+// events take. It reads the listing only.
+func (a *S3) LastSeq(ctx context.Context, k SessionKey, run int) (seq, size int64, err error) {
+	if err := k.valid(); err != nil {
+		return 0, 0, err
+	}
+	chunks, err := a.list(ctx, a.dir(k)+eventsDir+fmt.Sprintf("%010d-", run), "")
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, c := range chunks {
+		_, _, last, err := parseChunk(c.Key)
+		if err != nil {
+			return 0, 0, err
+		}
+		if last != RunCompleteSeq {
+			seq, size = max(seq, last), size+c.Size
+		}
+	}
+	return seq, size, nil
+}
+
+// PutSubagents replaces the subagent files of a run; a source that fails stores nothing.
+func (a *S3) PutSubagents(ctx context.Context, k SessionKey, run int, r io.Reader) error {
+	if err := k.valid(); err != nil {
+		return err
+	}
+	name := a.dir(k) + fmt.Sprintf("%s%010d.tar.gz", subagentsDir, run)
+	_, err := a.s3.PutObject(ctx, a.bucket, name, sourceReader{r}, -1, minio.PutObjectOptions{
+		PartSize:    subagentsPartSize,
+		ContentType: "application/gzip",
+	})
+	if err != nil {
+		return fmt.Errorf("archive: put subagents: %w", err)
+	}
+	return nil
+}
+
+// list returns the objects under prefix whose key sorts after after.
+func (a *S3) list(ctx context.Context, prefix, after string) ([]minio.ObjectInfo, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var out []minio.ObjectInfo
-	for o := range a.s3.ListObjects(ctx, a.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+	for o := range a.s3.ListObjects(ctx, a.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, StartAfter: after}) {
 		if o.Err != nil {
 			return nil, fmt.Errorf("archive: list: %w", o.Err)
 		}
@@ -225,7 +278,9 @@ func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[E
 			yield(Event{}, err)
 			return
 		}
-		chunks, err := a.list(ctx, a.dir(k)+eventsDir)
+		// A chunk with events past the cursor begins less than MaxChunkEvents before it.
+		from := fmt.Sprintf("%s%s%010d-%019d", a.dir(k), eventsDir, after.Run, max(0, after.Seq-MaxChunkEvents))
+		chunks, err := a.list(ctx, a.dir(k)+eventsDir, from)
 		if err != nil {
 			yield(Event{}, err)
 			return
@@ -245,10 +300,9 @@ func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[E
 		all := func(Event) bool { return true }
 		// The listing is sorted, so chunks come by run, then first seq.
 		for _, c := range chunks {
-			var run int
-			var first, last int64
-			if _, err := fmt.Sscanf(path.Base(c.Key), "%d-%d-%d.jsonl", &run, &first, &last); err != nil {
-				yield(Event{}, fmt.Errorf("archive: unexpected object %s", c.Key))
+			run, first, last, err := parseChunk(c.Key)
+			if err != nil {
+				yield(Event{}, err)
 				return
 			}
 			if run < after.Run || run == after.Run && last <= after.Seq {
@@ -278,10 +332,15 @@ func (a *S3) Delete(ctx context.Context, k SessionKey) error {
 		return err
 	}
 	// Parts of an upload that died are invisible to listing.
-	if err := a.s3.RemoveIncompleteUpload(ctx, a.bucket, a.dir(k)+transcriptName); err != nil {
-		return fmt.Errorf("archive: delete upload: %w", err)
+	for u := range a.s3.ListIncompleteUploads(ctx, a.bucket, a.dir(k), true) {
+		if u.Err != nil {
+			return fmt.Errorf("archive: list uploads: %w", u.Err)
+		}
+		if err := a.s3.RemoveIncompleteUpload(ctx, a.bucket, u.Key); err != nil {
+			return fmt.Errorf("archive: delete upload: %w", err)
+		}
 	}
-	found, err := a.list(ctx, a.dir(k))
+	found, err := a.list(ctx, a.dir(k), "")
 	if err != nil {
 		return err
 	}

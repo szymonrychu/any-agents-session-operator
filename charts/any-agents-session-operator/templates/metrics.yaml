@@ -1,0 +1,40 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- range list "controller" "mcp-gateway" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aaso.fullname" $ }}-{{ . }}-metrics
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ . }}
+    any-agents.io/metrics: "true"
+spec:
+  clusterIP: None
+  selector:
+    {{- include "aaso.selector" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ . }}
+  ports:
+    - {name: metrics, port: 8081, targetPort: metrics}
+{{- end }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "aaso.fullname" . }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aaso.selector" . | nindent 6 }}
+      any-agents.io/metrics: "true"
+  endpoints:
+    - port: metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      metricRelabelings:
+        - {sourceLabels: [__name__], regex: "aaso_.*", action: keep}
+{{- end }}
