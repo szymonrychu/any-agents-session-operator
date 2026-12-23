@@ -320,7 +320,9 @@ func TestHugeSubagentFileStaysFlat(t *testing.T) {
 		if got := strings.Join(c.texts(), ""); got != "after" {
 			t.Fatalf("%s: texts = %q", name, got)
 		}
-		if grown := int64(after.HeapSys) - int64(before.HeapSys); grown > 64<<20 {
+		// HeapSys counts the blocks and line buffers not collected yet: 56 to 76 MiB for 1 GiB
+		// as for 4 GiB. A follower that held the file would take all of its 1 GiB.
+		if grown := int64(after.HeapSys) - int64(before.HeapSys); grown > 256<<20 {
 			t.Fatalf("%s: memory grew by %d MiB", name, grown>>20)
 		}
 	}
