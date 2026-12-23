@@ -41,6 +41,15 @@ How a prompt travels:
 - An egress rule for the host of an MCP server lets the agent go around the gateway, its tool
   lists included. It is not checked.
 - Prompts and resources of MCP servers pass unfiltered.
+- The gateway connects to no loopback, link-local, unspecified or multicast address. Set
+  `mcpGateway.deniedCIDRs` to the pod and Service ranges of the cluster: without it a DNS name
+  that points inside the cluster goes around `serviceNamespaces`.
+- A message through the gateway holds at most 300000 values and an answer of a server at most
+  8 MiB. A busy gateway answers 503.
+- With the grant `ClientCredentials` each gateway copy holds its own token, so a login server
+  that cancels older tokens needs `mcpGateway.replicas: 1`.
+- `networkPolicy.enabled` is off by default. Then every pod of the cluster reaches the ports of
+  the MCP gateway, its metrics included; a call still needs a session's key.
 - If the gateway stops in the short moment between getting a new refresh token and storing it, a
   new one has to be put into the Secret by hand.
 - Who may write an `Agent` may set pod labels, and other NetworkPolicies of the cluster may trust
@@ -116,6 +125,18 @@ in the release Secret in the cluster. To upgrade later, either
   ```
 
 Do not keep the output of `helmfile template`: it holds the Secrets.
+
+## Upgrading from 0.1.0
+
+- `mcpServerRefs` and `egressRefs` moved from `SessionPool` and `Session` to `Agent`, and the
+  entries of `mcpServerRefs` are objects with a `name`. The old fields are dropped: add them to
+  the Agents first.
+- A header of an `AgentMcpServer` is `name` with `value` or `secretRef`. `prefix` and
+  `secretKeyRef` are gone; a bearer token is `auth.token`.
+- `AgentMcpServerToolOverride` is a new CRD, installed by the chart with the changed others.
+- The chart needs `mcpGatewayKey`, random and at least 32 characters.
+- A network policy of an MCP server has to admit the MCP gateway instead of the session pods,
+  as below.
 
 ## MCP servers
 

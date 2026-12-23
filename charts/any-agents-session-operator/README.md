@@ -31,7 +31,15 @@ release namespace reads them.
 Two replicas (`mcpGateway.replicas`) behind the Service `<fullname>-mcp-gateway`, with a
 disruption budget. Session pods reach it and no MCP server. With `networkPolicy.enabled` it
 admits the session pods of `namespaces` on its MCP port and
-`networkPolicy.mcpGatewayMetricsFrom` on its metrics port 8081.
+`networkPolicy.mcpGatewayMetricsFrom` on its metrics port 8081. It is off by default: then every
+pod of the cluster reaches both ports, and a call is refused only for want of a session's key.
+
+It connects to no loopback, link-local, unspecified or multicast address. Put the pod and Service
+ranges of the cluster into `mcpGateway.deniedCIDRs`: without them a DNS name that points inside
+the cluster goes around `serviceNamespaces`. With the grant `ClientCredentials` each copy holds
+its own token, so a login server that cancels older tokens needs `mcpGateway.replicas: 1`.
+
+Upgrading from 0.1.0: see the README of the repository.
 
 A network policy of an MCP server has to admit the gateway's pods: those of the release
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,

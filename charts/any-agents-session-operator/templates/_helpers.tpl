@@ -80,6 +80,7 @@ the Secret to read, with "value" when the chart has to make it.
 {{- $ca := include "aaso.secretRef" (dict "path" "s3.ca" "entry" $v.s3.ca "name" (printf "%s-s3-ca" $full) "key" "ca.crt" "optional" true) | fromJson -}}
 {{- if and $ca $v.s3.ca.configMap }}{{ fail "s3.ca: set one of value, secretFrom and configMap" }}{{ end -}}
 {{- $mcp := include "aaso.secretRef" (dict "path" "mcpGatewayKey" "entry" $v.mcpGatewayKey "name" (printf "%s-mcp-key" $full) "key" "key") | fromJson -}}
+{{- with $v.mcpGatewayKey.value }}{{ if lt (len (toString .)) 32 }}{{ fail "mcpGatewayKey.value: at least 32 characters, random" }}{{ end }}{{ end -}}
 {{- $pull := include "aaso.secretRef" (dict "path" "imagePullSecret" "entry" $v.imagePullSecret "name" (printf "%s-pull" $full) "key" ".dockerconfigjson" "optional" true) | fromJson -}}
 {{- if and $pull (ne $pull.key ".dockerconfigjson") }}{{ fail "imagePullSecret.secretFrom.value: a pull Secret has the key .dockerconfigjson" }}{{ end -}}
 {{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "mcp" $mcp "pull" $pull | toJson -}}
