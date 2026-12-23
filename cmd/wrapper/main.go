@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,13 +15,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/logs"
 	"github.com/szymonrychu/any-agents-session-operator/internal/settings"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapper"
 )
 
 func main() {
-	managed := flag.Bool("print-managed-settings", false, "print Claude's managed settings and exit")
-	flag.Parse()
+	logs.Setup(os.Stderr, "wrapper")
+	flags := flag.NewFlagSet("wrapper", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // the returned error is logged
+	managed := flags.Bool("print-managed-settings", false, "print Claude's managed settings and exit")
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		slog.Error("wrapper failed", "err", err)
+		os.Exit(2)
+	}
 	if *managed {
 		raw, err := settings.RenderManaged()
 		if err != nil {

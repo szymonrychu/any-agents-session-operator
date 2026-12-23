@@ -296,7 +296,8 @@ func refusedPool(p *v1alpha1.SessionPool) string {
 }
 
 func (d *dispatcher) drop(ctx context.Context, item queue.Item, reason string) error {
-	slog.Warn("removing an item", "pool", item.Pool.Namespace+"/"+item.Pool.Name, "item", item.ID, "reason", reason)
+	slog.Warn("removing an item", "namespace", item.Session.Namespace, "session", item.Session.Name,
+		"pool", item.Pool.Name, "item", item.ID, "reason", reason)
 	return d.Queue.Drop(ctx, item.ID, reason)
 }
 
@@ -375,7 +376,8 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 	case apierrors.IsAlreadyExists(err):
 		return nil
 	case apierrors.IsInvalid(err):
-		slog.Warn("the Session of an item is invalid", "item", item.ID, "err", err)
+		slog.Warn("the Session of an item is invalid", "namespace", item.Session.Namespace, "session", item.Session.Name,
+			"item", item.ID, "err", err)
 		return d.drop(ctx, item, "invalid_session")
 	}
 	return err
@@ -528,7 +530,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 		}()
 		messages, err := d.Queue.Pending(ctx, ref)
 		if err != nil {
-			slog.Error("reading messages failed", "session", ref.Name, "err", err)
+			slog.Error("reading messages failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)
 			return
 		}
 		// A message claude has not recorded yet: a later one must not overtake it.
@@ -542,7 +544,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 			marked := command(m.Text)
 			if marked && m.SentRun != 0 && m.SentRun != run {
 				if err := d.Queue.Unconfirmed(ctx, m.ID); err != nil {
-					slog.Error("closing a command failed", "session", ref.Name, "err", err)
+					slog.Error("closing a command failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)
 					return
 				}
 				continue
@@ -551,13 +553,13 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 			var refused *wrapperclient.Error
 			switch {
 			case errors.As(err, &refused) && refused.Permanent() && refused.Status != http.StatusNotFound:
-				slog.Warn("message refused", "session", ref.Name, "message", m.ID, "reason", refused.Code)
+				slog.Warn("message refused", "namespace", ref.Namespace, "session", ref.Name, "run", run, "message", m.ID, "reason", refused.Code)
 				err = d.Queue.Reject(ctx, m.ID, refused.Code)
 			case err != nil:
 				// Only the first try can show that the command did not arrive.
 				if marked && m.SentRun == 0 && notTaken(err) {
 					if err := d.Queue.Sending(context.WithoutCancel(ctx), m.ID, 0); err != nil {
-						slog.Error("recording a command failed", "session", ref.Name, "err", err)
+						slog.Error("recording a command failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)
 					}
 				}
 				return
@@ -573,7 +575,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 				waiting = true
 			}
 			if err != nil {
-				slog.Error("recording a delivery failed", "session", ref.Name, "err", err)
+				slog.Error("recording a delivery failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)
 				return
 			}
 		}

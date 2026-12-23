@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"log/slog"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -28,6 +27,7 @@ import (
 
 func runAPI(args []string) error {
 	flags := flag.NewFlagSet("api", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", ":8080", "API listener")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to serve; empty serves all")
 	if err := flags.Parse(args); err != nil {
@@ -40,7 +40,6 @@ func runAPI(args []string) error {
 	namespaces := strings.FieldsFunc(*namespaceList, func(r rune) bool { return r == ',' })
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctrl.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
 
 	history, err := envArchive()
 	if err != nil {
