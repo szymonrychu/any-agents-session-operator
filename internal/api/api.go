@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,6 +34,9 @@ const (
 	maxBody = 2 << 20
 	// secretTTL bounds how long a rotated pool token keeps working.
 	secretTTL = 30 * time.Second
+	// Each open event stream may hold a chunk of the archive.
+	maxStreams     = 32
+	maxPoolStreams = 16
 )
 
 // Wrapper is the API of the session pods; *wrapperclient.Client implements it.
@@ -65,6 +67,9 @@ type Server struct {
 
 	mu      sync.Mutex
 	secrets map[string]cached
+	// streams counts the open event streams, poolStreams those opened with a pool's token.
+	streams     int
+	poolStreams map[queue.PoolRef]int
 }
 
 type cached struct {
@@ -95,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	v1("POST /v1/messages", s.postMessage)
+	v1("GET /v1/events", s.getEvents)
 	v1("GET /v1/pools/{ns}/{pool}/queue", s.getQueue)
 	v1("GET /v1/queue/{item}", s.getItem)
 	v1("PATCH /v1/queue/{item}", s.patchItem)
@@ -103,7 +109,6 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/sessions/{ns}/{name}", s.getSession)
 	v1("DELETE /v1/sessions/{ns}/{name}", s.deleteSession)
 	v1("GET /v1/sessions/{ns}/{name}/messages", s.getMessages)
-	v1("GET /v1/sessions/{ns}/{name}/events", s.getEvents)
 	v1("GET /v1/sessions/{ns}/{name}/transcript", s.getTranscript)
 	v1("POST /v1/sessions/{ns}/{name}/interrupt", s.interrupt)
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
@@ -117,7 +122,6 @@ func (s *Server) Handler() http.Handler {
 			fail(w, http.StatusServiceUnavailable, "database")
 		}
 	})
-	mux.Handle("GET /metrics", promhttp.Handler())
 	return mux
 }
 
