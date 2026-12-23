@@ -429,7 +429,7 @@ func (r *Runtime) loadSeen(resume string) error {
 	for lines := bufio.NewReader(f); ; {
 		line, err := lines.ReadBytes('\n')
 		for _, e := range transcript.ParseLine(line, nil) {
-			if e.Kind != transcript.UserPrompt || e.Sidechain {
+			if e.Kind != transcript.UserPrompt || e.Sidechain || e.Meta {
 				continue
 			}
 			for _, id := range transcript.MarkerIDs(e.Text) {

@@ -734,7 +734,7 @@ func (s *Session) onInterrupt(_ context.Context, p hooks.Payload) error {
 
 func (s *Session) onTranscript(events []transcript.Event) {
 	for _, ev := range events {
-		if ev.Sidechain {
+		if ev.Sidechain || ev.Meta {
 			continue
 		}
 		s.mu.Lock()
