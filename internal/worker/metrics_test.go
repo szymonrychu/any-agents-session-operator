@@ -132,24 +132,36 @@ func TestDroppedEventsAreStillCounted(t *testing.T) {
 	}
 }
 
-// uncounted stands for a database that does not say what was counted.
+// uncounted stands for a database that does not say what was counted: it refuses, or with hangs
+// answers nothing.
 type uncounted struct {
 	worker.Queue
-	fail *atomic.Bool
+	fail  *atomic.Bool
+	hangs bool
 }
 
 func (u uncounted) RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error) {
 	if u.fail.Load() {
+		if u.hangs {
+			<-ctx.Done()
+			return metrics.RunState{}, 0, ctx.Err()
+		}
 		return metrics.RunState{}, 0, errors.New("the database is down")
 	}
 	return u.Queue.RunState(ctx, uid, run)
 }
 
 func TestARunIsFollowedWithoutItsCounts(t *testing.T) {
+	for name, hangs := range map[string]bool{"the database refuses": false, "the database hangs": true} {
+		t.Run(name, func(t *testing.T) { followedWithoutItsCounts(t, hangs) })
+	}
+}
+
+func followedWithoutItsCounts(t *testing.T, hangs bool) {
 	w := newWorld(t)
 	w.cluster.idle = time.Hour
 	var fail atomic.Bool
-	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail} }
+	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, hangs} }
 	stop := w.operate()
 	s, p := w.running("p")
 	stop()
