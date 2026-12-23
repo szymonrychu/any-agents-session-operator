@@ -31,7 +31,7 @@
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
-//	                               (an mcp__ tool: only the text of the result does)
+//	                               (an mcp__ tool: only the text of the result does; $FILE in s)
 //	{"write": {"file": f, "lines": [s]}}  appended to <session dir>/f, a .json file is replaced
 //	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
 //	{"on_term": s}   replied when SIGTERM ends the fake
@@ -928,6 +928,11 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 			line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": id,
 				"content": "<persisted-output>\nOutput too large (60KB). Full output saved to: " + path + "\n\nPreview (first 2KB):\n" + result + "\n...\n</persisted-output>"}}}
 			line["toolUseResult"] = []any{map[string]any{"type": "text", "text": result}}
+			if strings.Contains(result, "$FILE") { // the result is the whole text, $FILE the file's path
+				text := strings.Replace(result, "$FILE", path, 1)
+				line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": text}}}
+				line["toolUseResult"] = text
+			}
 		}
 	}
 	f.write(line)

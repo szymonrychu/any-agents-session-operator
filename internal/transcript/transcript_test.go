@@ -176,6 +176,13 @@ func TestParseOutputPathFromPersistedOutputText(t *testing.T) {
 	if got := path("the log says: " + marker); got != "" {
 		t.Errorf("path of a quoted marker = %q", got)
 	}
+	tooLong := `Error: result (120,090 characters) exceeds maximum allowed tokens. Output has been saved to /p/tool-results/mcp-srv-blocks-wwqv.txt.\nFormat: JSON array with schema: [{type: string, text: string}]\nUse jq to make structured queries (find a value, filter by field).`
+	if got := path(tooLong); got != "/p/tool-results/mcp-srv-blocks-wwqv.txt" {
+		t.Errorf("path of a too long result = %q", got)
+	}
+	if got := path("the log says: " + tooLong); got != "" {
+		t.Errorf("path of a quoted error = %q", got)
+	}
 }
 
 // An unknown block is named, as thinking: it is never the answer text of a turn.

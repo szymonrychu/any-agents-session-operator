@@ -127,6 +127,10 @@ a child can show before the call that started it.
 - An event is at most 768 KiB: the end of `text` is cut, a too large `input` becomes a string
   with the start of its JSON, and `truncated` with `bytes`, the full size, say so. An
   `agent.tool_result` whose whole output could not be read has `truncated` without `bytes`.
+- An MCP answer above Claude Code's token limit is shown as the file Claude Code saved: the
+  JSON of its content blocks, not the text of the blocks.
+- An MCP answer with text and an image can be cut by Claude Code itself, without a file and
+  without `truncated`.
 - The `text` of `hook.finished` is the last 16 KiB of the hook's output.
 - A failed command keeps about 10,000 characters: Claude Code stores no more.
 - `agent.thinking` is a summary of the thinking, and is there only when the model thinks.
