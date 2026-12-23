@@ -1092,6 +1092,21 @@ func TestFailingOrHangingStartHookFailsTheBoot(t *testing.T) {
 	}
 }
 
+// Nobody follows a pod that never became ready, so nobody says saved: it does not hold its slot.
+func TestAFailedBootDoesNotWaitLongForSaved(t *testing.T) {
+	g := newRig(t, "", func(c *Config) {
+		writeHooks(t, c, map[string]string{"start-00-a": "exit 7"})
+		c.StopGrace = time.Minute
+	})
+	ev := g.events("")
+	g.start("")
+	ev.wait(t, "run.ended", typed("run.ended"))
+	at := time.Now()
+	if code := g.exitCode(); code != ExitBootFailed || time.Since(at) > 8*time.Second {
+		t.Fatalf("exit code %d after %v", code, time.Since(at))
+	}
+}
+
 func TestRunIdentity(t *testing.T) {
 	g := newRig(t, "", func(c *Config) { c.RunID = "uid/2" })
 	call := func(method, path, run string) (int, string, map[string]any) {

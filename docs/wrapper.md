@@ -133,7 +133,8 @@ publishes `run.ended` and waits for `POST /v1/saved`.
 
 `WRAPPER_STOP_GRACE` (`180s`) is the time for all of that, G, counted from the signal: the message
 has until 2/3 G, the hooks until 8/9 G, `saved` until G minus 2s (G/15 when that is less). Without
-a message the hooks have 2/9 G and `saved` until G/3. Give the pod a grace period of G.
+a message the hooks have 2/9 G and `saved` until G/3. A run that never became ready waits at most
+5s for `saved`. Give the pod a grace period of G.
 
 ## What the operator accepts from a pod
 
