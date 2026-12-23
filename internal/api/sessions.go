@@ -90,7 +90,8 @@ func (s *Server) tokenPools(r *http.Request, token string) (pools []queue.PoolRe
 		}
 		want, err := s.poolToken(r.Context(), p)
 		if err != nil {
-			return nil, false, err
+			unreadable(p, err) // only this pool stays closed
+			continue
 		}
 		if equal(want, token) {
 			pools = append(pools, queue.PoolRef{Namespace: p.Namespace, Name: p.Name})

@@ -238,6 +238,10 @@ func (s *Server) poolToken(ctx context.Context, p *v1alpha1.SessionPool) (string
 	return c.token, nil
 }
 
+func unreadable(p *v1alpha1.SessionPool, err error) {
+	slog.Error("pool token not readable", "namespace", p.Namespace, "pool", p.Name, "err", err)
+}
+
 // pool returns a served SessionPool.
 func (s *Server) pool(ctx context.Context, namespace, name string) (*v1alpha1.SessionPool, error) {
 	if !s.served(namespace) || name == "" {
@@ -261,7 +265,8 @@ func (s *Server) allow(ctx context.Context, token, namespace, pool string) error
 	}
 	want, err := s.poolToken(ctx, p)
 	if err != nil {
-		return err
+		unreadable(p, err)
+		return errNotFound // as a pool that is not there
 	}
 	if !equal(want, token) {
 		return errNotFound

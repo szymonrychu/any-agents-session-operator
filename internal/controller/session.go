@@ -423,6 +423,8 @@ func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready
 	switch {
 	case s.Spec.Stop:
 		return "stopped"
+	case timedOut(s):
+		return "never_started"
 	case meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
 		return "aborted"
 	case code == wrapperclient.ExitBootFailed:
@@ -437,6 +439,12 @@ func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready
 		return "interrupted"
 	}
 	return "lost"
+}
+
+// timedOut reports a run given up because it was not Running in time.
+func timedOut(s *v1alpha1.Session) bool {
+	c := meta.FindStatusCondition(s.Status.Conditions, ConditionAborted)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == "StartTimeout"
 }
 
 // exitCode of the wrapper as the pod of the current run shows it, -1 when it does not.

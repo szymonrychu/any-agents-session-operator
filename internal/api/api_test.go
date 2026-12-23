@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -237,6 +240,31 @@ func TestSessionControl(t *testing.T) {
 		t.Fatalf("not deleted: %v", err)
 	}
 	h.want(404, "pool-a", "POST", messagesURL, toSession("s-a", "m"))
+}
+
+// brokenSecret fails to read the Secret of one pool.
+type brokenSecret struct {
+	client.Reader
+	name string
+}
+
+func (b brokenSecret) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	if key.Name == b.name {
+		return errors.New("forbidden")
+	}
+	return b.Reader.Get(ctx, key, o, opts...)
+}
+
+func TestAnUnreadablePoolSecretClosesOnlyItsPool(t *testing.T) {
+	h := newHarness(t)
+	h.server.Secrets = brokenSecret{h.kube, "token-a"}
+	listed := h.want(200, "pool-b", "GET", "/v1/sessions", nil)
+	if body := fmt.Sprint(listed); !strings.Contains(body, "s-b") || strings.Contains(body, "s-a") {
+		t.Fatalf("listed %s", body)
+	}
+	h.want(404, "pool-a", "GET", "/v1/sessions/team/s-a", nil)
+	h.want(401, "pool-a", "GET", "/v1/sessions", nil)
+	h.want(200, adminToken, "GET", "/v1/sessions/team/s-a", nil)
 }
 
 func TestTokenRotation(t *testing.T) {

@@ -98,7 +98,7 @@ api:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 48Mi}
-    # About 25 MiB per running session.
+    # Follows the open event streams, at most 32, each holding about a chunk of the archive.
     limits: {memory: 512Mi}
 
 # The gateway between the sessions and the MCP servers.

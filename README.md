@@ -20,8 +20,8 @@ This project is not made, endorsed or supported by Anthropic.
 
 How a prompt travels:
 
-1. A client posts `{id, prompt}` to a pool of the API. It is queued in PostgreSQL; the same `id`
-   is taken once.
+1. A client posts `{id, namespace, pool, text}` to `/v1/messages` of the API. It is queued in
+   PostgreSQL; the same `id` is taken once.
 2. When the pool and the operator have a free slot, the operator creates a `Session` and for it a
    Job: the pod holds the wrapper with Claude Code, the proxy sidecar and its own network policy.
 3. The wrapper types the prompt into Claude Code. The client follows the events through the API.
