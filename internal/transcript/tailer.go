@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 )
@@ -22,9 +21,8 @@ type TailerOptions struct {
 	// Path returns the file to follow, or "" while it is not known yet (the transcript appears
 	// when Claude writes its first record). A different path restarts reading from its start.
 	Path func() string
-	// OnEvents receives each batch of events from the lines appended since the last poll.
+	// OnEvents receives each batch of events from the lines appended since the last Flush.
 	OnEvents func([]Event)
-	Poll     time.Duration // default 200ms
 	Redactor *redact.Redactor
 	// FromEnd skips what the first file seen already holds (a resumed session's history).
 	FromEnd bool
@@ -42,29 +40,12 @@ type Tailer struct {
 	skipHistory bool
 }
 
-// NewTailer returns a Tailer; call Run or Flush.
+// NewTailer returns a Tailer; call Flush.
 func NewTailer(opts TailerOptions) *Tailer {
-	if opts.Poll == 0 {
-		opts.Poll = 200 * time.Millisecond
-	}
 	if opts.MaxLineBytes == 0 {
 		opts.MaxLineBytes = DefaultMaxLineBytes
 	}
 	return &Tailer{opts: opts, skipHistory: opts.FromEnd}
-}
-
-// Run polls until stop is closed.
-func (t *Tailer) Run(stop <-chan struct{}) {
-	tick := time.NewTicker(t.opts.Poll)
-	defer tick.Stop()
-	for {
-		t.Flush()
-		select {
-		case <-stop:
-			return
-		case <-tick.C:
-		}
-	}
 }
 
 // Flush delivers the complete lines of the file before returning, at most passBytes of them.

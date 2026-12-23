@@ -284,7 +284,6 @@ func (s *Session) Start(ctx context.Context) error {
 	tail := transcript.NewTailer(transcript.TailerOptions{
 		Path:     s.transcriptPath,
 		OnEvents: s.onTranscript,
-		Poll:     s.cfg.Timings.TranscriptPoll,
 		Redactor: s.cfg.Redactor,
 		FromEnd:  s.transcriptPath() != "", // a resumed session's history is not ours
 	})

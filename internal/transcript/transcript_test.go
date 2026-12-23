@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 )
@@ -161,9 +160,6 @@ func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
 	}
 	if e := one(`{"type":"user","message":{"content":[{"type":"document"}]}}`); e.Kind != UserPrompt || e.Text != "[document]" {
 		t.Fatalf("document = %+v", e)
-	}
-	if e := one(`{"type":"assistant","message":{"stop_reason":"stop_sequence","content":[{"type":"text","text":"half"}]}}`); e.StopReason != "stop_sequence" {
-		t.Fatalf("assistant = %+v", e)
 	}
 }
 
@@ -336,23 +332,13 @@ func TestTailerFollowsPathWhenFileAppears(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "late.jsonl")
 	c := &collector{}
-	var mu sync.Mutex
 	found := ""
-	tl := NewTailer(TailerOptions{
-		Path: func() string { mu.Lock(); defer mu.Unlock(); return found }, OnEvents: c.add, Poll: 10 * time.Millisecond,
-	})
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() { tl.Run(stop); close(done) }()
-	defer func() { close(stop); <-done }()
+	tl := NewTailer(TailerOptions{Path: func() string { return found }, OnEvents: c.add})
+	tl.Flush()
 	appendFile(t, path, assistantLine("hello"))
-	mu.Lock()
+	tl.Flush() // the path is not known yet
 	found = path
-	mu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(c.texts()) == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	tl.Flush()
 	if got := strings.Join(c.texts(), ","); got != "hello" {
 		t.Fatalf("texts = %q", got)
 	}

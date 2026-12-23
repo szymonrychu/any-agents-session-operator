@@ -69,7 +69,6 @@ type Event struct {
 
 	Usage TokenUsage // UsageEvent
 
-	StopReason      string     // assistant records
 	Truncated       bool       // Text was cut to redact.MaxText
 	Bytes           int64      // size of the whole redacted Text, when Truncated
 	OutputPath      string     // ToolResult: where Claude says the whole output is; see ReadOutput
@@ -235,9 +234,6 @@ func assistantEvents(msg map[string]any, r *redact.Redactor) []Event {
 			// Thinking and not text: it must not pass for the answer of the turn.
 			events = append(events, Event{Kind: Thinking, Text: r.Redact(placeholder(block)), MessageID: id})
 		}
-	}
-	for i := range events {
-		events[i].StopReason = str(msg["stop_reason"])
 	}
 	if usage, ok := msg["usage"].(map[string]any); ok && len(events) > 0 && id != "" {
 		events = append(events, Event{Kind: UsageEvent, MessageID: id, Model: model, Usage: TokenUsage{

@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
 const (
-	stopMessageID = "aaso:stop:" // the id is new every time: a resumed conversation knows the old ones
 	// killGrace is how long claude has to end after SIGTERM, less with a short grace period.
 	killGrace = 5 * time.Second
 )
@@ -34,7 +34,7 @@ func (c Config) budget(from time.Time, message bool) budget {
 // Escape, which before the first output of a turn would take the task out of the conversation.
 // It returns once claude has the message and is ready again, or why it gave up.
 func (r *Runtime) handover(ctx context.Context, sess *session.Session) (string, error) {
-	id := stopMessageID + newUUID()
+	id := events.StopMessageID + newUUID() // new every time: a resumed conversation knows the old ones
 	m := &message{done: make(chan struct{}), settled: make(chan struct{}), state: wrapperclient.MessageUnknown}
 	r.mu.Lock()
 	r.messages[id] = m
