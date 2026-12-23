@@ -128,7 +128,9 @@ otherwise.
 From the moment it closes (`run.closing`), messages and interrupts are refused with 409. On SIGTERM,
 when claude was ready and `WRAPPER_STOP_MESSAGE` is set, that text is typed into the
 conversation on the interrupt lane, without an Escape, with the id `aaso:stop:<uuid>`. The
-wrapper waits for claude to record it and be ready again, or for a dialog or claude's end. Then
+wrapper waits for claude to record it and be ready again, or for a dialog or claude's end, and
+then for the transcript to hold the answer, within the message's time: claude may write it after
+the turn has ended. Then
 it ends the turn that still runs and claude with its background work, runs the stop hooks,
 publishes `run.ended` and waits for `POST /v1/saved`.
 

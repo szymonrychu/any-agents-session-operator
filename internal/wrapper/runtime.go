@@ -185,6 +185,9 @@ func (r *Runtime) Run(ctx context.Context) int {
 			ctx, cancel := context.WithDeadline(context.Background(), until.message)
 			if id, err := r.handover(ctx, sess); err != nil {
 				slog.Warn("no handover", "message", id, "err", err)
+			} else if err := sess.AwaitReply(ctx); err != nil {
+				// Ending claude loses what it has not written yet.
+				slog.Warn("the handover is not in the transcript", "message", id, "err", err)
 			}
 			cancel()
 		}
