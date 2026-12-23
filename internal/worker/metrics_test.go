@@ -132,24 +132,36 @@ func TestDroppedEventsAreStillCounted(t *testing.T) {
 	}
 }
 
-// uncounted stands for a database that does not say what was counted.
+// uncounted stands for a database that does not say what was counted: it refuses, or with hangs
+// answers nothing.
 type uncounted struct {
 	worker.Queue
-	fail *atomic.Bool
+	fail  *atomic.Bool
+	hangs bool
 }
 
 func (u uncounted) RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error) {
 	if u.fail.Load() {
+		if u.hangs {
+			<-ctx.Done()
+			return metrics.RunState{}, 0, ctx.Err()
+		}
 		return metrics.RunState{}, 0, errors.New("the database is down")
 	}
 	return u.Queue.RunState(ctx, uid, run)
 }
 
 func TestARunIsFollowedWithoutItsCounts(t *testing.T) {
+	for name, hangs := range map[string]bool{"the database refuses": false, "the database hangs": true} {
+		t.Run(name, func(t *testing.T) { followedWithoutItsCounts(t, hangs) })
+	}
+}
+
+func followedWithoutItsCounts(t *testing.T, hangs bool) {
 	w := newWorld(t)
 	w.cluster.idle = time.Hour
 	var fail atomic.Bool
-	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail} }
+	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, hangs} }
 	stop := w.operate()
 	s, p := w.running("p")
 	stop()
@@ -175,6 +187,73 @@ func TestARunIsFollowedWithoutItsCounts(t *testing.T) {
 	})
 	if !maps.Equal(got, want) {
 		t.Errorf("totals %v", got)
+	}
+	w.clean()
+}
+
+func TestARunningSessionIsCountedAgain(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var fail atomic.Bool
+	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, false} }
+	stop := w.operate()
+	s, p := w.running("p")
+	stop()
+
+	fail.Store(true)
+	w.operate()
+	p.uses(10)
+	w.eventually("stored", func() bool { return w.archive.count(s, "agent.usage") == 1 })
+	fail.Store(false)
+	p.uses(1) // the flush after this one reads the counts again
+	w.eventually("counted while it runs", func() bool { return w.totals()["aaso_tokens_total a claude-a-1 input"] == 11 })
+	p.exit()
+	w.eventually("the end", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
+	w.clean()
+}
+
+// batches stands for a database that takes many counts in parts, and refuses the second once.
+type batches struct {
+	worker.Queue
+	calls, most *atomic.Int64
+}
+
+func (b batches) CountEvents(ctx context.Context, run metrics.Run, upTo int64, s metrics.RunState, samples []metrics.Sample) error {
+	b.most.Store(max(b.most.Load(), int64(len(samples))))
+	if len(samples) > 0 && b.calls.Add(1) == 2 {
+		return errors.New("the database is down")
+	}
+	return b.Queue.CountEvents(ctx, run, upTo, s, samples)
+}
+
+func TestManySamplesAreCountedInParts(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var fail atomic.Bool
+	var calls, most atomic.Int64
+	w.options = func(o *worker.Options) {
+		o.Queue = batches{uncounted{o.Queue, &fail, false}, &calls, &most}
+	}
+	stop := w.operate()
+	s, p := w.running("p")
+	stop()
+
+	fail.Store(true)
+	w.operate()
+	const n = 12000
+	for range n {
+		p.uses(1)
+	}
+	p.exit()
+	w.eventually("all of it archived", func() bool { return w.archive.count(s, "run.ended") == 1 })
+	fail.Store(false)
+	w.eventually("the end of the run", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
+	if got := w.totals()["aaso_tokens_total a claude-a-1 input"]; got != n {
+		t.Errorf("counted %v of %d", got, n)
+	}
+	// One event may carry a few samples past the limit.
+	if calls.Load() < 3 || most.Load() > 10100 {
+		t.Errorf("%d writes, the largest of %d samples", calls.Load(), most.Load())
 	}
 	w.clean()
 }

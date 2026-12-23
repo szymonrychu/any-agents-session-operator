@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,7 +24,9 @@ type tally struct {
 	run     metrics.Run
 	servers []string
 	// known says run and servers are there: without them nothing is folded.
-	known   bool
+	known bool
+	// lost says the counts could not be read as following started: they are asked for again.
+	lost    bool
 	state   metrics.RunState
 	samples []metrics.Sample
 	// counted is the seq the database has, upTo the last one folded.
@@ -64,11 +67,24 @@ func (f *follower) describe(ctx context.Context, ref controller.SessionRef, t *t
 // errNoCounts is a database that does not say what was counted of a run.
 var errNoCounts = errors.New("reading the counts")
 
+// countsTimeout stays below drainAfter: a database that answers nothing must not use up the time
+// the stream of an ended pod has.
+const countsTimeout = 2 * time.Second
+
+// countBatch is how many samples of the archive are folded before they are written: a run that
+// was not counted while it went on would not fit the memory.
+const countBatch = 10_000
+
 // tallyOf reads what was counted of a run and folds what the archive holds beyond that, up to
 // seq last: a crash between the two writes left it uncounted. live asks for the labels even if
 // there is nothing to fold yet.
 func (f *follower) tallyOf(ctx context.Context, ref controller.SessionRef, last int64, live bool) (*tally, error) {
-	state, counted, err := f.Queue.RunState(ctx, string(ref.UID), ref.Run)
+	read, cancel := context.WithTimeout(ctx, countsTimeout)
+	defer cancel()
+	state, counted, err := f.Queue.RunState(read, string(ref.UID), ref.Run)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoCounts, err)
 	}
@@ -92,6 +108,13 @@ func (f *follower) tallyOf(ctx context.Context, ref controller.SessionRef, last 
 			var data struct{ Type events.Type }
 			_ = json.Unmarshal(e.Data, &data)
 			t.fold(e.Seq, data.Type, e.Data)
+		}
+		if len(t.samples) >= countBatch {
+			if err := t.count(ctx, f.Queue); ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else if err != nil {
+				return nil, fmt.Errorf("%w: %w", errNoCounts, err)
+			}
 		}
 	}
 	return t, nil
