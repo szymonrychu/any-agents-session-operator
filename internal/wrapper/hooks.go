@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 )
 
 const (
@@ -136,7 +138,7 @@ func (r *Runtime) runHook(ctx context.Context, phase, file string, env []string)
 			slog.Info("hook output", "phase", phase, "hook", name, "line", line)
 		}
 	}
-	e := Event{Type: eventScript, Script: phase, Hook: name, Text: last(text, hookText)}
+	e := events.Event{Type: events.HookFinished, Phase: phase, Hook: name, Text: last(text, hookText)}
 	ms := took.Milliseconds()
 	e.DurationMS = &ms // 0 is a duration too
 	if err != nil {

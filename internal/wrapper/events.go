@@ -7,21 +7,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
-	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
 
 const (
 	ringEvents = 4096
 	ringBytes  = 16 << 20
-
-	eventBootFailed = "boot_failed"
-	eventExiting    = "exiting"
-	eventScript     = "script_finished"
-	eventReady      = "session_ready"
-	eventExited     = "exited" // the last one, with the reason and the exit code
-	eventConfirmed  = "message_confirmed"
-	eventTrimmed    = "transcript_trimmed"
 
 	// maxEventData keeps one event below the line limit of wrapperclient.
 	maxEventData = 768 << 10
@@ -30,39 +22,13 @@ const (
 	timeFormat = "2006-01-02T15:04:05.000Z"
 )
 
-// Event is the data of one server-sent event; only the fields of its Type are set.
-type Event struct {
-	Seq             uint64                 `json:"seq"`  // the SSE id
-	Time            string                 `json:"time"` // UTC, set on publish
-	Type            string                 `json:"type"`
-	Script          string                 `json:"script,omitempty"` // script_finished: the hook's phase
-	Hook            string                 `json:"hook,omitempty"`
-	DurationMS      *int64                 `json:"duration_ms,omitempty"`
-	TurnID          string                 `json:"turn_id,omitempty"`
-	Source          string                 `json:"source,omitempty"`
-	MessageID       string                 `json:"message_id,omitempty"`
-	ClaudeSessionID string                 `json:"claude_session_id,omitempty"`
-	Text            string                 `json:"text,omitempty"`
-	Reason          string                 `json:"reason,omitempty"`
-	ToolID          string                 `json:"tool_id,omitempty"`
-	ToolName        string                 `json:"tool_name,omitempty"`
-	Input           any                    `json:"input,omitempty"`
-	IsError         bool                   `json:"is_error,omitempty"`
-	Model           string                 `json:"model,omitempty"`
-	NewTurn         bool                   `json:"new_turn,omitempty"`
-	Usage           *transcript.TokenUsage `json:"usage,omitempty"`
-	ExitCode        *int                   `json:"exit_code,omitempty"`
-	Bytes           int64                  `json:"bytes,omitempty"`     // transcript_trimmed: how many were cut
-	Truncated       bool                   `json:"truncated,omitempty"` // too large: parts are left out
-}
-
-func wireEvent(e session.Event) Event {
-	out := Event{
-		Type: string(e.Type), TurnID: e.TurnID, Source: e.Source, MessageID: e.MessageID,
-		ClaudeSessionID: e.ClaudeSessionID, Text: e.Text, Reason: e.Reason, ToolID: e.ToolID,
-		ToolName: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
+func wireEvent(e session.Event) events.Event {
+	out := events.Event{
+		Type: e.Type, TurnID: e.TurnID, Source: e.Source, MessageID: e.MessageID,
+		ClaudeSessionID: e.ClaudeSessionID, Text: e.Text, Reason: e.Reason, ToolUseID: e.ToolID,
+		Name: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
 	}
-	if e.Type == session.EventUsage {
+	if e.Type == events.AgentUsage {
 		out.Usage = &e.Usage
 	}
 	return out
@@ -70,7 +36,7 @@ func wireEvent(e session.Event) Event {
 
 type item struct {
 	id   uint64
-	kind string
+	kind events.Type
 	data []byte
 }
 
@@ -82,7 +48,7 @@ type broker struct {
 	max      int
 	maxBytes int
 	last     uint64
-	end      uint64        // seq of the exited event: nothing follows it
+	end      uint64        // seq of the run.ended event: nothing follows it
 	changed  chan struct{} // closed and replaced on every change
 	closed   bool
 }
@@ -91,7 +57,7 @@ func newBroker(max, maxBytes int) *broker {
 	return &broker{max: max, maxBytes: maxBytes, changed: make(chan struct{})}
 }
 
-func (b *broker) publish(e Event) {
+func (b *broker) publish(e events.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || b.end > 0 {
@@ -108,7 +74,7 @@ func (b *broker) publish(e Event) {
 		return
 	}
 	b.last++
-	if e.Type == eventExited {
+	if e.Type == events.RunEnded {
 		b.end = b.last
 	}
 	b.items = append(b.items, item{id: b.last, kind: e.Type, data: data})

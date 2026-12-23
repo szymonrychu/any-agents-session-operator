@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -65,7 +66,7 @@ func (m *message) settle() {
 
 // ending is how a turn ended.
 type ending struct {
-	kind   session.EventType
+	kind   events.Type
 	reason string
 }
 
@@ -177,7 +178,7 @@ func (r *Runtime) Run(ctx context.Context) int {
 	message := reason == "signal" && sess != nil && ready && r.cfg.StopMessage != ""
 	until := r.cfg.budget(from, message)
 	slog.Info("exiting", "reason", reason)
-	r.broker.publish(Event{Type: eventExiting, Reason: reason})
+	r.broker.publish(events.Event{Type: events.RunClosing, Reason: reason})
 	if sess != nil {
 		if message {
 			ctx, cancel := context.WithDeadline(context.Background(), until.message)
@@ -193,7 +194,7 @@ func (r *Runtime) Run(ctx context.Context) int {
 		cancel()
 	}
 	code, why := r.outcome(reason, interrupted)
-	r.broker.publish(Event{Type: eventExited, Reason: why, ExitCode: &code})
+	r.broker.publish(events.Event{Type: events.RunEnded, Reason: why, ExitCode: &code})
 	select {
 	case <-r.saved:
 	case <-time.After(time.Until(until.log)):
@@ -262,7 +263,7 @@ func (r *Runtime) OnEvent(e session.Event) {
 		return
 	}
 	out := wireEvent(e)
-	if e.MessageID != "" && (e.Type == session.EventMessageDelivered || e.Type == session.EventMessageDropped || e.Type == session.EventMessageQueued) {
+	if e.MessageID != "" && (e.Type == events.MessageDelivered || e.Type == events.MessageDropped || e.Type == events.MessageQueued) {
 		r.sendMu.Lock()
 		out.MessageID = r.messageIDs[e.MessageID]
 		r.sendMu.Unlock()
@@ -270,20 +271,20 @@ func (r *Runtime) OnEvent(e session.Event) {
 	out.Text = r.redactor.Redact(out.Text)
 	r.mu.Lock()
 	r.activity = time.Now()
-	first := e.Type == session.EventSessionStarted && !r.ready
+	first := e.Type == events.SessionStarted && !r.ready
 	r.ready = r.ready || first
 	r.mu.Unlock()
 	r.broker.publish(out)
 	switch e.Type {
-	case session.EventMessageDropped:
+	case events.MessageDropped:
 		r.drop(out.MessageID)
-	case session.EventTurnCompleted, session.EventTurnFailed, session.EventTurnInterrupted:
+	case events.TurnCompleted, events.TurnFailed, events.TurnInterrupted:
 		r.turnOver(e.TurnID, ending{e.Type, out.Reason})
 	}
 	if first {
-		r.broker.publish(Event{Type: eventReady, ClaudeSessionID: e.ClaudeSessionID})
+		r.broker.publish(events.Event{Type: events.RunReady, ClaudeSessionID: e.ClaudeSessionID})
 	}
-	if e.Type == session.EventSessionDead {
+	if e.Type == events.SessionDead {
 		r.fail()
 	}
 }
@@ -302,7 +303,7 @@ func (r *Runtime) confirm(id, turnID string) {
 		turnID = m.turnID
 	}
 	r.mu.Unlock()
-	r.broker.publish(Event{Type: eventConfirmed, MessageID: id, TurnID: turnID})
+	r.broker.publish(events.Event{Type: events.MessageConfirmed, MessageID: id, TurnID: turnID})
 }
 
 // drop gives up a message typed into a turn that claude never read.
@@ -326,7 +327,7 @@ func (r *Runtime) turnOver(turnID string, how ending) {
 	}
 	r.mu.Unlock()
 	for _, id := range lost {
-		r.broker.publish(Event{Type: string(session.EventMessageDropped), MessageID: id, TurnID: turnID, Reason: how.reason})
+		r.broker.publish(events.Event{Type: events.MessageDropped, MessageID: id, TurnID: turnID, Reason: how.reason})
 	}
 }
 
@@ -345,11 +346,11 @@ func (r *Runtime) overLocked(m *message) bool {
 			defer r.mu.Unlock()
 			m.settle()
 		})
-	case how.kind == session.EventTurnCompleted: // the record is late
+	case how.kind == events.TurnCompleted: // the record is late
 	default:
 		m.state = wrapperclient.MessageDropped
 		m.settle()
-		return how.kind == session.EventTurnFailed
+		return how.kind == events.TurnFailed
 	}
 	return false
 }
@@ -430,7 +431,7 @@ func (r *Runtime) boot(sess *session.Session, booted chan struct{}, prepare func
 	} else {
 		slog.Error("start failed", "err", r.redactor.Redact(err.Error()))
 	}
-	r.broker.publish(Event{Type: eventBootFailed, Reason: r.redactor.Redact(err.Error())})
+	r.broker.publish(events.Event{Type: events.RunBootFailed, Reason: r.redactor.Redact(err.Error())})
 	r.fail()
 }
 
@@ -545,7 +546,7 @@ func (r *Runtime) send(ctx context.Context, id, text string, lane session.Lane) 
 		case err != nil:
 			return d, err
 		case lost:
-			r.broker.publish(Event{Type: string(session.EventMessageDropped), MessageID: id, TurnID: typed.TurnID, Reason: why})
+			r.broker.publish(events.Event{Type: events.MessageDropped, MessageID: id, TurnID: typed.TurnID, Reason: why})
 		case typed.NewTurn:
 			disposition = "started"
 		case typed.Queued:

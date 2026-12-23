@@ -310,7 +310,7 @@ type pod struct {
 	bootFails bool
 	// stuck keeps an exiting pod from saying that it ended.
 	stuck bool
-	// ended is the seq of the exited event, savedSeq what the operator said it has.
+	// ended is the seq of the run.ended event, savedSeq what the operator said it has.
 	ended, savedSeq uint64
 	saved           chan struct{}
 }
@@ -336,7 +336,7 @@ func (p *pod) interrupt(turnID string) {
 		delete(p.slow, id)
 	}
 	p.busy = 0
-	p.publishLocked("turn_interrupted", map[string]any{"turn_id": turnID})
+	p.publishLocked("turn.interrupted", map[string]any{"turn_id": turnID})
 }
 
 // write has claude record a message it was slow with.
@@ -414,7 +414,7 @@ func (p *pod) turnLocked(id, text string) {
 	} else {
 		p.transcript += record(id, text)
 	}
-	p.publishLocked("turn_started", map[string]any{"text": text})
+	p.publishLocked("turn.started", map[string]any{"text": text})
 	if strings.HasPrefix(text, "long") || strings.HasPrefix(text, "slow") || p.crashOnce(text) || p.c.holds() {
 		return
 	}
@@ -428,7 +428,7 @@ func (p *pod) turnLocked(id, text string) {
 			return
 		}
 		p.c.done(p.session, text)
-		p.publishLocked("turn_completed", nil)
+		p.publishLocked("turn.completed", nil)
 	}()
 }
 
@@ -444,7 +444,7 @@ func (p *pod) exitLocked() {
 		return
 	}
 	p.state = "exiting"
-	p.publishLocked("exiting", map[string]any{"reason": "idle_timeout"})
+	p.publishLocked("run.closing", map[string]any{"reason": "idle_timeout"})
 	if p.stuck {
 		return
 	}
@@ -462,7 +462,7 @@ func (p *pod) exitLocked() {
 // end says that the run ended and waits, as the wrapper does, until the operator has saved it.
 func (p *pod) end(code int) {
 	p.mu.Lock()
-	p.publishLocked("exited", map[string]any{"exit_code": code})
+	p.publishLocked("run.ended", map[string]any{"exit_code": code})
 	p.ended = uint64(len(p.events))
 	p.mu.Unlock()
 	select {
@@ -475,9 +475,9 @@ func (p *pod) end(code int) {
 func (p *pod) drain() {
 	p.mu.Lock()
 	p.state = "exiting"
-	p.publishLocked("exiting", map[string]any{"reason": "signal"})
-	p.publishLocked("turn_started", map[string]any{"text": "hand over"})
-	p.publishLocked("turn_completed", nil)
+	p.publishLocked("run.closing", map[string]any{"reason": "signal"})
+	p.publishLocked("turn.started", map[string]any{"text": "hand over"})
+	p.publishLocked("turn.completed", nil)
 	p.mu.Unlock()
 	p.end(wrapperclient.ExitInterrupted)
 	p.crash()
@@ -493,7 +493,7 @@ func (p *pod) savedUpTo() uint64 {
 func (p *pod) violate() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.events = append(p.events, sse{1, "assistant_text", `{"type":"assistant_text","seq":1}`})
+	p.events = append(p.events, sse{1, "agent.message", `{"type":"agent.message","seq":1}`})
 	close(p.changed)
 	p.changed = make(chan struct{})
 }
@@ -554,7 +554,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.c.started(p.session, in.Prompt+"|"+in.Resume)
 		p.state, p.last = "idle", time.Now()
 		if p.bootFails {
-			p.publishLocked("boot_failed", nil)
+			p.publishLocked("run.boot_failed", nil)
 			p.exitLocked()
 			reply(202, map[string]string{"claude_session_id": "11111111-1111-4111-8111-111111111111"})
 			break
@@ -562,7 +562,7 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.claude = in.Resume; p.claude == "" {
 			p.claude = "11111111-1111-4111-8111-" + fmt.Sprintf("%012d", schemas.Add(1))
 		}
-		p.publishLocked("session_started", map[string]any{"claude_session_id": p.claude})
+		p.publishLocked("session.started", map[string]any{"claude_session_id": p.claude})
 		reply(202, map[string]string{"claude_session_id": p.claude})
 	case "POST /v1/messages":
 		var in struct{ ID, Text string }

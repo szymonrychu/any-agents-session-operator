@@ -13,6 +13,8 @@ import (
 	"io"
 	"iter"
 	"math"
+
+	names "github.com/szymonrychu/any-agents-session-operator/internal/events"
 )
 
 var ErrNotFound = errors.New("archive: not found")
@@ -36,7 +38,7 @@ const OperatorSeq = 0
 
 // RunComplete is that marker; appending it again changes nothing.
 func RunComplete() Event {
-	return Event{Seq: RunCompleteSeq, Data: json.RawMessage(`{"type":"run_complete"}`)}
+	return Event{Seq: RunCompleteSeq, Data: json.RawMessage(`{"type":"` + names.RunComplete + `"}`)}
 }
 
 // Cursor is the last event already seen; the zero value means from the start.

@@ -31,9 +31,9 @@ func (p *pod) dropAll(reason string) {
 	for id := range p.slow {
 		p.dropped[id] = "t"
 		delete(p.slow, id)
-		p.publishLocked("message_dropped", map[string]any{"message_id": id, "reason": reason, "turn_id": "t"})
+		p.publishLocked("message.dropped", map[string]any{"message_id": id, "reason": reason, "turn_id": "t"})
 	}
-	p.publishLocked("turn_failed", map[string]any{"turn_id": "t", "reason": reason})
+	p.publishLocked("turn.failed", map[string]any{"turn_id": "t", "reason": reason})
 	if reason != "api_error" { // the wrapper refuses messages from here on
 		p.state = "exiting"
 	}

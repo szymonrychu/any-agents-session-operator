@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
@@ -45,7 +46,7 @@ func TestSubmitTypesPasteThenSeparateEnterAndCompletes(t *testing.T) {
 	h := newHarness(t, scenario(""))
 	h.start()
 	id := h.submit("hello world")
-	done := h.wait("turn completed", ofType(EventTurnCompleted))
+	done := h.wait("turn completed", ofType(events.TurnCompleted))
 	if done.TurnID != id || done.Text != "echo: hello world" {
 		t.Fatalf("completed = %+v", done)
 	}
@@ -64,11 +65,11 @@ func TestSubmitTypesPasteThenSeparateEnterAndCompletes(t *testing.T) {
 		t.Fatalf("inputs = %q, want the paste then a separate CR", in)
 	}
 	types := h.events.types()
-	if types[1] != EventTurnStarted {
+	if types[1] != events.TurnStarted {
 		t.Fatalf("event order = %v", types)
 	}
-	h.wait("usage", ofType(EventUsage))
-	text := h.wait("assistant text", ofType(EventAssistantText))
+	h.wait("usage", ofType(events.AgentUsage))
+	text := h.wait("assistant text", ofType(events.AgentMessage))
 	if text.TurnID != id || text.Text != "echo: hello world" {
 		t.Fatalf("assistant text = %+v", text)
 	}
@@ -87,7 +88,7 @@ func TestSubmitWhileBusyAndSlashCommandAreRejected(t *testing.T) {
 	if _, err := h.sess.Submit("again"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("busy err = %v", err)
 	}
-	h.wait("completed", ofType(EventTurnCompleted))
+	h.wait("completed", ofType(events.TurnCompleted))
 	if _, err := h.sess.Submit("now fine"); err != nil {
 		t.Fatalf("submit after completion: %v", err)
 	}
@@ -98,12 +99,12 @@ func TestFinalTextIsRedacted(t *testing.T) {
 		func(c *Config) { c.Redactor = redact.New("tok-hidden-value-1") })
 	h.start()
 	h.submit("tell me a secret")
-	done := h.wait("completed", ofType(EventTurnCompleted))
+	done := h.wait("completed", ofType(events.TurnCompleted))
 	if done.Text != "the key is *** and ***" {
 		t.Fatalf("final text = %q", done.Text)
 	}
 	for _, e := range h.events.snapshot() {
-		if e.Type == EventAssistantText && strings.Contains(e.Text, "sk-ant") {
+		if e.Type == events.AgentMessage && strings.Contains(e.Text, "sk-ant") {
 			t.Fatalf("assistant text not redacted: %q", e.Text)
 		}
 	}
@@ -113,7 +114,7 @@ func TestStaleStopIsIgnored(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("hold", true, 0, `{"sleep": 30}`)))
 	h.start()
 	id := h.submit("hold on")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	// Wait for the fake's own UserPromptSubmit so the marker is known.
 	waitHookSeen(t, h, "UserPromptSubmit")
 
@@ -121,12 +122,12 @@ func TestStaleStopIsIgnored(t *testing.T) {
 	hookPost(t, h, hooks.UserPromptSubmit, map[string]any{"session_id": h.cfg.SessionID, "prompt": "x\n\n<!-- aaso turn: turn-previous -->"})
 	hookPost(t, h, hooks.Stop, map[string]any{"session_id": h.cfg.SessionID, "last_assistant_message": "stale"})
 	time.Sleep(100 * time.Millisecond)
-	if h.events.count(EventTurnCompleted) != 0 || h.sess.State() != StateBusy {
+	if h.events.count(events.TurnCompleted) != 0 || h.sess.State() != StateBusy {
 		t.Fatalf("a stale Stop ended the turn: %v", h.events.types())
 	}
 	hookPost(t, h, hooks.UserPromptSubmit, map[string]any{"session_id": h.cfg.SessionID, "prompt": "x\n\n<!-- aaso turn: " + id + " -->"})
 	hookPost(t, h, hooks.Stop, map[string]any{"session_id": h.cfg.SessionID, "last_assistant_message": "the end"})
-	done := h.wait("completed", ofType(EventTurnCompleted))
+	done := h.wait("completed", ofType(events.TurnCompleted))
 	if done.Text != "the end" || done.TurnID != id {
 		t.Fatalf("completed = %+v", done)
 	}
@@ -159,12 +160,12 @@ func TestInterruptSendsOneEscAndEndsTurn(t *testing.T) {
 		func(c *Config) { c.Timings.InterruptSettle = 5 * time.Second })
 	h.start()
 	id := h.submit("run long")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	waitHookSeen(t, h, "UserPromptSubmit")
 	if err := h.sess.Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	ev := h.wait("interrupted", ofType(EventTurnInterrupted))
+	ev := h.wait("interrupted", ofType(events.TurnInterrupted))
 	if ev.TurnID != id || h.sess.State() != StateReady {
 		t.Fatalf("event %+v state %s", ev, h.sess.State())
 	}
@@ -180,12 +181,12 @@ func TestInterruptSendsSecondEscWithoutTranscriptLine(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("stubborn", false, 1, `{"sleep": 30}`)))
 	h.start()
 	h.submit("stubborn one")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	waitHookSeen(t, h, "UserPromptSubmit")
 	if err := h.sess.Interrupt(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h.wait("interrupted", ofType(EventTurnInterrupted))
+	h.wait("interrupted", ofType(events.TurnInterrupted))
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && countInputs(h.inputs(), "\x1b") < 2 {
 		time.Sleep(10 * time.Millisecond)
@@ -200,7 +201,7 @@ func TestTurnMaxDurationInterruptsAndFails(t *testing.T) {
 		func(c *Config) { c.Timings.TurnMax = 300 * time.Millisecond })
 	h.start()
 	h.submit("forever and ever")
-	ev := h.wait("failed", ofType(EventTurnFailed))
+	ev := h.wait("failed", ofType(events.TurnFailed))
 	if ev.Reason != "turn_max_duration" {
 		t.Fatalf("event = %+v", ev)
 	}
@@ -215,7 +216,7 @@ func TestFatalPatternAcrossChunksFailsTurn(t *testing.T) {
 		`{"print": "API Er"}`, `{"sleep": 0.05}`, `{"print": "ror\u001b[1C: 4"}`, `{"sleep": 0.05}`, `{"print": "01"}`, `{"sleep": 0.3}`)))
 	h.start()
 	h.submit("boom now")
-	ev := h.wait("failed", ofType(EventTurnFailed))
+	ev := h.wait("failed", ofType(events.TurnFailed))
 	if ev.Reason != "API Error: 401" {
 		t.Fatalf("event = %+v", ev)
 	}
@@ -226,8 +227,8 @@ func TestFatalPatternQuotedInPromptIsNotFatal(t *testing.T) {
 	h := newHarness(t, scenario(""))
 	h.start()
 	h.submit("what does API Error: 401 mean?")
-	h.wait("completed", ofType(EventTurnCompleted))
-	if h.events.count(EventTurnFailed) != 0 {
+	h.wait("completed", ofType(events.TurnCompleted))
+	if h.events.count(events.TurnFailed) != 0 {
 		t.Fatalf("events = %v", h.events.types())
 	}
 }
@@ -236,12 +237,12 @@ func TestClaudeExitDuringTurnFailsItAndRelaunchesWithResume(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("crash", false, 0, `{"text": "about to die"}`, `{"exit": 3}`)))
 	h.start()
 	h.submit("crash please")
-	ev := h.wait("failed", ofType(EventTurnFailed))
+	ev := h.wait("failed", ofType(events.TurnFailed))
 	if ev.Reason != "claude_exited" {
 		t.Fatalf("event = %+v", ev)
 	}
 	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) && h.events.count(EventSessionStarted) < 2 {
+	for time.Now().Before(deadline) && h.events.count(events.SessionStarted) < 2 {
 		time.Sleep(20 * time.Millisecond)
 	}
 	h.waitState(StateReady)
@@ -250,15 +251,15 @@ func TestClaudeExitDuringTurnFailsItAndRelaunchesWithResume(t *testing.T) {
 		t.Fatalf("launches = %v", launches)
 	}
 	h.submit("all good again")
-	h.wait("second turn", func(e Event) bool { return e.Type == EventTurnCompleted && e.Text == "echo: all good again" })
+	h.wait("second turn", func(e Event) bool { return e.Type == events.TurnCompleted && e.Text == "echo: all good again" })
 }
 
 func TestRestartsAreLimited(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("crash", false, 0, `{"exit": 3}`)), func(c *Config) { c.MaxRestarts = -1 })
 	h.start()
 	h.submit("crash please")
-	h.wait("failed", ofType(EventTurnFailed))
-	h.wait("dead", ofType(EventSessionDead))
+	h.wait("failed", ofType(events.TurnFailed))
+	h.wait("dead", ofType(events.SessionDead))
 	if h.sess.State() != StateDead || len(h.launches()) != 1 {
 		t.Fatalf("state %s launches %d", h.sess.State(), len(h.launches()))
 	}
@@ -268,9 +269,9 @@ func TestStopFailsRunningTurnAndStopsClaude(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("long", false, 0, `{"sleep": 30}`)))
 	h.start()
 	h.submit("long one")
-	h.wait("turn started", ofType(EventTurnStarted))
+	h.wait("turn started", ofType(events.TurnStarted))
 	h.sess.Stop()
-	ev := h.wait("failed", ofType(EventTurnFailed))
+	ev := h.wait("failed", ofType(events.TurnFailed))
 	if ev.Reason != "session_stopped" || h.sess.State() != StateStopped {
 		t.Fatalf("event %+v state %s", ev, h.sess.State())
 	}
@@ -293,7 +294,7 @@ func TestAMetaRecordStartsAndConfirmsNothing(t *testing.T) {
 	h.sess.onTranscript(transcript.ParseLine([]byte(`{"type":"user","message":{"content":"<!-- aaso message: msg-real -->"}}`), nil))
 	h.wait("marker", ofType(EventMarkerRead))
 	for _, e := range h.events.snapshot() {
-		if e.MessageID == "msg-meta" || e.Type == EventTurnStarted {
+		if e.MessageID == "msg-meta" || e.Type == events.TurnStarted {
 			t.Fatalf("events: %v", h.events.types())
 		}
 	}

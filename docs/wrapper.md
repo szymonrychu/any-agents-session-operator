@@ -11,7 +11,7 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `next` or `interrupt` |
 | `GET /v1/messages/{id}` | the state of a message |
 | `POST /v1/interrupt` | stop the running turn |
-| `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `exited` or for a smaller `seq` |
+| `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `run.ended` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
 | `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
 
@@ -23,12 +23,12 @@ request with another `X-Aaso-Run` is refused with 421 `wrong_run`: pod addresses
 Without the header a request is served.
 
 `/exit`, `/quit`, `/login` and `/logout` are refused. Text starting with `!` is typed after a
-space, so claude never runs it in the shell. A turn ended by an API error is `turn_failed`.
+space, so claude never runs it in the shell. A turn ended by an API error is `turn.failed`.
 
 ## Messages
 
 The starting prompt is the first message. `/v1/start` answers before claude is up: wait for
-`ready_once` or `session_ready`, before which a message is refused with 409 `not_ready`. An id
+`ready_once` or `run.ready`, before which a message is refused with 409 `not_ready`. An id
 is 1 to 128 of `A-Z a-z 0-9 . _ : -`, chosen by the caller.
 
 `POST /v1/messages` answers 202 `{disposition, turn_id, confirmed, state}` once claude has
@@ -43,14 +43,14 @@ longer timeout than that. A text typed into a running turn is answered at once, 
 | `dropped` | claude gave it up: it exited, the turn failed or was interrupted first |
 
 The proof is the marker `<!-- aaso message: <id> -->` in a `user` record or a `queued_command`
-attachment of the transcript, and `message_confirmed` follows it. The `UserPromptSubmit` hook
+attachment of the transcript, and `message.confirmed` follows it. The `UserPromptSubmit` hook
 is no proof: on Claude Code 2.1.357 a message queued during a turn is at that point only in
 memory, and a resume does not replay its `queue-operation` record. An idle claude records a
 message within a second (about 6s for the first of a conversation); one typed into a running
 turn is recorded at the next tool boundary, or when the turn ends, so it can stay `typed` for
 as long as a tool or a reply takes. It may still become `confirmed` later, even from `dropped`.
 A repeated id is never typed again: it answers `disposition: duplicate` with the present state.
-`message_dropped` names a message to send again under a new id; a turn interrupted before
+`message.dropped` names a message to send again under a new id; a turn interrupted before
 claude recorded its text drops it without that event.
 
 `disposition` is `started`, `delivered`, `duplicate` or `queued`. A slash command is confirmed
@@ -58,7 +58,7 @@ only when typed to an idle claude that records it: custom commands, skills, `/co
 `/clear`. Commands the screen handles alone (`/cost`, `/model`, an unknown one) leave no
 record and stay `typed`; the request returns when their turn ends, about 12s. `queued` is a
 slash command typed into a running turn: claude reports nothing that names it, so
-`message_queued` is its last event, it stays `typed` and the request returns at once.
+`message.queued` is its last event, it stays `typed` and the request returns at once.
 
 After an interrupted or crashed run the caller continues the conversation with a message of its
 own, sent like any first message.
@@ -72,25 +72,25 @@ changes on `/clear`. Claude Code 2.1.357 resumes every prefix of whole lines tha
 result, between parallel results and with a subagent running (the subagent's own work is not
 in the file and is lost). Claude closes what is open itself. `PUT` cuts an unfinished last line
 off; a file without any such record, which claude refuses to resume, is left out altogether and
-`/v1/start` with that id starts a new conversation under it. `transcript_trimmed` reports either,
+`/v1/start` with that id starts a new conversation under it. `session.trimmed` reports either,
 with `reason` `cut_line` or `no_conversation` and the `bytes` cut.
 
 ## Events
 
 Every event has `type`, `seq` (also the SSE `id`) and `time` (RFC 3339, UTC, milliseconds).
-A `gap` event means earlier events were dropped from the buffer. `script_finished` reports one
-lifecycle hook: `script` is its phase (`start`, `resume`, `stop`), `hook` its name, `text` the
+A `gap` event means earlier events were dropped from the buffer. `hook.finished` reports one
+lifecycle hook: `phase` is `start`, `resume` or `stop`, `hook` its name, `text` the
 last 16 KiB of its output, redacted, `duration_ms` how long it ran, and `is_error` with `reason`
 say that it failed.
 
-`session_ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
-(`/v1/start` answers before the boot). `exited` is the last event, with `reason` and
+`run.ready` follows the first time claude is up; `/v1/state` then says `ready_once: true`
+(`/v1/start` answers before the boot). `run.ended` is the last event, with `reason` and
 `exit_code`. An event above 768 KiB is sent without its `input` and with a shortened `text`,
 marked `truncated`.
 
 ## Exit codes
 
-| Code | `reason` of `exited` | When |
+| Code | `reason` of `run.ended` | When |
 |---|---|---|
 | 0 | `idle_timeout`, `signal` | idle for `WRAPPER_IDLE_TIMEOUT` (1h, `0` disables), or SIGTERM while no turn ran |
 | 1 | `claude_died` | claude died after it was ready; also when the wrapper itself cannot start (no events) |
@@ -103,12 +103,12 @@ otherwise.
 
 ## Closing
 
-From the moment it closes (`exiting`), messages and interrupts are refused with 409. On SIGTERM,
+From the moment it closes (`run.closing`), messages and interrupts are refused with 409. On SIGTERM,
 when claude was ready and `WRAPPER_STOP_MESSAGE` is set, that text is typed into the
 conversation on the interrupt lane, without an Escape, with the id `aaso:stop:<uuid>`. The
 wrapper waits for claude to record it and be ready again, or for a dialog or claude's end. Then
 it ends the turn that still runs and claude with its background work, runs the stop hooks,
-publishes `exited` and waits for `POST /v1/saved`.
+publishes `run.ended` and waits for `POST /v1/saved`.
 
 `WRAPPER_STOP_GRACE` (`180s`) is the time for all of that, G, counted from the signal: the message
 has until 2/3 G, the hooks until 8/9 G, `saved` until G minus 2s (G/15 when that is less). Without

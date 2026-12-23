@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 )
 
 func TestBootFreshUsesSessionIDAndNeverPrintMode(t *testing.T) {
@@ -33,7 +35,7 @@ func TestBootFreshUsesSessionIDAndNeverPrintMode(t *testing.T) {
 	if launches[0]["env_term"] != "xterm-256color" || launches[0]["rows"] != 50.0 || launches[0]["cols"] != 200.0 {
 		t.Fatalf("launch = %v", launches[0])
 	}
-	started := h.wait("session started", ofType(EventSessionStarted))
+	started := h.wait("session started", ofType(events.SessionStarted))
 	if started.ClaudeSessionID != h.cfg.SessionID {
 		t.Fatalf("started = %+v", started)
 	}
@@ -53,7 +55,7 @@ func TestBootResumesWhenTranscriptExists(t *testing.T) {
 	if !contains(argv, "--resume") || contains(argv, "--session-id") {
 		t.Fatalf("argv = %v", argv)
 	}
-	if n := h.events.count(EventAssistantText) + h.events.count(EventTurnStarted); n != 0 {
+	if n := h.events.count(events.AgentMessage) + h.events.count(events.TurnStarted); n != 0 {
 		t.Fatalf("history was replayed: %v", h.events.types())
 	}
 }
@@ -115,7 +117,7 @@ func TestBootTimeoutRelaunchesOnceThenDies(t *testing.T) {
 	if n := len(h.launches()); n != 2 {
 		t.Fatalf("launches = %d, want 2", n)
 	}
-	h.wait("dead event", ofType(EventSessionDead))
+	h.wait("dead event", ofType(events.SessionDead))
 	select {
 	case <-h.sess.Done():
 	case <-time.After(2 * time.Second):

@@ -105,7 +105,7 @@ api=http://127.0.0.1:8080/v1
 
 curl -sS -H @<(auth) -d '{"id":"hello-1","namespace":"sessions","pool":"quickstart","text":"Say hello"}' $api/messages
 name=$(curl -sS -H @<(auth) $api/sessions | jq -r '.sessions[0].name')   # empty for a moment
-curl -sN -H @<(auth) $api/sessions/sessions/$name/events                  # the answer: turn_completed
+curl -sN -H @<(auth) $api/sessions/sessions/$name/events                  # the answer: turn.completed
 ```
 
 ### Secrets

@@ -21,6 +21,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -35,7 +36,7 @@ const (
 
 var (
 	errCaughtUp = errors.New("caught up")
-	eventName   = regexp.MustCompile(`^[a-z_]{1,40}$`)
+	eventName   = regexp.MustCompile(`^[a-z_.]{1,40}$`)
 )
 
 // gapError: the pod dropped events up to seq that the client has not seen.
@@ -329,7 +330,7 @@ func (st *stream) pod(ctx context.Context, run int, to wrapperclient.Target) err
 	}
 	err := st.s.Wrapper.Events(ctx, to, uint64(st.seen(run)), func(e wrapperclient.Event) error {
 		seq := int64(e.ID)
-		if e.Type == "gap" {
+		if e.Type == string(events.Gap) {
 			var data struct {
 				Seq int64 `json:"seq"`
 			}
@@ -362,7 +363,7 @@ func (st *stream) pod(ctx context.Context, run int, to wrapperclient.Target) err
 // gap tells the client that the events up to seq are lost to it.
 func (st *stream) gap(run int, seq int64) error {
 	st.cursor = archive.Cursor{Run: run, Seq: seq}
-	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: gap\ndata: {\"type\":\"gap\",\"run\":%d,\"seq\":%d}\n\n", run, seq, run, seq))
+	return st.out.write(fmt.Sprintf("id: %d.%d\nevent: %s\ndata: {\"type\":%q,\"run\":%d,\"seq\":%d}\n\n", run, seq, events.Gap, events.Gap, run, seq))
 }
 
 // send writes one event. The data comes from a pod, so nothing of it may break the framing.

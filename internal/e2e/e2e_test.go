@@ -469,7 +469,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	answered := func(run, text string) func() bool {
 		return func() bool {
 			return slices.ContainsFunc(out.all(), func(e event) bool {
-				return e.kind == "turn_completed" && e.text == text && strings.HasPrefix(e.id, run+".")
+				return e.kind == "turn.completed" && e.text == text && strings.HasPrefix(e.id, run+".")
 			})
 		}
 	}
@@ -485,14 +485,14 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	eventually(t, "the answer of the resumed run", answered("2", "echo: again"))
 	eventually(t, "the second idle exit", func() bool {
 		return phase() == v1alpha1.PhaseFinished &&
-			slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run_complete" && strings.HasPrefix(e.id, "2.") })
+			slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run.complete" && strings.HasPrefix(e.id, "2.") })
 	})
 
 	var completed, order []string
 	for _, e := range out.all() {
 		run, _, _ := strings.Cut(e.id, ".")
 		order = append(order, run)
-		if e.kind == "turn_completed" {
+		if e.kind == "turn.completed" {
 			completed = append(completed, run+" "+e.text)
 		}
 		if e.kind == "gap" {
@@ -514,7 +514,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
 	send(`"id":"m2","text":"long job"`)
 	eventually(t, "the long turn", func() bool {
-		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "turn_started" && e.text == "long job" })
+		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "turn.started" && e.text == "long job" })
 	})
 	time.Sleep(2 * time.Second) // the tool is running
 	send(`"id":"m3","text":"later"`)
