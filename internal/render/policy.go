@@ -42,8 +42,8 @@ func clusterHost(r rule) (ClusterHost, error) {
 }
 
 // ClusterHosts lists the destinations whose Services Run needs.
-func ClusterHosts(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
-	set, err := compileEgress(mcps, egresses)
+func ClusterHosts(egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
+	set, err := compileEgress(egresses)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +146,14 @@ func policy(in Input, set egressSet) (*unstructured.Unstructured, error) {
 	out := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 		"endpointSelector": map[string]any{"matchLabels": stringMap(in.labels())},
 		"ingress": []any{map[string]any{
-			"fromEndpoints": []any{map[string]any{"matchLabels": stringMap(in.OperatorLabels, namespaceLabel, in.OperatorNamespace)}},
-			"toPorts":       tcp(strconv.Itoa(WrapperPort)),
+			"fromEndpoints": []any{map[string]any{
+				"matchLabels": stringMap(in.OperatorLabels, namespaceLabel, in.OperatorNamespace),
+				// The MCP gateway has the operator's labels too, and calls servers others name.
+				"matchExpressions": []any{map[string]any{
+					"key": "app.kubernetes.io/component", "operator": "In", "values": []any{"controller", "api"},
+				}},
+			}},
+			"toPorts": tcp(strconv.Itoa(WrapperPort)),
 		}},
 		"egress": egress,
 	}}}

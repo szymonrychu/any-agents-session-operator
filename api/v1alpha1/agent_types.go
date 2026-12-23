@@ -46,6 +46,22 @@ type PodOverrides struct {
 	ShareProcessNamespace         bool                          `json:"shareProcessNamespace,omitempty"`
 }
 
+// ToolName is the name of a tool as its MCP server gives it.
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=128
+type ToolName string
+
+// McpServerRef links an AgentMcpServer and limits its tools. A denied tool is never allowed.
+type McpServerRef struct {
+	Name ObjectName `json:"name"`
+	// AllowedTools unset allows every tool, empty none.
+	// +kubebuilder:validation:MaxItems=1000
+	// +optional
+	AllowedTools *[]ToolName `json:"allowedTools,omitempty"`
+	// +kubebuilder:validation:MaxItems=1000
+	DeniedTools []ToolName `json:"deniedTools,omitempty"`
+}
+
 type AgentSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
@@ -70,6 +86,17 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	MaxCrashRestarts *int32 `json:"maxCrashRestarts,omitempty"`
+	// McpServerRefs are the MCP servers of the Sessions of this Agent.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=name
+	McpServerRefs []McpServerRef `json:"mcpServerRefs,omitempty"`
+	// McpToolOverrideRefs are the AgentMcpServerToolOverrides of this Agent.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=set
+	McpToolOverrideRefs []ObjectName `json:"mcpToolOverrideRefs,omitempty"`
+	// +kubebuilder:validation:MaxItems=16
+	EgressRefs []ObjectName `json:"egressRefs,omitempty"`
 }
 
 // ConditionStatus is the status of the configuration kinds.

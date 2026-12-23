@@ -72,8 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-      - run: helm lint charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci
-      - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci >/dev/null
+      - run: helm lint charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long
+      - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long >/dev/null
 
   images:
     strategy:

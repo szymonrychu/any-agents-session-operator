@@ -46,6 +46,7 @@ rules:
   resources:
   - agenthttpegresses
   - agentmcpservers
+  - agentmcpservertooloverrides
   - agents
   - sessionpools
   verbs:

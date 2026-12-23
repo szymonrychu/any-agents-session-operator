@@ -65,7 +65,7 @@ spec:
         - {name: ca, mountPath: /ca, readOnly: true}
         - {name: cred-model, mountPath: /creds/model, readOnly: true}
         - {name: cred-git, mountPath: /creds/git, readOnly: true}
-        - {name: cred-mcp, mountPath: /creds/mcp, readOnly: true}
+        - {name: cred-gateway, mountPath: /creds/gateway, readOnly: true}
       containers:
       - name: agent
         image: ${IMAGE}
@@ -140,12 +140,12 @@ spec:
           defaultMode: 0440
           items:
           - {key: GIT_BASIC, path: basic}
-      - name: cred-mcp
+      - name: cred-gateway
         secret:
-          secretName: tool-keys
+          secretName: s1-uid1-1-mcp
           defaultMode: 0440
           items:
-          - {key: agent, path: key}
+          - {key: key, path: token}
       - name: workspace
         emptyDir: {}
       - name: home

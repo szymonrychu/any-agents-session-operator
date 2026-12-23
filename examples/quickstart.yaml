@@ -5,10 +5,10 @@ kind: Agent
 metadata:
   name: quickstart
 spec:
-  # The images exist from the first release (v0.1.0) on.
-  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.1.0
+  image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.2.0
   env:
     - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+  egressRefs: [anthropic]
   # How often in a row a Session is continued after a crash before a turn completed.
   # maxCrashRestarts: 3
 ---
@@ -32,6 +32,5 @@ metadata:
   name: quickstart
 spec:
   agentRef: quickstart
-  egressRefs: [anthropic]
   maxSessions: 1
   accessTokenSecretRef: {name: quickstart-pool-token, key: token}

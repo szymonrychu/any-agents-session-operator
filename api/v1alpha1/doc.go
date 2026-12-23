@@ -17,6 +17,7 @@ func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
 		&Agent{}, &AgentList{}, &Session{}, &SessionList{}, &SessionPool{}, &SessionPoolList{},
 		&AgentMcpServer{}, &AgentMcpServerList{}, &AgentHttpEgress{}, &AgentHttpEgressList{},
+		&AgentMcpServerToolOverride{}, &AgentMcpServerToolOverrideList{},
 	)
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil

@@ -43,6 +43,13 @@ spec:
               claudeSettings:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              egressRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                maxItems: 16
+                type: array
               env:
                 items:
                   properties:
@@ -85,6 +92,43 @@ spec:
                 maximum: 100
                 minimum: 0
                 type: integer
+              mcpServerRefs:
+                items:
+                  properties:
+                    allowedTools:
+                      items:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                    deniedTools:
+                      items:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      maxItems: 1000
+                      type: array
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              mcpToolOverrideRefs:
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
               pod:
                 properties:
                   affinity:

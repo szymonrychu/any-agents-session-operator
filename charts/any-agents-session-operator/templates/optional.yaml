@@ -19,6 +19,35 @@ spec:
       ports:
         - {port: {{ $.Values.api.port }}, protocol: TCP}
   {{- end }}
+---
+# Probes come from the node, which a NetworkPolicy does not keep out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aaso.fullname" . }}-mcp-gateway
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aaso.selector" . | nindent 6 }}
+      app.kubernetes.io/component: mcp-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: {{ toJson .Values.namespaces }}}
+          podSelector:
+            matchLabels: {any-agents.io/role: agent}
+      ports:
+        - {port: {{ .Values.mcpGateway.port }}, protocol: TCP}
+    {{- with .Values.networkPolicy.mcpGatewayMetricsFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: 8081, protocol: TCP}
+    {{- end }}
 {{- end }}
 {{- if .Values.cnpg.enabled }}
 ---

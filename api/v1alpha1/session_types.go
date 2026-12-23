@@ -39,8 +39,6 @@ type ObjectName string
 // SessionSpec is immutable except stop.
 // +kubebuilder:validation:XValidation:rule="self.agentRef == oldSelf.agentRef",message="agentRef is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.mcpServerRefs) == has(oldSelf.mcpServerRefs) && (!has(self.mcpServerRefs) || self.mcpServerRefs == oldSelf.mcpServerRefs)",message="mcpServerRefs is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.egressRefs) == has(oldSelf.egressRefs) && (!has(self.egressRefs) || self.egressRefs == oldSelf.egressRefs)",message="egressRefs is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts) || self.mounts == oldSelf.mounts)",message="mounts is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.priority) == has(oldSelf.priority) && (!has(self.priority) || self.priority == oldSelf.priority)",message="priority is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable"
@@ -49,10 +47,6 @@ type SessionSpec struct {
 	AgentRef ObjectName `json:"agentRef"`
 	// +kubebuilder:validation:MaxLength=262144
 	Prompt string `json:"prompt,omitempty"`
-	// +kubebuilder:validation:MaxItems=16
-	McpServerRefs []ObjectName `json:"mcpServerRefs,omitempty"`
-	// +kubebuilder:validation:MaxItems=16
-	EgressRefs []ObjectName `json:"egressRefs,omitempty"`
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=map
 	// +listMapKey=name
@@ -124,9 +118,7 @@ type SessionList struct {
 }
 
 type SessionPoolSpec struct {
-	AgentRef      ObjectName   `json:"agentRef"`
-	McpServerRefs []ObjectName `json:"mcpServerRefs,omitempty"`
-	EgressRefs    []ObjectName `json:"egressRefs,omitempty"`
+	AgentRef ObjectName `json:"agentRef"`
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=16

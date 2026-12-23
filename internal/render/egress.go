@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,34 +87,62 @@ func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
 	return rule{origin: "agentmcpserver " + s.Name, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
 }
 
-// mcpRules are the rules an MCP server implies: its URL, with its headers injected.
-func mcpRules(s *v1alpha1.AgentMcpServer) ([]rule, error) {
-	base, err := mcpURL(s)
-	if err != nil {
-		return nil, err
+var mcpHostName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
+
+// McpHost is the one rule for the hosts of MCP servers and their token endpoints, here and in
+// the gateway. It returns the namespace of a Service, or nothing for any other DNS name.
+func McpHost(host string) (string, error) {
+	// A name of one label or an IP address would reach places no namespace list covers.
+	if !mcpHostName.MatchString(host) || net.ParseIP(host) != nil {
+		return "", errors.New("the host must be a lower case DNS name with a dot")
 	}
-	base.methods = []string{"GET", "POST", "DELETE"}
-	if len(s.Spec.Headers) == 0 {
-		return []rule{base}, nil
+	if inCluster(host) {
+		parts := strings.Split(strings.TrimSuffix(host, ".cluster.local"), ".")
+		if len(parts) != 3 {
+			return "", errors.New("want <service>.<namespace>.svc")
+		}
+		return parts[1], nil
 	}
-	var out []rule
-	for i := range s.Spec.Headers {
-		r := base
-		r.inject = &s.Spec.Headers[i]
-		out = append(out, r)
+	if strings.HasSuffix(host, ".cluster.local") {
+		return "", errors.New("want <service>.<namespace>.svc")
 	}
-	return out, nil
+	return "", nil
 }
+
+// ValidateMcpServer reports a server the gateway could not be asked to reach.
+func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
+	r, err := mcpURL(s)
+	if err != nil {
+		return err
+	}
+	namespace, err := McpHost(r.host)
+	if err != nil {
+		return fmt.Errorf("%s: spec.url: %w", r.origin, err)
+	}
+	if namespace != "" {
+		return nil
+	}
+	secret := s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
+	if r.scheme == "http" && secret {
+		return fmt.Errorf("%s: a credential goes over http only to a Service of the cluster, not to %s", r.origin, r.host)
+	}
+	return nil
+}
+
+// DeniedCIDRs are addresses no destination of a session may resolve to, neither through the
+// sidecar nor through the MCP gateway: loopback, link-local, unspecified and cloud metadata.
+var DeniedCIDRs = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128",
+	"fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
 
 // ValidateEgress reports rules of one object that cannot be enforced.
 func ValidateEgress(e *v1alpha1.AgentHttpEgress) error {
-	_, err := compileEgress(nil, []*v1alpha1.AgentHttpEgress{e})
+	_, err := compileEgress([]*v1alpha1.AgentHttpEgress{e})
 	return err
 }
 
 // compileEgress merges every rule and takes the denied requests out of the allowed ones,
 // because the allowlist of iron-proxy can only allow.
-func compileEgress(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHttpEgress) (egressSet, error) {
+func compileEgress(egresses []*v1alpha1.AgentHttpEgress, gateway ...rule) (egressSet, error) {
 	var allow, deny []rule
 	for _, e := range egresses {
 		for i, r := range e.Spec.Rules {
@@ -128,13 +157,7 @@ func compileEgress(mcps []*v1alpha1.AgentMcpServer, egresses []*v1alpha1.AgentHt
 			}
 		}
 	}
-	for _, s := range mcps {
-		rules, err := mcpRules(s)
-		if err != nil {
-			return egressSet{}, err
-		}
-		allow = append(allow, rules...)
-	}
+	allow = append(allow, gateway...)
 
 	var set egressSet
 	for _, a := range allow {
@@ -309,8 +332,7 @@ func (s egressSet) proxyConfig() (string, error) {
 			// Neither transform reads bodies, so larger ones are streamed, not cut.
 			"max_request_body_bytes": 67108864,
 			// Replaces the default list. Private ranges stay open for in-cluster services.
-			"upstream_deny_cidrs": []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "::/128", "::1/128",
-				"fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"},
+			"upstream_deny_cidrs": DeniedCIDRs,
 		},
 		"tls":     map[string]any{"mode": "mitm", "ca_cert": caDir + "/ca.crt", "ca_key": caDir + "/ca.key"},
 		"metrics": map[string]any{"listen": "127.0.0.1:9090"},

@@ -15,16 +15,18 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 const (
 	repo    = "/example/project.git"
 	mcpHost = "tools.sessions.svc.cluster.local"
+
+	gatewayKey = "0123456789abcdef0123456789abcdef"
 )
 
 var repoPaths = []v1alpha1.Path{repo + "/info/refs", repo + "/git-upload-pack", repo + "/git-receive-pack"}
@@ -38,7 +40,7 @@ func goldenInput() render.Input {
 	return render.Input{
 		Session: &v1alpha1.Session{
 			ObjectMeta: metav1.ObjectMeta{Name: "s1", Namespace: "sessions", UID: "uid-1"},
-			Spec:       v1alpha1.SessionSpec{AgentRef: "a", McpServerRefs: []v1alpha1.ObjectName{"docs"}, EgressRefs: []v1alpha1.ObjectName{"anthropic", "github"}},
+			Spec:       v1alpha1.SessionSpec{AgentRef: "a"},
 		},
 		Agent: &v1alpha1.Agent{Spec: v1alpha1.AgentSpec{
 			Image: "img:1",
@@ -52,7 +54,7 @@ func goldenInput() render.Input {
 			ObjectMeta: metav1.ObjectMeta{Name: "docs"},
 			Spec: v1alpha1.McpServerSpec{
 				URL:     "http://" + mcpHost + ":8080/docs/mcp",
-				Headers: []v1alpha1.Header{{Name: "X-Agent-Key", SecretKeyRef: secret("tool-keys", "agent")}},
+				Headers: []v1alpha1.McpHeader{{Name: "X-Agent-Key", SecretRef: &v1alpha1.SecretKeyRef{Name: "tool-keys", Key: "agent"}}},
 			},
 		}},
 		Egresses: []*v1alpha1.AgentHttpEgress{
@@ -66,10 +68,8 @@ func goldenInput() render.Input {
 				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Basic ", SecretKeyRef: secret("git-credentials", "GIT_BASIC")},
 			}),
 		},
-		Run: 1,
-		Services: map[string]render.Service{
-			mcpHost + ":8080": {Namespace: "sessions", Selector: map[string]string{"app.kubernetes.io/name": "tools"}, TargetPort: intstr.FromInt32(8080)},
-		},
+		Run:               1,
+		Gateway:           render.Gateway{Service: "aaso-mcp-gateway", Port: 8080, Key: []byte(gatewayKey)},
 		OperatorNamespace: "aaso-system",
 		OperatorLabels:    map[string]string{"app.kubernetes.io/name": "any-agents-session-operator"},
 	}
@@ -313,9 +313,15 @@ func TestPolicyMatchesGolden(t *testing.T) {
 	}
 	in := ingress[0].(map[string]any)
 	same(t, "ingress ports", in["toPorts"], wantSpec["ingress"].([]any)[0].(map[string]any)["toPorts"])
-	same(t, "ingress from", in["fromEndpoints"], any([]any{map[string]any{"matchLabels": map[string]any{
-		"k8s:io.kubernetes.pod.namespace": "aaso-system", "app.kubernetes.io/name": "any-agents-session-operator",
-	}}}))
+	// The controller and the API call the wrapper; the gateway, which carries the same labels, does not.
+	same(t, "ingress from", in["fromEndpoints"], any([]any{map[string]any{
+		"matchLabels": map[string]any{
+			"k8s:io.kubernetes.pod.namespace": "aaso-system", "app.kubernetes.io/name": "any-agents-session-operator",
+		},
+		"matchExpressions": []any{map[string]any{
+			"key": "app.kubernetes.io/component", "operator": "In", "values": []any{"controller", "api"},
+		}},
+	}}))
 	selector := spec["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)
 	podLabels := mustRender(t, goldenInput()).Job.Spec.Template.Labels
 	if len(selector) == 0 {
@@ -617,5 +623,77 @@ func TestCredentialsNeedTLSOutsideTheCluster(t *testing.T) {
 	in.Egresses = []*v1alpha1.AgentHttpEgress{egress(rule)}
 	if _, err := render.Run(in); err == nil {
 		t.Error("a credential over plain http left the cluster")
+	}
+}
+
+// whole is everything rendered of a run.
+func whole(t *testing.T, out render.Objects) string {
+	t.Helper()
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The URL, login and headers of a server are the gateway's to use: no pod learns of them.
+func TestNothingOfAnMcpServerReachesThePod(t *testing.T) {
+	in := goldenInput()
+	spec := &in.MCPServers[0].Spec
+	spec.Auth = &v1alpha1.McpAuth{UserPassword: &v1alpha1.McpUserPasswordAuth{
+		UsernameRef: secret("login", "user"), PasswordRef: secret("login", "password"),
+	}}
+	spec.Headers = append(spec.Headers, v1alpha1.McpHeader{Name: "X-Plain", Value: "plain-value"})
+	out := mustRender(t, in)
+	all := whole(t, out)
+	for _, s := range []string{mcpHost, "/docs/mcp", "login", "tool-keys", "X-Agent-Key", "X-Plain", "plain-value"} {
+		if strings.Contains(all, s) {
+			t.Errorf("rendered: %s", s)
+		}
+	}
+	if got := out.AgentConfig.Data["mcp.json"]; !strings.Contains(got, `"Authorization": "Bearer placeholder"`) ||
+		!strings.Contains(got, `"http://aaso-mcp-gateway.aaso-system.svc.cluster.local:8080/v1/servers/docs"`) {
+		t.Errorf("mcp.json: %s", got)
+	}
+}
+
+func TestGatewayKeyIsTheSidecarsOnly(t *testing.T) {
+	out := mustRender(t, goldenInput())
+	key := string(out.KeySecret.Data["key"])
+	claims, err := mcpkey.Verify([]byte(gatewayKey), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "claims", claims, mcpkey.Claims{Namespace: "sessions", Session: "s1", UID: "uid-1", Run: 1})
+	if len(out.KeySecret.OwnerReferences) != 1 || out.KeySecret.OwnerReferences[0].Name != "s1" {
+		t.Errorf("owner: %+v", out.KeySecret.OwnerReferences)
+	}
+	spec := out.Job.Spec.Template.Spec
+	mounted := func(c corev1.Container) bool {
+		return strings.Contains(strings.Join(mounts(spec, c), ";"), "secret "+out.KeySecret.Name+" ")
+	}
+	if !mounted(spec.InitContainers[0]) || mounted(spec.Containers[0]) {
+		t.Error("the key is not mounted into the sidecar alone")
+	}
+	out.KeySecret = nil
+	if all := whole(t, out); strings.Contains(all, key) {
+		t.Error("the key is outside its Secret")
+	}
+}
+
+func TestWithoutMcpServersThereIsNoKeyAndNoGateway(t *testing.T) {
+	in := goldenInput()
+	in.MCPServers = nil
+	out := mustRender(t, in)
+	if all := whole(t, out); out.KeySecret != nil || strings.Contains(all, "aaso-mcp-gateway") || strings.Contains(all, "-mcp\"") {
+		t.Errorf("%+v %s", out.KeySecret, all)
+	}
+}
+
+// The controller accepts no host the gateway would refuse.
+func TestMcpServerHostRule(t *testing.T) {
+	server := &v1alpha1.AgentMcpServer{Spec: v1alpha1.McpServerSpec{URL: "https://a_b.example.com/mcp"}}
+	if err := render.ValidateMcpServer(server); err == nil {
+		t.Error("a_b.example.com is accepted")
 	}
 }
