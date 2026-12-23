@@ -78,6 +78,9 @@ const (
 	Gap Type = "gap"
 )
 
+// StopMessageID starts the message ids of the closing.
+const StopMessageID = "aaso:stop:"
+
 // Event is the data of one server-sent event; only the fields of its Type are set.
 type Event struct {
 	Seq             uint64                 `json:"seq"`  // the SSE id
@@ -93,7 +96,6 @@ type Event struct {
 	AgentType       string                 `json:"agent_type,omitempty"`
 	Description     string                 `json:"description,omitempty"`
 	Depth           int                    `json:"depth,omitempty"`
-	Lane            string                 `json:"lane,omitempty"`
 	Source          string                 `json:"source,omitempty"`
 	MessageID       string                 `json:"message_id,omitempty"`
 	ClaudeSessionID string                 `json:"claude_session_id,omitempty"`

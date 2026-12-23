@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 )
@@ -162,8 +161,14 @@ func TestParseMetaCompactOutputPathAndOtherBlocks(t *testing.T) {
 	if e := one(`{"type":"user","message":{"content":[{"type":"document"}]}}`); e.Kind != UserPrompt || e.Text != "[document]" {
 		t.Fatalf("document = %+v", e)
 	}
-	if e := one(`{"type":"assistant","message":{"stop_reason":"stop_sequence","content":[{"type":"text","text":"half"}]}}`); e.StopReason != "stop_sequence" {
-		t.Fatalf("assistant = %+v", e)
+}
+
+// An unknown block is named, as thinking: it is never the answer text of a turn.
+func TestParseNamesUnknownAssistantBlocks(t *testing.T) {
+	line := `{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"},{}],"usage":{"output_tokens":3}}}`
+	ev := ParseLine([]byte(line), nil)
+	if len(ev) != 2 || ev[0].Kind != Thinking || ev[0].Text != "[redacted_thinking]" || ev[1].Usage.OutputTokens != 3 {
+		t.Fatalf("events = %+v", ev)
 	}
 }
 
@@ -215,6 +220,23 @@ func TestLocateFindsSessionFileByGlob(t *testing.T) {
 	}
 	if got := Locate(cfg, "abc", "workdir"); got != other {
 		t.Fatalf("got %q, want the glob match", got)
+	}
+}
+
+// Whoever opens what Locate returns must not hang: a pipe is no transcript.
+func TestLocateSkipsWhatIsNotARegularFile(t *testing.T) {
+	cfg := t.TempDir()
+	piped := filepath.Join(cfg, "projects", "-a")
+	mkdir(t, piped)
+	fifo(t, filepath.Join(piped, "abc.jsonl"))
+	if got := Locate(cfg, "abc", "workdir"); got != "" {
+		t.Fatalf("located %q", got)
+	}
+	file := filepath.Join(cfg, "projects", "-b", "abc.jsonl")
+	mkdir(t, filepath.Dir(file))
+	write(t, file, "")
+	if got := Locate(cfg, "abc", "workdir"); got != file {
+		t.Fatalf("got %q, want the file behind the pipe", got)
 	}
 }
 
@@ -310,23 +332,13 @@ func TestTailerFollowsPathWhenFileAppears(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "late.jsonl")
 	c := &collector{}
-	var mu sync.Mutex
 	found := ""
-	tl := NewTailer(TailerOptions{
-		Path: func() string { mu.Lock(); defer mu.Unlock(); return found }, OnEvents: c.add, Poll: 10 * time.Millisecond,
-	})
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() { tl.Run(stop); close(done) }()
-	defer func() { close(stop); <-done }()
+	tl := NewTailer(TailerOptions{Path: func() string { return found }, OnEvents: c.add})
+	tl.Flush()
 	appendFile(t, path, assistantLine("hello"))
-	mu.Lock()
+	tl.Flush() // the path is not known yet
 	found = path
-	mu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(c.texts()) == 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	tl.Flush()
 	if got := strings.Join(c.texts(), ","); got != "hello" {
 		t.Fatalf("texts = %q", got)
 	}

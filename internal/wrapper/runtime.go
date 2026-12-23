@@ -29,6 +29,9 @@ const (
 	maxIdleTick     = time.Second
 	// commandGrace is how long the record of a slash command may follow the end of its turn.
 	commandGrace = 2 * time.Second
+	// unreadyLogWait is how long a run that never became ready waits for POST /v1/saved: its
+	// pod is not followed, so nobody will send it.
+	unreadyLogWait = 5 * time.Second
 )
 
 // Exit codes of the process, see README.md.
@@ -195,9 +198,13 @@ func (r *Runtime) Run(ctx context.Context) int {
 	}
 	code, why := r.outcome(reason, interrupted)
 	r.broker.publish(events.Event{Type: events.RunEnded, Reason: why, ExitCode: &code})
+	wait := time.Until(until.log)
+	if !ready {
+		wait = min(wait, unreadyLogWait)
+	}
 	select {
 	case <-r.saved:
-	case <-time.After(time.Until(until.log)):
+	case <-time.After(wait):
 	}
 	r.broker.close()
 	return code

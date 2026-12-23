@@ -96,7 +96,8 @@ The log holds every record claude writes to its transcripts, secrets masked:
   only for a slash command, which claude may not record; `message.queued` carries it too.
 - `agent.message`, `agent.thinking` (a summary, when the model thinks at all), `agent.tool_use`,
   `agent.tool_result` with the tool's `name` and the whole output (of a failed command claude
-  keeps about 10,000 characters), `session.compacted`.
+  keeps about 10,000 characters), `session.compacted`. A block of an unknown type in an answer
+  (`redacted_thinking`) shows as `agent.thinking` with the text `[<type>]`.
 - `agent.usage`: once per message, with its highest counts, when the next message of that agent
   follows or the turn, the subagent or the run ends.
 - `subagent.started` and `subagent.finished`, more than once for one that is woken again, with
@@ -133,7 +134,8 @@ publishes `run.ended` and waits for `POST /v1/saved`.
 
 `WRAPPER_STOP_GRACE` (`180s`) is the time for all of that, G, counted from the signal: the message
 has until 2/3 G, the hooks until 8/9 G, `saved` until G minus 2s (G/15 when that is less). Without
-a message the hooks have 2/9 G and `saved` until G/3. Give the pod a grace period of G.
+a message the hooks have 2/9 G and `saved` until G/3. A run that never became ready waits at most
+5s for `saved`. Give the pod a grace period of G.
 
 ## What the operator accepts from a pod
 

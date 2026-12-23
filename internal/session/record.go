@@ -19,7 +19,7 @@ const (
 	maxAgents  = 2048
 	maxID      = 128
 
-	stopID = "aaso:stop:" // message ids of the closing
+	stopID = events.StopMessageID
 )
 
 // Who a user.message is from.

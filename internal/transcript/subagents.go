@@ -59,6 +59,7 @@ type Subagents struct {
 	looked bool
 	next   int // the agent a pass starts with, so that none takes every pass's budget
 	over   bool
+	full   bool // the limit was logged
 }
 
 type subagent struct {
@@ -127,7 +128,10 @@ func (s *Subagents) discover(dir string, history bool) {
 	}
 	for _, id := range found {
 		if len(s.agents) >= maxAgents {
-			slog.Warn("too many subagents, not following more", "path", dir)
+			if !s.full {
+				slog.Warn("too many subagents, not following more", "path", dir)
+				s.full = true
+			}
 			return
 		}
 		s.known[[2]string{dir, id}] = true
