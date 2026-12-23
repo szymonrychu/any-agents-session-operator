@@ -56,6 +56,8 @@ type Follower interface {
 	Complete(ctx context.Context, ref SessionRef) error
 	// Report is what the events of a run say.
 	Report(ctx context.Context, ref SessionRef) (RunReport, error)
+	// Ended counts the end of a run for the metrics, once. It may be repeated.
+	Ended(ctx context.Context, ref SessionRef, reason string) error
 	// Recover settles what went to a run that ended: what the saved transcript holds counts as
 	// delivered. Of a run that died the rest is made pending again, and lost says there was one.
 	Recover(ctx context.Context, ref SessionRef, died bool) (lost bool, err error)
