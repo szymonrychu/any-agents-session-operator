@@ -598,7 +598,8 @@ func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (contr
 		out.Seen = true
 		switch data.Type {
 		case "turn_started":
-			turns, out.Open = true, true
+			// After exiting it is the handover, which leaves open what was open.
+			turns, out.Open = true, out.Open || !exiting
 		case "exiting":
 			exiting = true
 		case "turn_completed":
@@ -608,7 +609,10 @@ func (f *follower) Report(ctx context.Context, ref controller.SessionRef) (contr
 			turns, out.Open = true, false
 		case "turn_failed":
 			// The wrapper fails the turn it cuts itself; claude is then not there for another.
-			turns, out.Open = true, data.Reason == "session_stopped" || data.Reason == "claude_exited"
+			turns = true
+			if !exiting {
+				out.Open = data.Reason == "session_stopped" || data.Reason == "claude_exited"
+			}
 		case "exited":
 			if data.ExitCode != nil {
 				out.Code = *data.ExitCode

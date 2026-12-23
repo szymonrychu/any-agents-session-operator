@@ -2,6 +2,7 @@ package worker_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
 
@@ -132,5 +135,45 @@ func TestAClosingPodDoesNotHoldOthers(t *testing.T) {
 	w.eventually("the other session", func() bool { return slices.Equal(w.done(other), []string{"task"}) })
 	if got := w.session(s).Phase; got != v1alpha1.PhaseRunning {
 		t.Errorf("the stuck session is %s", got)
+	}
+}
+
+// The handover of a closing run is no work: cut, it does not make an idle session look open.
+func TestReportOfAClosingRun(t *testing.T) {
+	const (
+		started = `{"type":"turn_started"}`
+		done    = `{"type":"turn_completed"}`
+		exiting = `{"type":"exiting"}`
+		stopped = `{"type":"turn_failed","reason":"session_stopped"}`
+	)
+	for name, c := range map[string]struct {
+		events []string
+		want   controller.RunReport
+	}{
+		"idle, handover cut at its deadline": {
+			[]string{started, done, exiting, started, stopped, `{"type":"exited","exit_code":0}`},
+			controller.RunReport{Seen: true, Completed: true, Code: 0},
+		},
+		"idle, pod killed during the handover": {
+			[]string{started, done, exiting, started},
+			controller.RunReport{Seen: true, Completed: true, Code: -1},
+		},
+		"turn cut by the signal": {
+			[]string{started, exiting, stopped, `{"type":"exited","exit_code":5}`},
+			controller.RunReport{Seen: true, Open: true, Code: 5},
+		},
+	} {
+		a := newMemory()
+		ref := controller.SessionRef{Name: "s", Run: 1}
+		var events []archive.Event
+		for i, data := range c.events {
+			events = append(events, archive.Event{Seq: int64(i + 1), Data: json.RawMessage(data)})
+		}
+		must(t, a.AppendEvents(t.Context(), archive.SessionKey{Name: "s"}, 1, events))
+		got, err := worker.Report(t.Context(), worker.Options{Archive: a}, ref)
+		must(t, err)
+		if got != c.want {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
