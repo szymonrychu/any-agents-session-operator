@@ -37,6 +37,9 @@ func runAPI(args []string) error {
 	if dsn == "" || tokenFile == "" {
 		return errors.New("DATABASE_URL and ADMIN_TOKEN_FILE must be set")
 	}
+	if err := limitMemory(os.Getenv("MEMORY_LIMIT")); err != nil {
+		return err
+	}
 	namespaces := strings.FieldsFunc(*namespaceList, func(r rune) bool { return r == ',' })
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
