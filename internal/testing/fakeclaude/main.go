@@ -27,6 +27,7 @@
 //
 // Steps (first turn whose regex matches the prompt runs; default: reply "echo: <prompt>"):
 //
+//	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
@@ -79,6 +80,8 @@ const (
 
 type step struct {
 	Text     *string  `json:"text"`
+	// AfterStop writes the record of Text that many seconds after the Stop hook has returned.
+	AfterStop float64 `json:"after_stop"`
 	Thinking *string  `json:"thinking"`
 	Sleep    *float64 `json:"sleep"`
 	Print    *string  `json:"print"`
@@ -809,6 +812,7 @@ func (f *fake) runOne(prompt string, spec turnSpec, submitHook bool) string {
 	}
 	last := ""
 	interrupted := false
+	var held []func() // records written once the Stop hook has returned
 steps:
 	for i, s := range spec.Steps {
 		select {
@@ -847,7 +851,9 @@ steps:
 			replied = true
 			last = *s.Text
 			line := assistant(map[string]any{"type": "text", "text": last})
-			if spec.LateFlush > 0 {
+			if after := time.Duration(s.AfterStop * float64(time.Second)); after > 0 {
+				held = append(held, func() { time.AfterFunc(after, func() { f.write(line) }) })
+			} else if spec.LateFlush > 0 {
 				time.AfterFunc(time.Duration(spec.LateFlush*float64(time.Second)), func() { f.write(line) })
 			} else {
 				f.write(line)
@@ -874,6 +880,9 @@ steps:
 		f.hook("Stop", map[string]any{"last_assistant_message": last, "stop_hook_active": false,
 			"background_tasks": f.running(), "session_crons": []any{}})
 		f.write(map[string]any{"type": "system", "subtype": "stop_hook_summary", "hookCount": 1})
+		for _, write := range held {
+			write()
+		}
 	}
 	f.emit("\r\n" + footerText + "\r\n")
 	return f.next(spec)
