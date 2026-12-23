@@ -1189,7 +1189,14 @@ func (s *Session) interrupt(ctx context.Context, t *turn, how outcome, reason st
 	return nil
 }
 
-// Stop ends the running turn (failed, session_stopped), closes claude and stops the session.
+// DialogOpen reports whether a real dialog holds the running turn: nothing may be typed.
+func (s *Session) DialogOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialogOpen
+}
+
+// Stop closes claude, ends the running turn (failed, session_stopped) and stops the session.
 func (s *Session) Stop() {
 	s.flushTranscript()
 	s.mu.Lock()
@@ -1200,17 +1207,18 @@ func (s *Session) Stop() {
 	}
 	s.stopping = true
 	s.state = StateStopping
+	proc := s.proc
+	s.mu.Unlock()
+	if proc != nil {
+		proc.Close(s.cfg.Timings.KillGrace)
+	}
+	s.tailOnce.Do(func() { close(s.tailStop) })
+	s.flushTranscript() // what claude wrote while it ended
+	s.mu.Lock()
 	if t := s.cur; t != nil {
 		s.endTurnLocked(t, outFailed, "", "session_stopped")
 	}
 	s.dropMessagesLocked("session_stopped")
-	proc := s.proc
-	s.mu.Unlock()
-	s.tailOnce.Do(func() { close(s.tailStop) })
-	if proc != nil {
-		proc.Close(s.cfg.Timings.KillGrace)
-	}
-	s.mu.Lock()
 	s.state = StateStopped
 	s.mu.Unlock()
 	s.finish()

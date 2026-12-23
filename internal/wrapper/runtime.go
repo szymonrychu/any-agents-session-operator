@@ -2,6 +2,7 @@ package wrapper
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -92,6 +93,9 @@ type Runtime struct {
 	ended    map[string]ending // turns that are over, by id
 	empty    string            // session id of an uploaded transcript without a conversation
 
+	saved     chan struct{} // closed by POST /v1/saved after the last event
+	savedOnce sync.Once
+
 	sendMu     sync.Mutex        // one delivery at a time; guards messageIDs
 	messageIDs map[string]string // session message id -> caller's id
 }
@@ -118,7 +122,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	return &Runtime{
 		cfg: cfg, hooks: srv, redactor: redact.FromEnv(cfg.Env), broker: newBroker(ringEvents, ringBytes),
-		dir: dir, dead: make(chan struct{}), activity: time.Now(),
+		dir: dir, dead: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
 	}, nil
 }
@@ -138,8 +142,8 @@ func (r *Runtime) Close() {
 	_ = os.RemoveAll(r.dir)
 }
 
-// Run serves the session until ctx ends, a timeout passes or claude dies, then stops claude,
-// waits out the exit grace and returns the process exit code.
+// Run serves the session until ctx ends, a timeout passes or claude dies, then closes it within
+// the grace period and returns the process exit code.
 func (r *Runtime) Run(ctx context.Context) int {
 	tick := maxIdleTick
 	for _, timeout := range []time.Duration{r.cfg.IdleTimeout, r.cfg.StartTimeout} {
@@ -160,28 +164,40 @@ func (r *Runtime) Run(ctx context.Context) int {
 			reason = r.expired()
 		}
 	}
+	from := time.Now()
 	r.mu.Lock()
 	r.exiting = true
-	sess, booted := r.sess, r.booted
+	sess, booted, ready := r.sess, r.booted, r.ready
 	interrupted := reason == "signal" && sess != nil &&
 		(sess.State() == session.StateBusy || r.inflight > 0)
 	if r.stopBoot != nil {
 		r.stopBoot()
 	}
 	r.mu.Unlock()
+	message := reason == "signal" && sess != nil && ready && r.cfg.StopMessage != ""
+	until := r.cfg.budget(from, message)
 	slog.Info("exiting", "reason", reason)
 	r.broker.publish(Event{Type: eventExiting, Reason: reason})
 	if sess != nil {
-		sess.Stop()
-		<-booted
-		<-sess.Drained()
-		ctx, cancel := withTimeout(context.Background(), r.cfg.StopTimeout)
+		if message {
+			ctx, cancel := context.WithDeadline(context.Background(), until.message)
+			if id, err := r.handover(ctx, sess); err != nil {
+				slog.Warn("no handover", "message", id, "err", err)
+			}
+			cancel()
+		}
+		// Half of what the hooks have left at most: claude may not hold them up.
+		stopClaude(sess, booted, time.Until(until.hooks)/2)
+		ctx, cancel := context.WithDeadline(context.Background(), until.hooks)
 		_ = r.runHooks(ctx, phaseStop, []string{"AASO_STOP_REASON=" + reason}) // every hook reports itself
 		cancel()
 	}
 	code, why := r.outcome(reason, interrupted)
 	r.broker.publish(Event{Type: eventExited, Reason: why, ExitCode: &code})
-	time.Sleep(r.cfg.ExitGrace)
+	select {
+	case <-r.saved:
+	case <-time.After(time.Until(until.log)):
+	}
 	r.broker.close()
 	return code
 }
@@ -364,12 +380,14 @@ func (r *Runtime) start(resume string) (string, error) {
 	if r.cfg.MCPConfig != "" {
 		args = append(args, "--mcp-config", r.cfg.MCPConfig)
 	}
+	timings := r.cfg.Timings
+	timings.KillGrace = min(cmp.Or(timings.KillGrace, killGrace), cmp.Or(r.cfg.StopGrace, defaultStopGrace)/18)
 	sess, err := session.New(session.Config{
 		// Claude resumes only a transcript that holds a conversation.
 		Claude: r.cfg.ClaudeBin, SessionID: id, Resume: resume != "" && resume != r.empty,
 		ExtraArgs: args,
 		Env:       r.cfg.Env, Workdir: r.cfg.Workdir, ConfigDir: r.cfg.ConfigDir, ProjectDirName: projectDir,
-		Hooks: r.hooks, Listener: r, Redactor: r.redactor, Timings: r.cfg.Timings,
+		Hooks: r.hooks, Listener: r, Redactor: r.redactor, Timings: timings,
 		MaxRestarts: -1, // a dead claude ends the process
 	})
 	if err != nil {

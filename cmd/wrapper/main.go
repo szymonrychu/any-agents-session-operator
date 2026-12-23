@@ -73,7 +73,7 @@ func run() (int, error) {
 		}
 	}()
 	code := runtime.Run(served)
-	shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdown, done := context.WithTimeout(context.Background(), 500*time.Millisecond) // within the grace period
 	defer done()
 	if err := server.Shutdown(shutdown); err != nil {
 		_ = server.Close()

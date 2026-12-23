@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,7 +61,7 @@ func newRig(t *testing.T, scenario string, mutate ...func(*Config)) *rig {
 	}
 	cfg := Config{
 		Workdir: filepath.Join(dir, "work"), ConfigDir: filepath.Join(dir, "config"), ClaudeBin: fakeClaude,
-		ExitGrace:      100 * time.Millisecond,
+		StopGrace:      1800 * time.Millisecond,
 		ConfirmTimeout: 10 * time.Second,
 		Env:            append(os.Environ(), "FAKE_CLAUDE_SCENARIO="+scenario, "FAKE_CLAUDE_LOG="+g.logPath),
 		Timings: session.Timings{
@@ -409,7 +413,7 @@ func TestClearChangesTheSessionID(t *testing.T) {
 
 func TestIdleExitNeverLosesARacingMessage(t *testing.T) {
 	const idle = 700 * time.Millisecond
-	g := newRig(t, "", func(c *Config) { c.IdleTimeout, c.ExitGrace = idle, time.Second })
+	g := newRig(t, "", func(c *Config) { c.IdleTimeout, c.StopGrace = idle, 3*time.Second })
 	ev := g.events("")
 	g.start("")
 	ev.wait(t, "ready", typed("session_started"))
@@ -454,7 +458,7 @@ func ended(t *testing.T, g *rig, ev *stream, reason string, code int) {
 
 func TestAStartThatNeverComes(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
-		c.IdleTimeout, c.StartTimeout, c.ExitGrace = 50*time.Millisecond, 700*time.Millisecond, 300*time.Millisecond
+		c.IdleTimeout, c.StartTimeout = 50*time.Millisecond, 700*time.Millisecond
 	})
 	at, ev := time.Now(), g.events("")
 	ended(t, g, ev, "start_timeout", ExitNeverStarted)
@@ -472,14 +476,14 @@ func TestIdleExitAfterATurn(t *testing.T) {
 }
 
 func TestExitTellsWhatWasCutShort(t *testing.T) {
-	g := newRig(t, slowTurn, func(c *Config) { c.ExitGrace = 300 * time.Millisecond })
+	g := newRig(t, slowTurn)
 	ev := g.events("")
 	g.start("slow one")
 	ev.wait(t, "turn", typed("turn_started"))
 	g.cancel()
 	ended(t, g, ev, "interrupted", ExitInterrupted)
 
-	g = newRig(t, "", func(c *Config) { c.ExitGrace = 300 * time.Millisecond })
+	g = newRig(t, "")
 	ev = g.events("")
 	g.start("")
 	ev.wait(t, "ready", typed("session_ready"))
@@ -522,7 +526,6 @@ func TestBootFailureReportsARedactedReasonAndItsOwnCode(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}}`, func(c *Config) {
 		c.ClaudeBin = filepath.Join(t.TempDir(), secret)
 		c.Env = append(c.Env, "SOME_TOKEN="+secret)
-		c.ExitGrace = time.Second
 	})
 	ev := g.events("")
 	g.start("x")
@@ -746,7 +749,7 @@ func (g *rig) background() float64 {
 }
 
 func TestBackgroundWorkDefersTheIdleExit(t *testing.T) {
-	g := newRig(t, fmt.Sprintf(backgroundTurn, 2.5), func(c *Config) { c.IdleTimeout, c.ExitGrace = 500*time.Millisecond, time.Second })
+	g := newRig(t, fmt.Sprintf(backgroundTurn, 2.5), func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
 	ev := g.events("")
 	g.start("bg please")
 	ev.wait(t, "completed", typed("turn_completed"))
@@ -828,7 +831,7 @@ func TestMCPConfigIsPassedOrFailsTheBoot(t *testing.T) {
 		t.Fatalf("argv = %s", argv)
 	}
 	for _, path := range []string{bad, filepath.Join(dir, "missing.json")} {
-		g := newRig(t, "", func(c *Config) { c.MCPConfig, c.ExitGrace = path, time.Second })
+		g := newRig(t, "", func(c *Config) { c.MCPConfig = path })
 		ev := g.events("")
 		g.start("x")
 		failed := ev.wait(t, "boot failed", typed("boot_failed"))
@@ -852,7 +855,7 @@ func writeHooks(t *testing.T, c *Config, bodies map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	c.HookTimeout, c.StopTimeout = 10*time.Second, 10*time.Second
+	c.HookTimeout, c.StopGrace = 10*time.Second, 9*time.Second
 	return log
 }
 
@@ -915,7 +918,7 @@ func TestLifecycleHooksRunAroundClaude(t *testing.T) {
 				hookKept-8-4800*len(secret)),
 			"stop-00-a": "exit 3",
 		})
-		workdir, c.ExitGrace = c.Workdir, time.Second
+		workdir = c.Workdir
 		c.Env = append(c.Env, "MY_TOKEN="+secret)
 	})
 	ev := g.events("")
@@ -971,7 +974,6 @@ func TestHooksRunInOrderAndTheFirstFailureStopsTheBoot(t *testing.T) {
 	var ranLog string
 	g := newRig(t, "", func(c *Config) {
 		ranLog = writeHooks(t, c, map[string]string{"start-02-c": "", "start-00-z": ""})
-		c.ExitGrace = time.Second
 		// No "#!" and no execute bit: /bin/sh runs it.
 		body := "echo start-01-b >>" + ranLog + "\nexit 7\n"
 		if err := os.WriteFile(filepath.Join(c.HookDir, "start-01-b"), []byte(body), 0o600); err != nil {
@@ -999,7 +1001,7 @@ func TestHooksRunInOrderAndTheFirstFailureStopsTheBoot(t *testing.T) {
 func TestEveryStopHookRunsBesideAHangingOne(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
 		writeHooks(t, c, map[string]string{"stop-00-one": "", "stop-01-two": "sleep 60", "stop-02-three": ""})
-		c.StopTimeout, c.ExitGrace = 3*time.Second, time.Second
+		c.StopGrace = 13500 * time.Millisecond // three seconds for the hooks
 	})
 	ev := g.events("")
 	g.start("")
@@ -1021,7 +1023,6 @@ func TestStopHooksLearnTheReason(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"exit": 3}]}]}`, func(c *Config) {
 				writeHooks(t, c, map[string]string{"stop-00-a": "echo $AASO_STOP_REASON"})
-				c.ExitGrace = time.Second
 				if reason == "idle_timeout" {
 					c.IdleTimeout = 500 * time.Millisecond
 				}
@@ -1067,7 +1068,7 @@ func TestFailingOrHangingStartHookFailsTheBoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, "", func(c *Config) {
 				writeHooks(t, c, map[string]string{"start-00-a": body})
-				c.HookTimeout, c.ExitGrace = 500*time.Millisecond, time.Second
+				c.HookTimeout = 500 * time.Millisecond
 			})
 			ev := g.events("")
 			g.start("x")
@@ -1235,8 +1236,7 @@ func TestAnUnconfirmedMessageIsReadableLater(t *testing.T) {
 }
 
 func TestAMessageClaudeNeverRecordedIsDropped(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"sleep": 1}, {"exit": 3}]}]}`,
-		func(c *Config) { c.ExitGrace = time.Second })
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"sleep": 1}, {"exit": 3}]}]}`)
 	ev := g.events("")
 	g.start("die")
 	// Typed into the running turn, it is answered at once.
@@ -1315,5 +1315,168 @@ func TestUploadedTranscriptIsTrimmed(t *testing.T) {
 		if _, out := g.message("go", "go on"); out["confirmed"] != true {
 			t.Errorf("%s: %v", name, out)
 		}
+	}
+}
+
+// stopping ends the rig as SIGTERM does and returns when the last event is out.
+func (g *rig) stopping(ev *stream) sse {
+	g.t.Helper()
+	g.cancel()
+	return ev.wait(g.t, "exited", typed("exited"))
+}
+
+func index(events []sse, pred func(sse) bool) int { return slices.IndexFunc(events, pred) }
+
+const stopMessage = "Stop now and write a handover."
+
+func TestClosingHandsOver(t *testing.T) {
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^slow", "steps": [
+		{"spawn": true}, {"sleep": 2}, {"text": "handover written"}]}]}`, func(c *Config) {
+		writeHooks(t, c, map[string]string{"stop-00-a": "echo $AASO_STOP_REASON"})
+		c.StopMessage, c.StopGrace = stopMessage, 30*time.Second
+	})
+	ev := g.events("")
+	g.start("slow one")
+	ev.wait(t, "turn", typed("turn_started"))
+	time.Sleep(500 * time.Millisecond) // the child runs
+	last := g.stopping(ev)
+	if last.Data["reason"] != "interrupted" || last.Data["exit_code"] != float64(ExitInterrupted) {
+		t.Errorf("exited = %v", last.Data)
+	}
+	g.do("POST", "/v1/saved", fmt.Sprintf(`{"seq":%d}`, last.ID))
+	if code := g.exitCode(); code != ExitInterrupted {
+		t.Errorf("exit code = %d", code)
+	}
+	all := ev.all()
+	order := []int{
+		index(all, typed("exiting")),
+		index(all, func(e sse) bool {
+			id, _ := e.Data["message_id"].(string)
+			return e.Type == "message_confirmed" && strings.HasPrefix(id, "aaso:stop:")
+		}),
+		index(all, func(e sse) bool { return e.Type == "turn_completed" && e.Data["text"] == "handover written" }),
+		index(all, hookDone("stop", "a")),
+		index(all, typed("exited")),
+	}
+	if slices.Contains(order, -1) || !slices.IsSorted(order) || order[len(order)-1] != len(all)-1 {
+		t.Errorf("order %v in %v", order, all)
+	}
+	for _, in := range g.fakeLog("input") {
+		if in["data"] == "\x1b" {
+			t.Error("an Escape was sent")
+		}
+	}
+	g.childrenGone()
+}
+
+func (g *rig) childrenGone() {
+	g.t.Helper()
+	spawned := g.fakeLog("spawn")
+	if len(spawned) == 0 {
+		g.t.Error("no child was started")
+	}
+	for _, s := range spawned {
+		pid, _ := s["pid"].(float64)
+		if err := syscall.Kill(int(pid), 0); !errors.Is(err, syscall.ESRCH) {
+			g.t.Errorf("child %v is still there: %v", pid, err)
+		}
+	}
+}
+
+// Whatever the agent does, the stop hooks run and the process ends within its grace period.
+func TestClosingKeepsItsTime(t *testing.T) {
+	const grace = 3 * time.Second // the shortest the operator allows, scaled by 10
+	for name, c := range map[string]struct {
+		steps, prompt string
+		hooks         map[string]string
+	}{
+		"never answers": {steps: `{"on_term": "last words"}, {"sleep": 60}`},
+		"hanging hook":  {steps: `{"sleep": 60}`, hooks: map[string]string{"stop-00-a": "sleep 60"}},
+		// The clearing burst before the next paste is larger than the terminal buffers.
+		"full terminal":   {steps: `{"deaf": true}, {"sleep": 60}`, prompt: strings.Repeat("\n.", 12000)},
+		"ignores signals": {steps: `{"ignore_term": true}, {"spawn": true}, {"sleep": 60}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^go", "steps": [`+c.steps+`]}]}`, func(cfg *Config) {
+				hooks := map[string]string{"stop-01-last": ""}
+				maps.Copy(hooks, c.hooks)
+				writeHooks(t, cfg, hooks)
+				cfg.StopMessage, cfg.StopGrace = stopMessage, grace
+			})
+			ev := g.events("")
+			g.start("go" + c.prompt)
+			ev.wait(t, "turn", typed("turn_started"))
+			time.Sleep(time.Second) // claude took the prompt
+			at := time.Now()
+			g.cancel()
+			code := g.exitCode()
+			took := time.Since(at)
+			if code != ExitInterrupted || took > grace {
+				t.Errorf("exit code %d after %v", code, took)
+			}
+			if took < grace/2 {
+				t.Errorf("no time was given to the agent: %v", took)
+			}
+			last := ev.wait(t, "hook", hookDone("stop", "last"))
+			if last.Data["is_error"] == true {
+				t.Errorf("stop hook = %v", last.Data)
+			}
+			ev.wait(t, "exited", typed("exited"))
+			if all := ev.all(); all[len(all)-1].Type != "exited" {
+				t.Errorf("last event = %s", all[len(all)-1].Type)
+			}
+			// A blocked write does not outlive claude.
+			if name == "full terminal" && strings.Contains(logs.String(), "claude has not ended") {
+				t.Error("stopping claude hung")
+			}
+			if name == "never answers" {
+				words, failed := index(ev.all(), textIs("last words")), index(ev.all(), typed("turn_failed"))
+				if words < 0 || failed < words {
+					t.Errorf("what claude wrote while it ended: %d, turn failed: %d", words, failed)
+				}
+			}
+		})
+	}
+}
+
+func TestIdleEndSkipsTheMessage(t *testing.T) {
+	g := newRig(t, "", func(c *Config) {
+		writeHooks(t, c, map[string]string{"stop-00-a": ""})
+		c.StopMessage, c.IdleTimeout = stopMessage, 500*time.Millisecond
+	})
+	ev := g.events("")
+	g.start("hi")
+	ended(t, g, ev, "idle_timeout", 0)
+	ev.wait(t, "stop hook", hookDone("stop", "a"))
+	wantPrompts(t, g.turns(), "hi")
+}
+
+func TestExitWaitsForSaved(t *testing.T) {
+	g := newRig(t, "", func(c *Config) { c.StopGrace = time.Minute })
+	ev := g.events("")
+	g.start("")
+	saved := func(seq uint64) int {
+		code, _ := g.do("POST", "/v1/saved", fmt.Sprintf(`{"seq":%d}`, seq))
+		return code
+	}
+	if code := saved(math.MaxUint64); code != 409 {
+		t.Fatalf("before the end = %d", code)
+	}
+	last := g.stopping(ev)
+	if code := saved(uint64(last.ID - 1)); code != 409 {
+		t.Fatalf("a smaller seq = %d", code)
+	}
+	select {
+	case <-g.exit:
+		t.Fatal("did not wait")
+	case <-time.After(300 * time.Millisecond):
+	}
+	at := time.Now()
+	if code := saved(uint64(last.ID)); code != 200 {
+		t.Fatalf("saved = %d", code)
+	}
+	if code := g.exitCode(); code != 0 || time.Since(at) > 2*time.Second {
+		t.Fatalf("exit code %d after %v", code, time.Since(at))
 	}
 }
