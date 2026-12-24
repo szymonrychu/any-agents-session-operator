@@ -1,5 +1,5 @@
 # The least that answers a prompt. Set the wrapper image, then apply in a Session namespace.
-# The Claude token stays in the Secret claude-token of that namespace: only the sidecar reads it.
+# The Claude token stays in the Secret claude-login of that namespace: only the sidecar reads it.
 # The operator makes the pool's access token in the Secret quickstart-token.
 apiVersion: any-agents.io/v1alpha1
 kind: AgentAuth
@@ -7,7 +7,7 @@ metadata:
   name: claude
 spec:
   subscription:
-    secretKeyRef: {name: claude-token, key: token}
+    secretKeyRef: {name: claude-login, key: token}
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent

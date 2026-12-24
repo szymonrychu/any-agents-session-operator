@@ -89,7 +89,7 @@ $EDITOR helmfile.values.yaml
 
 kubectl create namespace sessions
 # Paste the output of `claude setup-token`, without a newline, then press Ctrl-D twice.
-kubectl -n sessions create secret generic claude-token --from-file=token=/dev/stdin
+kubectl -n sessions create secret generic claude-login --from-file=token=/dev/stdin
 
 ./scripts/make-secrets.sh                                         # writes secrets.yaml
 helmfile sync                                                     # or `apply`, with helm-diff
@@ -255,7 +255,7 @@ kind: AgentAuth
 metadata: {name: claude}
 spec:
   subscription:               # the token of `claude setup-token`
-    secretKeyRef: {name: claude-token, key: token}
+    secretKeyRef: {name: claude-login, key: token}
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: AgentAuth
@@ -282,14 +282,15 @@ spec:
 
 The operator makes the egress rule of the login: `POST` to `/v1/messages` and
 `/v1/messages/*` of `api.anthropic.com`, or of the endpoint under the path of its URL. No other
-path of the login host can be opened, and an own `AgentHttpEgress` rule for its host and port is
-refused. The agent sees a placeholder, and the sidecar puts the value of the Secret in. An agent
+path of the login host can be reached through the sidecar, and so with the credential, and an own
+`AgentHttpEgress` rule for its host and port is refused. The agent sees a placeholder, and the sidecar puts the value of the Secret in. An agent
 can still spend the credential through the allowed host. `status.login` of the `Agent` shows the
 rule. A missing Secret shows on the `Session` when it starts.
 
 An own endpoint:
 
-- It must speak the Anthropic Messages format. Anthropic does not support other models.
+- It must speak the Anthropic Messages format. Anthropic does not support other models, and they
+  can break features of Claude Code.
 - Set all five models: Claude also uses the smaller ones, and an unset name asks your endpoint
   for a Claude model. There is no field for the alias `fable`. `subagent` is a default that an
   agent definition or Claude's own choice overrides. The suffix `[1m]` asks Claude Code for the
@@ -307,6 +308,10 @@ change it. So these are refused in `envs` and in `claudeSettings.env`:
 - `CLAUDE_CODE_USE_*`, except `CLAUDE_CODE_USE_POWERSHELL_TOOL`
 - `CLAUDE_CODE_OAUTH_*`, `CLAUDE_CODE_SUBAGENT_MODEL*`, `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`,
   `CLAUDE_CODE_EXTRA_BODY`
+
+The variables that lead the agent through the sidecar are refused there too: the proxy, no-proxy
+and CA variables of the operator. A cloned project can still change which model is asked, for
+example with `CLAUDE_CODE_EXTRA_BODY` or `availableModels`, but not the login.
 
 And these in `claudeSettings`: `apiKeyHelper`, `customHeadersHelper`, `policyHelper` and
 `forceLogin*`. With `endpoint.models` also `modelOverrides`, `availableModels` and

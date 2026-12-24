@@ -68,8 +68,9 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 			}
 		}
 	}
-	// Two namespaces, the services of a third, the leader election and the generated ones.
-	if checked < 6 {
+	// The controller and the API of two namespaces, the services of a third, the leader
+	// election and the two generated ones.
+	if checked < 8 {
 		t.Errorf("only %d roles checked", checked)
 	}
 }

@@ -43,7 +43,7 @@ ranges of the cluster into `mcpGateway.deniedCIDRs`: without them a DNS name tha
 the cluster goes around `serviceNamespaces`. With the grant `ClientCredentials` each copy holds
 its own token, so a login server that cancels older tokens needs `mcpGateway.replicas: 1`.
 
-Upgrading from 0.2.0: see the README of the repository.
+Upgrading from 0.3.0: see the README of the repository.
 
 A network policy of an MCP server has to admit the gateway's pods: those of the release
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
@@ -76,6 +76,6 @@ What RBAC cannot express:
 - Whoever may create Jobs can mount any Secret of the namespace. The controller therefore
   has to be trusted with all of them.
 - `create` takes no resource names, so "only the Secrets it made" does not exist.
-- An in-cluster MCP or egress host in a namespace that is in neither `namespaces` nor
+- An in-cluster MCP, egress or `AgentAuth` endpoint host in a namespace that is in neither `namespaces` nor
   `serviceNamespaces` is refused: the gateway does not reach such a server, and the controller
   cannot look up such an egress Service.

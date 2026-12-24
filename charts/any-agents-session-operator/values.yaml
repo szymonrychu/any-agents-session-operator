@@ -23,8 +23,9 @@ commonLabels: {}
 # Namespaces where Sessions may live. They must exist. Required.
 namespaces: []
 
-# Other namespaces holding a Service an MCP or egress entry points at: the MCP gateway reaches
-# in-cluster servers there, and the controller may get Services there for egress rules.
+# Other namespaces holding a Service an MCP entry, an egress rule or an AgentAuth endpoint points
+# at: the MCP gateway reaches in-cluster servers there, and the controller may get Services there
+# for egress rules and endpoints.
 serviceNamespaces: []
 
 # The admin token (secretFrom: a Secret of the release namespace). Required.
