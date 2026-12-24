@@ -1,0 +1,6 @@
+{"object_kind":"merge_request","event_type":"merge_request",
+ "user":{"id":1,"username":"root"},
+ "project":{"id":1,"path_with_namespace":"gitlabhq/gitlab-test"},
+ "object_attributes":{"iid":1,"action":"open","state":"opened","draft":false,
+  "title":"MS-Viewport","description":"","source_branch":"ms-viewport","target_branch":"master",
+  "url":"http://example.com/diaspora/merge_requests/1"}}

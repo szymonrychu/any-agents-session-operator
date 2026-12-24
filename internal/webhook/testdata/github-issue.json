@@ -1,0 +1,7 @@
+{"action":"opened",
+ "issue":{"id":444500041,"number":1,"title":"Spelling error in the README file",
+  "user":{"login":"Codertocat","id":21031067,"type":"User"},"labels":[{"name":"bug"},{"name":"agent"}],
+  "state":"open","milestone":null,"author_association":"OWNER",
+  "body":"It looks like you accidently spelled 'commit' with two 't's."},
+ "repository":{"id":186853002,"full_name":"Codertocat/Hello-World"},
+ "sender":{"login":"Codertocat","id":21031067,"type":"User"}}

@@ -1,0 +1,8 @@
+{"object_kind":"issue","event_type":"issue",
+ "user":{"id":1,"username":"root"},
+ "project":{"id":1,"path_with_namespace":"gitlabhq/gitlab-test"},
+ "object_attributes":{"iid":23,"action":"open","state":"opened",
+  "title":"New API: create/update/delete file",
+  "description":"Create new API for manipulations with repository",
+  "url":"http://example.com/diaspora/issues/23","labels":[{"id":206,"title":"API"}]},
+ "changes":{"labels":{"previous":[],"current":[]}}}
