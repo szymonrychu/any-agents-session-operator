@@ -11,11 +11,14 @@ package e2e_test
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +39,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -53,6 +57,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/testing/fakebin"
+	"github.com/szymonrychu/any-agents-session-operator/internal/webhook"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -148,9 +153,9 @@ func bucketStore(t *testing.T) (*archive.S3, *minio.Client, string) {
 }
 
 type process struct {
-	cmd    *exec.Cmd
-	exited chan struct{}
-	pod    string
+	cmd          *exec.Cmd
+	exited       chan struct{}
+	pod, session string
 }
 
 // kubelet plays the Job controller, the kubelet and the garbage collector: a Job's pod is a
@@ -162,6 +167,8 @@ type kubelet struct {
 	dir             string
 	running         map[string]*process // by Job
 	next            int
+	// kill takes the name of a Session whose pod is lost: no signal reaches its wrapper.
+	kill chan string
 }
 
 func (k *kubelet) run(ctx context.Context) {
@@ -174,6 +181,12 @@ func (k *kubelet) run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+		case session := <-k.kill:
+			for _, p := range k.running {
+				if p.session == session {
+					_ = p.cmd.Process.Kill()
+				}
+			}
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -268,7 +281,7 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
 		"WRAPPER_LISTEN=" + net.JoinHostPort(ip, "8080"), "WRAPPER_CLAUDE_BIN=" + k.claude,
 		"WRAPPER_WORKDIR=" + filepath.Join(dir, "work"), "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "config"),
-		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"], "WRAPPER_IDLE_TIMEOUT=" + env["WRAPPER_IDLE_TIMEOUT"],
+		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"],
 		"WRAPPER_STOP_GRACE=20s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
@@ -276,7 +289,7 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		k.t.Error(err)
 		return
 	}
-	p := &process{cmd: cmd, exited: make(chan struct{}), pod: pod.Name}
+	p := &process{cmd: cmd, exited: make(chan struct{}), pod: pod.Name, session: job.Labels[render.LabelSession]}
 	go func() {
 		_ = cmd.Wait()
 		close(p.exited)
@@ -340,7 +353,12 @@ func (s *stream) read(body io.Reader) {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+	within(t, time.Minute, what, ok)
+}
+
+func within(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -348,7 +366,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
+func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is not set")
 	}
@@ -391,13 +409,17 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		Queue: store, Archive: history, Wrapper: wrappers,
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 		Namespaces: []string{ns}, StartTimeout: 30 * time.Second, Workers: 1,
-		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+		Backoff: time.Second, ContinueBackoff: time.Second,
+		DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 		Gateway: render.Gateway{Service: "mcp-gateway", Port: 8080, Key: gatewayKey},
 	}))
+	hooks := webhook.New(webhook.Options{Client: mgr.GetClient(), Secrets: k8s, Queue: store, PublicURL: "http://hooks"})
+	check(t, hooks.Setup(ctx, mgr))
 	stopped := make(chan error, 1)
 	go func() { stopped <- mgr.Start(ctx) }()
 
-	pods := &kubelet{t: t, k8s: k8s, wrapper: wrapper, claude: claude, dir: tmp, running: map[string]*process{}}
+	pods := &kubelet{t: t, k8s: k8s, wrapper: wrapper, claude: claude, dir: tmp, running: map[string]*process{},
+		kill: make(chan string)}
 	played := make(chan struct{})
 	go func() { pods.run(ctx); close(played) }()
 	defer func() {
@@ -410,6 +432,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	if !mgr.GetCache().WaitForCacheSync(ctx) {
 		t.Fatal("the cache did not sync")
 	}
+	kill := func(session string) { pods.kill <- session }
 
 	tokenFile := filepath.Join(tmp, "token")
 	check(t, os.WriteFile(tokenFile, []byte(token), 0o600))
@@ -418,61 +441,120 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns}, Poll: 200 * time.Millisecond,
 	}).Handler())
 	defer server.Close()
+	sender := httptest.NewServer(hooks.Handler())
+	defer sender.Close()
 
 	check(t, k8s.Create(ctx, &v1alpha1.AgentAuth{ObjectMeta: metav1.ObjectMeta{Name: "auth", Namespace: ns},
 		Spec: v1alpha1.AgentAuthSpec{Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}}))
-	check(t, k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: ns},
-		Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
-			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
-	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
-		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
+	agent := func(name string, idle time.Duration, envs ...corev1.EnvVar) {
+		t.Helper()
+		check(t, k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"},
+				IdleTimeout: metav1.Duration{Duration: idle}, Envs: envs}}))
+	}
+	// Long enough to lose the pod of an idle Session before it ends.
+	agent("short", 10*time.Second)
+	agent("long", time.Hour, corev1.EnvVar{Name: "FAKE_CLAUDE_SCENARIO",
+		Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`})
+	pool := func(name, agent string, size int32) {
+		t.Helper()
+		check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: v1alpha1.SessionPoolSpec{AgentRef: v1alpha1.ObjectName(agent), MaxSessions: size}}))
+	}
+	pool("p", "short", 1)
+	pool("q", "long", 2)
+	pool("clock", "short", 1)
 
 	// The calls go with the token the operator makes: controller, status and API agree on one hash.
-	var made corev1.Secret
-	eventually(t, "the token of the pool", func() bool {
-		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: "p-token"}, &made) == nil
-	})
-
-	call := func(method, path, body string) (*http.Response, error) {
+	tokenOf := func(pool string) string {
+		t.Helper()
+		var made corev1.Secret
+		eventually(t, "the token of the pool "+pool, func() bool {
+			return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: pool + "-token"}, &made) == nil
+		})
+		return string(made.Data["token"])
+	}
+	call := func(bearer, method, path, body string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+string(made.Data["token"]))
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
 		return http.DefaultClient.Do(req)
 	}
-	post := func(path, body string) map[string]any {
+	// read decodes the answer of a call and returns its status.
+	read := func(bearer, method, path, body string, out any) int {
 		t.Helper()
-		res, err := call(http.MethodPost, path, body)
+		res, err := call(bearer, method, path, body)
 		check(t, err)
 		defer func() { _ = res.Body.Close() }()
-		out := map[string]any{}
-		check(t, json.NewDecoder(res.Body).Decode(&out))
-		if res.StatusCode != http.StatusAccepted {
-			t.Fatalf("%s: %d %v", path, res.StatusCode, out)
-		}
-		return out
+		check(t, json.NewDecoder(res.Body).Decode(out))
+		return res.StatusCode
+	}
+	mine, kept := tokenOf("p"), tokenOf("q")
+	for name, bearer := range map[string]string{"p": mine, "q": kept} {
+		eventually(t, "the pool "+name+" in the cache of the API", func() bool {
+			res, err := call(bearer, http.MethodGet, "/v1/pools/"+ns+"/"+name+"/queue", "")
+			check(t, err)
+			_ = res.Body.Close()
+			return res.StatusCode == http.StatusOK
+		})
 	}
 
-	eventually(t, "the pool in the cache of the API", func() bool {
-		res, err := call(http.MethodGet, "/v1/pools/"+ns+"/p/queue", "")
-		check(t, err)
-		_ = res.Body.Close()
-		return res.StatusCode == http.StatusOK
+	// A Schedule of the next minute, with time to be accepted before it.
+	due := time.Now().UTC().Add(10 * time.Second).Truncate(time.Minute).Add(time.Minute)
+	check(t, k8s.Create(ctx, &v1alpha1.Schedule{ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: ns},
+		Spec: v1alpha1.ScheduleSpec{PoolRef: "clock", Schedule: fmt.Sprintf("%d %d * * *", due.Minute(), due.Hour()),
+			StartPrompt: "from the clock"}}))
+
+	secret := strings.Repeat("s", 40)
+	check(t, k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hook", Namespace: ns},
+		Data: map[string][]byte{"secret": []byte(secret)}}))
+	hook := &v1alpha1.Webhook{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: ns},
+		Spec: v1alpha1.WebhookSpec{PoolRef: "p", Path: "events", Reuse: true,
+			Auth:        &v1alpha1.WebhookAuth{HMAC: &v1alpha1.WebhookSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "hook", Key: "secret"}}},
+			StartPrompt: "start {{ .body.word }}", FollowupPrompt: "more {{ .body.word }}"}}
+	check(t, k8s.Create(ctx, hook))
+	eventually(t, "the webhook to be accepted", func() bool {
+		return k8s.Get(ctx, client.ObjectKeyFromObject(hook), hook) == nil &&
+			meta.IsStatusConditionTrue(hook.Status.Conditions, v1alpha1.ConditionAccepted)
 	})
-	var session string
-	eventually(t, "the session", func() bool {
-		session, _ = post("/v1/messages", `{"namespace":"`+ns+`","pool":"p","id":"e1","text":"hello"}`)["session"].(string)
-		return session != ""
-	})
-	path := "/v1/sessions/" + ns + "/" + session
-	send := func(fields string) {
+	// deliver posts a signed event and returns its entry in the trigger log.
+	deliver := func(word string) api.TriggerView {
 		t.Helper()
-		post("/v1/messages", `{"namespace":"`+ns+`","session":"`+session+`",`+fields+`}`)
+		body := `{"word":"` + word + `"}`
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sender.URL+"/hooks/events", strings.NewReader(body))
+		check(t, err)
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		res, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer func() { _ = res.Body.Close() }()
+		var answer struct{ Trigger string }
+		check(t, json.NewDecoder(res.Body).Decode(&answer))
+		if res.StatusCode != http.StatusAccepted || answer.Trigger == "" {
+			t.Fatalf("the event %s: %d %+v", word, res.StatusCode, answer)
+		}
+		var entry api.TriggerView
+		if status := read(mine, http.MethodGet, "/v1/triggers/"+answer.Trigger, "", &entry); status != http.StatusOK {
+			t.Fatalf("the entry of %s: %d", word, status)
+		}
+		return entry
 	}
+
+	first := deliver("one")
+	second := deliver("two")
+	if first.Outcome != queue.OutcomeStarted || second.Outcome != queue.OutcomeSent || second.Session != first.Session {
+		t.Fatalf("triggers: %+v and %+v", first, second)
+	}
+	session := first.Session
+	events := "/v1/events?namespace=" + ns + "&session=" + session
 	var res *http.Response
 	eventually(t, "the event stream", func() bool {
-		res, err = call(http.MethodGet, "/v1/events?namespace="+ns+"&session="+session, "")
+		res, err = call(mine, http.MethodGet, events, "")
 		if err == nil && res.StatusCode != http.StatusOK {
 			_ = res.Body.Close()
 			return false
@@ -481,7 +563,8 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	})
 	defer func() { _ = res.Body.Close() }()
 	out := &stream{}
-	go out.read(res.Body)
+	ended := make(chan struct{})
+	go func() { out.read(res.Body); close(ended) }()
 
 	answered := func(run, text string) func() bool {
 		return func() bool {
@@ -490,89 +573,166 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 			})
 		}
 	}
-	phase := func() v1alpha1.SessionPhase {
-		var s v1alpha1.Session
-		_ = k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: session}, &s)
-		return s.Status.Phase
+	// saved tells whether the archived conversation of a Session holds every text.
+	saved := func(bearer, session string, texts ...string) func() bool {
+		return func() bool {
+			res, err := call(bearer, http.MethodGet, "/v1/sessions/"+ns+"/"+session+"/transcript", "")
+			check(t, err)
+			defer func() { _ = res.Body.Close() }()
+			raw, err := io.ReadAll(res.Body)
+			check(t, err)
+			return !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(string(raw), text) })
+		}
 	}
-	eventually(t, "the answer", answered("1", "echo: hello"))
-	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
+	eventually(t, "the answer to the first event", answered("1", "echo: start one"))
+	eventually(t, "the answer to the second event", answered("1", "echo: more two"))
+	eventually(t, "the conversation to be saved", saved(mine, session, "echo: start one", "echo: more two"))
 
-	send(`"id":"m1","text":"again"`)
-	eventually(t, "the answer of the resumed run", answered("2", "echo: again"))
-	eventually(t, "the second idle exit", func() bool {
-		return phase() == v1alpha1.PhaseFinished &&
-			slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run.complete" && strings.HasPrefix(e.id, "2.") })
+	kill(session)
+	eventually(t, "the pod of the second run", func() bool {
+		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run.ready" && strings.HasPrefix(e.id, "2.") })
 	})
+	third := deliver("three")
+	if third.Outcome != queue.OutcomeSent || third.Session != session {
+		t.Fatalf("trigger after the loss of the pod: %+v", third)
+	}
+	eventually(t, "the answer of the second run", answered("2", "echo: more three"))
+	eventually(t, "the whole conversation", saved(mine, session, "echo: start one", "echo: more two", "echo: more three"))
 
-	var completed, order []string
-	for _, e := range out.all() {
+	select {
+	case <-ended:
+	case <-time.After(time.Minute):
+		t.Fatal("the stream did not end")
+	}
+	eventually(t, "the session to be gone", func() bool {
+		return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: session}, &v1alpha1.Session{}))
+	})
+	var completed, typed, order []string
+	all := out.all()
+	for _, e := range all {
 		run, _, _ := strings.Cut(e.id, ".")
 		order = append(order, run)
-		if e.kind == "turn.completed" {
+		switch e.kind {
+		case "turn.completed":
 			completed = append(completed, run+" "+e.text)
-		}
-		if e.kind == "gap" {
+		case "user.message":
+			typed = append(typed, run+" "+e.text)
+		case "gap":
 			t.Errorf("events lost: %v", e)
 		}
 	}
-	// Each turn once, and the runs one after the other: the prompt was not run again.
-	if !slices.Equal(completed, []string{"1 echo: hello", "2 echo: again"}) || !slices.IsSorted(order) {
-		t.Errorf("turns %v, runs %v", completed, slices.Compact(order))
+	// Each turn once, the runs one after the other, and nothing typed for the lost idle pod.
+	if !slices.Equal(completed, []string{"1 echo: start one", "1 echo: more two", "2 echo: more three"}) ||
+		!slices.Equal(typed, []string{"1 start one", "1 more two", "2 more three"}) || !slices.IsSorted(order) {
+		t.Errorf("turns %q, typed %q, runs %v", completed, typed, slices.Compact(order))
 	}
-	transcript, err := call(http.MethodGet, path+"/transcript", "")
-	check(t, err)
-	defer func() { _ = transcript.Body.Close() }()
-	saved, err := io.ReadAll(transcript.Body)
-	check(t, err)
-	if !strings.Contains(string(saved), "echo: hello") || !strings.Contains(string(saved), "echo: again") {
-		t.Errorf("transcript: %s", saved)
+	if len(all) == 0 || all[len(all)-1].kind != "run.complete" || !strings.HasPrefix(all[len(all)-1].id, "2.") {
+		t.Errorf("the stream does not end with the end of the second run: %v", all)
 	}
-	// The finished runs are listed and read without a token, the event stream is not.
-	open := func(url string, out any) {
+	var refused map[string]any
+	if status := read(mine, http.MethodPost, "/v1/messages",
+		`{"namespace":"`+ns+`","session":"`+session+`","id":"late","text":"again"}`, &refused); status != http.StatusNotFound {
+		t.Errorf("a message to the ended session: %d %v", status, refused)
+	}
+
+	// From the log to both runs in the history.
+	var log api.TriggerList
+	read(mine, http.MethodGet, "/v1/triggers?kind=webhook&name=events", "", &log)
+	runOf := map[string]int32{}
+	for _, e := range log.Triggers {
+		if e.Session != session || e.SessionUID == "" {
+			t.Errorf("entry: %+v", e)
+		}
+		runOf[e.ID] = e.Run
+	}
+	if want := map[string]int32{first.ID: 1, second.ID: 1, third.ID: 2}; !maps.Equal(runOf, want) {
+		t.Fatalf("runs of the entries %v, want %v", runOf, want)
+	}
+	said := func(uid string, run int32) (out []string) {
 		t.Helper()
-		res, err := http.Get(server.URL + url)
-		check(t, err)
-		defer func() { _ = res.Body.Close() }()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("%s: %d", url, res.StatusCode)
+		var content struct {
+			Events []struct{ Type, Text string }
 		}
-		check(t, json.NewDecoder(res.Body).Decode(out))
-	}
-	type runs struct {
-		Runs []struct {
-			UID, Session string
-			Run          int
+		// No token is needed for the history.
+		if status := read("", http.MethodGet, fmt.Sprintf("/v1/history/%s/%d", uid, run), "", &content); status != http.StatusOK {
+			t.Fatalf("history of run %d: %d", run, status)
 		}
+		for _, e := range content.Events {
+			out = append(out, e.Type+" "+e.Text)
+		}
+		return out
 	}
-	var listed runs
-	open("/v1/history?pool=p", &listed)
-	if len(listed.Runs) != 2 || listed.Runs[0].Run != 2 || listed.Runs[1].Run != 1 || listed.Runs[1].Session != session {
-		t.Fatalf("history: %+v", listed.Runs)
+	uid := log.Triggers[0].SessionUID
+	if got := said(uid, 1); !slices.Contains(got, "user.message start one") || !slices.Contains(got, "agent.message echo: more two") {
+		t.Errorf("content of run 1: %q", got)
 	}
-	uid := listed.Runs[1].UID
-	var content struct {
-		Events []struct{ Type, Text string }
+	if got := said(uid, 2); !slices.Contains(got, "agent.message echo: more three") {
+		t.Errorf("content of run 2: %q", got)
 	}
-	open("/v1/history/"+uid+"/1", &content)
-	said := map[string]bool{}
-	for _, e := range content.Events {
-		said[e.Type+" "+e.Text] = true
-	}
-	if !said["user.message hello"] || !said["agent.message echo: hello"] {
-		t.Errorf("content of run 1: %+v", content.Events)
-	}
-	anonymous, err := http.Get(server.URL + "/v1/events?namespace=" + ns + "&session=" + session)
+	anonymous, err := call("", http.MethodGet, events, "")
 	check(t, err)
 	_ = anonymous.Body.Close()
 	if anonymous.StatusCode != http.StatusUnauthorized {
 		t.Errorf("events without a token: %d", anonymous.StatusCode)
 	}
 
+	var scheduled api.TriggerList
+	within(t, 2*time.Minute, "the run of the schedule in the history", func() bool {
+		read(token, http.MethodGet, "/v1/triggers?kind=schedule&name=nightly", "", &scheduled)
+		if len(scheduled.Triggers) == 0 || scheduled.Triggers[0].SessionUID == "" {
+			return false
+		}
+		var content map[string]any
+		return read("", http.MethodGet, "/v1/history/"+scheduled.Triggers[0].SessionUID+"/1", "", &content) == http.StatusOK
+	})
+	if e := scheduled.Triggers[0]; len(scheduled.Triggers) != 1 || e.Outcome != queue.OutcomeStarted || !e.Trigger.At.Equal(due) {
+		t.Errorf("triggers of the schedule: %+v", scheduled.Triggers)
+	}
+	if got := said(scheduled.Triggers[0].SessionUID, 1); !slices.Contains(got, "agent.message echo: from the clock") {
+		t.Errorf("content of the scheduled run: %q", got)
+	}
+
+	// A Session that does not idle out, started through the API.
+	var started api.MessageAnswer
+	eventually(t, "the kept session", func() bool {
+		if status := read(kept, http.MethodPost, "/v1/messages",
+			`{"namespace":"`+ns+`","pool":"q","id":"e1","text":"hello"}`, &started); status != http.StatusAccepted {
+			t.Fatalf("message: %d %+v", status, started)
+		}
+		return started.Session != ""
+	})
+	session = started.Session
+	path := "/v1/sessions/" + ns + "/" + session
+	send := func(fields string) {
+		t.Helper()
+		var answer map[string]any
+		if status := read(kept, http.MethodPost, "/v1/messages",
+			`{"namespace":"`+ns+`","session":"`+session+`",`+fields+`}`, &answer); status != http.StatusAccepted {
+			t.Fatalf("message: %d %v", status, answer)
+		}
+	}
+	eventually(t, "the answer of the kept session", saved(kept, session, "echo: hello"))
+	var live *http.Response
+	eventually(t, "the event stream of the kept session", func() bool {
+		live, err = call(kept, http.MethodGet, "/v1/events?namespace="+ns+"&session="+session, "")
+		if err == nil && live.StatusCode != http.StatusOK {
+			_ = live.Body.Close()
+			return false
+		}
+		return err == nil
+	})
+	defer func() { _ = live.Body.Close() }()
+	out = &stream{}
+	go out.read(live.Body)
+	kill(session)
+	eventually(t, "the pod of its second run", func() bool {
+		return slices.ContainsFunc(out.all(), func(e event) bool { return e.kind == "run.ready" && strings.HasPrefix(e.id, "2.") })
+	})
+
 	dataOverMCP(t, k8s, &api.Server{
 		Client: mgr.GetClient(), Queue: store, Archive: history,
 		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns},
-	}, session, func(name string) (keys []string) {
+	}, "q", session, kill, func(name string) (keys []string) {
 		for o := range s3.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix + ns + "/" + name + "/", Recursive: true}) {
 			check(t, o.Err)
 			keys = append(keys, o.Key)
@@ -591,13 +751,10 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	send(`"id":"m4","text":"now","lane":"interrupt"`)
 	asked := time.Now()
 	eventually(t, "the interrupt lane", func() bool {
-		res, err := call(http.MethodGet, path+"/messages", "")
-		check(t, err)
-		defer func() { _ = res.Body.Close() }()
 		var got struct {
 			Messages []struct{ SenderID, State string }
 		}
-		check(t, json.NewDecoder(res.Body).Decode(&got))
+		read(kept, http.MethodGet, path+"/messages", "", &got)
 		return slices.ContainsFunc(got.Messages, func(m struct{ SenderID, State string }) bool {
 			return m.SenderID == "m4" && m.State == "delivered"
 		})
@@ -606,7 +763,6 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	if took := time.Since(asked); took > 10*time.Second {
 		t.Errorf("claude got the interrupt after %s", took)
 	}
-	log.Printf("stream: %d events", len(out.all()))
 
 	// A delete by hand leaves nothing of the Session, not in the history and not in the bucket.
 	objects := func() (keys []string) {
@@ -617,10 +773,18 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		}
 		return keys
 	}
-	if len(objects()) == 0 {
-		t.Fatal("no object before the delete")
+	type runs struct {
+		Runs []struct{ Session string }
 	}
-	deleted, err := call(http.MethodDelete, path, "")
+	listed := func() int {
+		var list runs
+		read("", http.MethodGet, "/v1/history?pool=q", "", &list)
+		return len(slices.DeleteFunc(list.Runs, func(r struct{ Session string }) bool { return r.Session != session }))
+	}
+	if len(objects()) == 0 || listed() == 0 {
+		t.Fatal("no object or no run before the delete")
+	}
+	deleted, err := call(kept, http.MethodDelete, path, "")
 	check(t, err)
 	_ = deleted.Body.Close()
 	if deleted.StatusCode != http.StatusAccepted {
@@ -629,10 +793,8 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	eventually(t, "the session to be gone", func() bool {
 		return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: session}, &v1alpha1.Session{}))
 	})
-	var left runs
-	open("/v1/history", &left)
-	if len(left.Runs) != 0 {
-		t.Errorf("history after the delete: %+v", left.Runs)
+	if n := listed(); n != 0 {
+		t.Errorf("%d runs in the history after the delete", n)
 	}
 	if keys := objects(); len(keys) != 0 {
 		t.Errorf("objects after the delete: %v", keys)

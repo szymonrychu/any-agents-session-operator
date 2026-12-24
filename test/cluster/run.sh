@@ -3,6 +3,8 @@
 # model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
+# The webhook case is left out when the release has no webhook. Its events come from the pod
+# aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 set -euo pipefail
 
 NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
@@ -17,6 +19,8 @@ GVISOR=${GVISOR:-}
 
 cases=(message tool mcp resume stop)
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=case-webhook.sh
+. "$here/case-webhook.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
@@ -29,6 +33,7 @@ cleanup() {
   # The pool first, so that no new Session comes; a Session needs its Agent to go.
   local sessions failed=0 # every step is tried
   k delete sessionpool/aaso-test --ignore-not-found --timeout=60s || failed=1
+  k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
   sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}') || failed=1
   # shellcheck disable=SC2086 # a list of names
@@ -63,8 +68,17 @@ apply() { k apply -f - >&2; }
 
 setup() {
   local operator api_service pull='[]' storage='' gvisor=''
-  local c case_files=()
+  local c case_files=() webhook
   cleanup >&2 || return
+  webhook=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=webhook" \
+    -o jsonpath='{range .items[*]}http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local:{.spec.ports[0].port}{end}') || return
+  if [[ -n $webhook ]]; then
+    cases+=(webhook)
+    # shellcheck disable=SC2034 # for case-webhook.sh
+    WEBHOOK=$webhook hook_secret=$(openssl rand -hex 32)
+  else
+    echo 'skip webhook: the release has no webhook'
+  fi
   for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   if [[ -z $WRAPPER_IMAGE ]]; then
     operator=$(kubectl -n "$OPERATOR_NAMESPACE" get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
@@ -162,6 +176,24 @@ spec:
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
+  if [[ -n $webhook ]]; then
+    apply <<YAML || return
+apiVersion: v1
+kind: Secret
+metadata: {name: aaso-test-hook, labels: {aaso-test: "true"}}
+stringData: {secret: "$hook_secret"}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  poolRef: aaso-test
+  path: aaso-test
+  auth: {hmac: {secretKeyRef: {name: aaso-test-hook, key: secret}}}
+  startPrompt: "webhook {{ .body.word }}"
+YAML
+    k wait --for=condition=Accepted webhook/aaso-test --timeout=120s >&2 || return
+  fi
 
   kubectl -n "$OPERATOR_NAMESPACE" port-forward "svc/$api_service" :8080 >"$tmp/port-forward" 2>&1 &
   port_forward=$!
@@ -240,18 +272,18 @@ case_mcp() {
 }
 
 case_resume() {
-  local first second
+  local first second read='.type == "turn.completed" and (.text | startswith("read="))'
   start "resume write $run"
   turn 1
   check 'the file was not written' says 1 'wrote on *'
   first=$(answer 1)
-  wait_for 90 'idle end of the run' session_is '.phase == "Finished"'
+  check 'the pod was not deleted' k delete pod -l "any-agents.io/session=$session" --wait=false
+  wait_for 90 'second run' session_is '.run == 2'
   send 'resume read'
-  turn 2
-  check 'the file or the conversation is gone' says 2 "read=$run earlier=1 on *"
-  second=$(answer 2)
+  wait_for 150 'answer of the second run' has "$read"
+  second=$(events | jq -rs "[.[] | select($read)][0].text")
+  check "the file or the conversation is gone: $second" test "${second% on *}" = "read=$run earlier=1"
   check 'the second run is in the same pod' test "${first##* on }" != "${second##* on }"
-  check 'the Session is not in its second run' session_is '.run == 2'
 }
 
 entry() {
@@ -268,10 +300,8 @@ case_stop() {
   turn 1
   check 'the prompt was not answered' says 1 "ready $run"
   check 'the stop was refused' api_call "/sessions/$NAMESPACE/$session/stop" -X POST -o /dev/null
-  turn 2 90
-  check 'the stop message was not answered' says 2 "handover $run: aaso-test says stop"
-  wait_for 90 'end of the stopped run' session_is '.phase == "Finished" and .message == "stopped"'
-  wait_for 60 'run in the history' entry
+  # The Session is deleted right after its end: what it answered is read from the history.
+  wait_for 90 'stopped run in the history' entry
   check 'the history lacks the answer' history_holds "handover $run: aaso-test says stop"
 }
 

@@ -233,8 +233,11 @@ func (st *stream) run(ctx context.Context) error {
 	)
 	for n := 1; ctx.Err() == nil; n++ {
 		sess, err := st.current(ctx)
-		if err != nil || sess == nil {
+		switch {
+		case err != nil:
 			return err
+		case sess == nil:
+			return st.drain(ctx) // what was saved before the Session went
 		}
 		behind := int(sess.Status.Run) > st.next()
 		if drain || behind || n%drainEvery == 0 || sess.Status.Run != run || sess.Status.Phase != phase {

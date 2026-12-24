@@ -36,6 +36,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -133,10 +134,12 @@ type memory struct {
 	// past is added to the size of every run.
 	past      int64
 	subagents map[string]string // by session name
+	// erased are the transcripts Delete removed, kept for the tests that look after the end.
+	erased map[archive.SessionKey][2]string
 }
 
 func newMemory() *memory {
-	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}, subagents: map[string]string{}}
+	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}, subagents: map[string]string{}, erased: map[archive.SessionKey][2]string{}}
 }
 
 func (a *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, id string, r io.ReaderAt, size int64) error {
@@ -245,6 +248,9 @@ func (a *memory) PutSubagents(_ context.Context, k archive.SessionKey, _ int, r 
 func (a *memory) Delete(_ context.Context, k archive.SessionKey, keep ...int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if t, ok := a.transcripts[k]; ok {
+		a.erased[k] = t
+	}
 	delete(a.transcripts, k)
 	delete(a.subagents, k.Name)
 	a.events[k] = slices.DeleteFunc(slices.Clone(a.events[k]), func(e archive.Event) bool { return !slices.Contains(keep, e.Run) })
@@ -308,7 +314,9 @@ func (a *memory) saved(name string) (types []string, transcript string, keys int
 			types = append(types, d.Type)
 		}
 	}
-	for k, t := range a.transcripts {
+	all := maps.Clone(a.erased)
+	maps.Copy(all, a.transcripts)
+	for k, t := range all {
 		if k.Name != name {
 			continue
 		}
@@ -377,6 +385,11 @@ type pod struct {
 	// archive had of it when the operator said it has everything.
 	subagents, savedWith string
 	hangs                bool
+	// refuse answers that many POST /v1/close with 409; noClose fails every one; closed is
+	// called once a close is taken.
+	refuse  int
+	noClose bool
+	closed  func()
 	// deaf fails every POST /v1/saved.
 	deaf bool
 	// ended is the seq of the run.ended event, savedSeq what the operator said it has.
@@ -503,8 +516,21 @@ func (p *pod) turnLocked(id, text string) {
 	}()
 }
 
-// exit plays the idle timeout: the wrapper keeps answering for the grace, then is gone.
+// idleMS is what the wrapper counts.
+func (p *pod) idleMS() int64 {
+	if p.busy > 0 || p.state == "waiting" {
+		return 0
+	}
+	return time.Since(p.last).Milliseconds()
+}
+
+// exit plays the idle end as the operator agrees it: the mark, then the close. A Session with a
+// message waiting takes no mark, and its run is then cut.
 func (p *pod) exit() {
+	uid, _, _ := strings.Cut(p.run, "/")
+	if _, err := p.c.queue.EndIdle(context.Background(), queue.SessionRef{Namespace: p.c.ns, Name: p.session}, uid); err != nil {
+		p.c.t.Error(err)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.exitLocked()
@@ -575,12 +601,9 @@ func (p *pod) failed() bool {
 	return p.crashed
 }
 
-func (p *pod) tick(idle time.Duration) (exited bool) {
+func (p *pod) gone() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.texts) > 0 && p.busy == 0 && time.Since(p.last) > idle {
-		p.exitLocked()
-	}
 	return p.exited
 }
 
@@ -607,7 +630,25 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	case "GET /v1/state":
-		reply(200, map[string]any{"transcript_bytes": len(p.transcript), "state": p.state, "claude_session_id": p.claude, "ready_once": p.state != "waiting" && !p.bootFails})
+		reply(200, map[string]any{"idle_ms": p.idleMS(), "transcript_bytes": len(p.transcript), "state": p.state, "claude_session_id": p.claude, "ready_once": p.state != "waiting" && !p.bootFails})
+	case "POST /v1/close":
+		switch {
+		case p.noClose:
+			reply(500, map[string]string{"error": "no_close"})
+		case p.refuse > 0:
+			p.refuse--
+			p.last = time.Now() // as something that ran meanwhile
+			reply(409, map[string]string{"error": "busy"})
+		case p.state != "exiting" && p.busy > 0:
+			reply(409, map[string]string{"error": "busy"})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			p.exitLocked()
+			if p.closed != nil {
+				p.closed()
+				p.closed = nil
+			}
+		}
 	case "PUT /v1/transcript":
 		raw, _ := io.ReadAll(r.Body)
 		p.transcript, p.claude = string(raw), r.URL.Query().Get("claude_session_id")
@@ -751,9 +792,9 @@ type cluster struct {
 	t       *testing.T
 	ns      string
 	archive *memory
+	queue   *queue.Postgres
 
 	mu        sync.Mutex
-	idle      time.Duration
 	pods      map[string]*pod // by IP
 	byJob     map[string]string
 	jobs      []string // every Job seen, in order
@@ -848,7 +889,7 @@ func (c *cluster) step(ctx context.Context) {
 			}
 			continue
 		}
-		if p == nil || !p.tick(c.idleTime()) {
+		if p == nil || !p.gone() {
 			continue
 		}
 		var running corev1.Pod
@@ -881,12 +922,6 @@ func (c *cluster) lookup(ip string) *pod {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.pods[ip]
-}
-
-func (c *cluster) idleTime() time.Duration {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.idle
 }
 
 func (c *cluster) create(ctx context.Context, job *batchv1.Job, meta metav1.ObjectMeta) {
@@ -939,6 +974,8 @@ type world struct {
 	cluster *cluster
 	wrapper *wrapperclient.Client
 	options func(*worker.Options)
+	// funcs stand between the operator and the API server.
+	funcs interceptor.Funcs
 	// play starts the cluster; its settings are changed before that.
 	play func()
 }
@@ -957,13 +994,14 @@ func newWorld(t *testing.T) *world {
 	must(t, k8s.Create(t.Context(), ns))
 	w := &world{t: t, ns: ns.Name, schema: fmt.Sprintf("w%d", schemas.Add(1)), archive: newMemory()}
 	w.cluster = &cluster{
-		t: t, ns: ns.Name, archive: w.archive, idle: 700 * time.Millisecond,
+		t: t, ns: ns.Name, archive: w.archive,
 		pods: map[string]*pod{}, byJob: map[string]string{}, processed: map[string][]string{}, starts: map[string][]string{}, crashed: map[string]bool{},
 	}
 	var err error
 	w.queue, err = queue.Open(t.Context(), queue.Config{DSN: dsn, Schema: w.schema})
 	must(t, err)
 	t.Cleanup(w.queue.Close)
+	w.cluster.queue = w.queue
 	server := httptest.NewServer(w.cluster)
 	t.Cleanup(server.Close)
 	w.wrapper = &wrapperclient.Client{HTTP: &http.Client{Transport: &http.Transport{
@@ -989,8 +1027,40 @@ func newWorld(t *testing.T) *world {
 	})
 	w.create(&v1alpha1.AgentAuth{ObjectMeta: w.meta("auth"), Spec: v1alpha1.AgentAuthSpec{
 		Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}})
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"},
+		IdleTimeout: metav1.Duration{Duration: time.Second}}})
 	return w
+}
+
+// idle sets the idleTimeout of the Agent; 0 never ends a Session.
+func (w *world) idle(d time.Duration) {
+	w.t.Helper()
+	var a v1alpha1.Agent
+	must(w.t, w.get("a", &a))
+	a.Spec.IdleTimeout = metav1.Duration{Duration: d}
+	must(w.t, k8s.Update(context.Background(), &a))
+}
+
+// runsOf are the runs of a session in the history, the one that ended last first.
+func (w *world) runsOf(session string) []queue.Run {
+	w.t.Helper()
+	return slices.DeleteFunc(w.runs(), func(r queue.Run) bool { return r.Session != session })
+}
+
+// gone reports that the object of a Session was deleted.
+func (w *world) gone(session string) bool {
+	return apierrors.IsNotFound(w.get(session, &v1alpha1.Session{}))
+}
+
+// eventsOf are the archived events of a session, those of every run.
+func (w *world) eventsOf(session string) (out []string) {
+	types, _, _ := w.archive.saved(session)
+	return types
+}
+
+// over reports that a Session ran, ended and is deleted.
+func (w *world) over(session string) bool {
+	return w.gone(session) && len(w.runsOf(session)) > 0
 }
 
 // operate starts an operator and returns how to stop it.
@@ -1002,13 +1072,21 @@ func (w *world) operate() func() {
 		Metrics:    metricsserver.Options{BindAddress: "0"},
 		Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{w.ns: {}}},
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+		NewClient: func(c *rest.Config, o client.Options) (client.Client, error) {
+			made, err := client.NewWithWatch(c, o)
+			if err != nil {
+				return nil, err
+			}
+			return interceptor.NewClient(made, w.funcs), nil
+		},
 	})
 	must(w.t, err)
 	o := worker.Options{
 		Queue: w.queue, Archive: w.archive, Wrapper: w.wrapper,
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 		Namespaces: []string{w.ns}, StartTimeout: 20 * time.Second, Workers: 2,
-		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+		DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+		DefaultHistoryHours: 72,
 	}
 	if w.options != nil {
 		w.options(&o)
@@ -1060,12 +1138,25 @@ func (w *world) pool(name string, maxSessions int32, change ...func(*v1alpha1.Se
 
 func (w *world) enqueue(p queue.PoolRef, prompt string) queue.Item {
 	w.t.Helper()
-	item, created, err := w.queue.Enqueue(context.Background(), queue.Event{Pool: p, Prompt: prompt, DedupID: prompt})
+	stored, err := w.queue.Store(context.Background(), queue.Event{Pool: p, Prompt: prompt, DedupID: prompt})
 	must(w.t, err)
-	if !created {
+	item := stored.Item
+	if stored.Duplicate {
 		w.t.Fatalf("%s: not created", prompt)
 	}
 	return item
+}
+
+// row gives a Session made by hand what the controller would: a row, without an open item.
+func (w *world) row(s *v1alpha1.Session) {
+	w.t.Helper()
+	ctx := context.Background()
+	item, err := w.queue.EnqueueSession(ctx, queue.SessionRef{Namespace: s.Namespace, Name: s.Name}, string(s.UID),
+		queue.PoolRef{}, 0, queue.Trigger{}, queue.Log{})
+	must(w.t, err)
+	_, err = w.queue.Claim(ctx, queue.Limits{})
+	must(w.t, err)
+	must(w.t, w.queue.Release(ctx, item.ID, true))
 }
 
 // name of the Session of an event.
@@ -1117,7 +1208,8 @@ func (w *world) claimed() int {
 
 func (w *world) send(session, id, text string) {
 	w.t.Helper()
-	_, _, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: session}, id, text, queue.LaneRegular)
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: session}, id, text,
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
 	must(w.t, err)
 }
 

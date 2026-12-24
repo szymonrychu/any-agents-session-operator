@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -157,7 +158,7 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{}, Registry: fresh,
 			OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 			Namespaces: []string{ns}, StartTimeout: 30 * time.Second, Workers: 1,
-			DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+			DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 		}))
 		registry.Store(fresh)
 		run, stop := context.WithCancel(ctx)
@@ -216,9 +217,9 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: string(scenario)}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
 		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
-	item, _, err := store.Enqueue(ctx, queue.Event{Pool: queue.PoolRef{Namespace: ns, Name: "p"}, Prompt: "work", DedupID: "e1"})
+	stored, err := store.Store(ctx, queue.Event{Pool: queue.PoolRef{Namespace: ns, Name: "p"}, Prompt: "work", DedupID: "e1"})
 	check(t, err)
-	name := "session-" + item.ID.String()
+	name := "session-" + stored.Item.ID.String()
 	var session v1alpha1.Session
 	phase := func() v1alpha1.SessionPhase {
 		_ = k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &session)
@@ -239,9 +240,12 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 	stop()
 	stop = operate()
 	eventually(t, "the end of the first turn", counted(func(turns, open bool) bool { return turns && !open }))
-	_, _, err = store.AddMessage(ctx, queue.SessionRef{Namespace: ns, Name: name}, "m1", "again", queue.LaneRegular)
+	_, err = store.AddMessage(ctx, queue.SessionRef{Namespace: ns, Name: name}, "m1", "again", queue.LaneRegular,
+		queue.Trigger{}, queue.Log{})
 	check(t, err)
-	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
+	eventually(t, "the idle end", func() bool {
+		return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &v1alpha1.Session{}))
+	})
 
 	pool, agent := "pool="+ns+"/p", "agent="+ns+"/a"
 	of := func(name string, labels ...string) string {
@@ -250,7 +254,6 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 	}
 	want := map[string]float64{
 		of("aaso_queue_wait_seconds_count", pool, "kind=new"):           1,
-		of("aaso_sessions", pool, "phase=Finished"):                     1,
 		of("aaso_runs_total", pool, agent, "reason=idle"):               1,
 		of("aaso_turns_total", pool, agent, "result=completed"):         2,
 		of("aaso_turn_duration_seconds_count", agent):                   2,

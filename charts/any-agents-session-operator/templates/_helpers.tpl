@@ -70,14 +70,21 @@ the Secret to read, with "value" when the chart has to make it.
 {{- $from := $token.secretFrom | default dict -}}
 {{- if not (or $token.value $from.name $from.value $oidc.issuer) }}{{ fail "mcpServer.auth: set token, oidc or both" }}{{ end -}}
 {{- with $token.value }}{{ if lt (len (trim (toString .))) 32 }}{{ fail "mcpServer.auth.token.value: at least 32 characters, random" }}{{ end }}{{ end -}}
-{{- if and $m.publicURL (not (regexMatch "^https?://[^/?#@]+$" $m.publicURL)) }}{{ fail "mcpServer.publicURL: https://host, without a path or query" }}{{ end -}}
-{{- if and (or $m.ingress.enabled $m.httpRoute.enabled) (not $m.publicURL) }}{{ fail "mcpServer.publicURL: needed for the ingress and the HTTPRoute" }}{{ end -}}
-{{- if and $m.httpRoute.enabled (eq (empty $m.httpRoute.parentRefs) (not $m.gateway.enabled)) }}{{ fail "mcpServer.httpRoute: set one of parentRefs and mcpServer.gateway.enabled" }}{{ end -}}
+{{- include "aaso.exposureCheck" (dict "path" "mcpServer" "m" $m) -}}
+{{- end -}}
+
+{{/* The address and routes of a server. Takes (dict "path" <values path> "m" <its values>). */}}
+{{- define "aaso.exposureCheck" -}}
+{{- $m := .m -}}
+{{- $p := .path -}}
+{{- if and $m.publicURL (not (regexMatch "^https?://[^/?#@]+$" $m.publicURL)) }}{{ fail (printf "%s.publicURL: https://host, without a path or query" $p) }}{{ end -}}
+{{- if and (or $m.ingress.enabled $m.httpRoute.enabled) (not $m.publicURL) }}{{ fail (printf "%s.publicURL: needed for the ingress and the HTTPRoute" $p) }}{{ end -}}
+{{- if and $m.httpRoute.enabled (eq (empty $m.httpRoute.parentRefs) (not $m.gateway.enabled)) }}{{ fail (printf "%s.httpRoute: set one of parentRefs and %[1]s.gateway.enabled" $p) }}{{ end -}}
 {{- if $m.gateway.enabled -}}
-{{- if regexMatch ":[0-9]+$" $m.publicURL }}{{ fail "mcpServer.publicURL: without a port, the Gateway of the chart listens on 80 and 443" }}{{ end -}}
-{{- if not $m.httpRoute.enabled }}{{ fail "mcpServer.gateway: needs mcpServer.httpRoute.enabled" }}{{ end -}}
-{{- if not $m.gateway.className }}{{ fail "mcpServer.gateway.className is required" }}{{ end -}}
-{{- if and (hasPrefix "https:" $m.publicURL) (not $m.gateway.tlsSecret) }}{{ fail "mcpServer.gateway.tlsSecret is required with an https publicURL" }}{{ end -}}
+{{- if regexMatch ":[0-9]+$" $m.publicURL }}{{ fail (printf "%s.publicURL: without a port, the Gateway of the chart listens on 80 and 443" $p) }}{{ end -}}
+{{- if not $m.httpRoute.enabled }}{{ fail (printf "%s.gateway: needs %[1]s.httpRoute.enabled" $p) }}{{ end -}}
+{{- if not $m.gateway.className }}{{ fail (printf "%s.gateway.className is required" $p) }}{{ end -}}
+{{- if and (hasPrefix "https:" $m.publicURL) (not $m.gateway.tlsSecret) }}{{ fail (printf "%s.gateway.tlsSecret is required with an https publicURL" $p) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 
@@ -104,6 +111,9 @@ the Secret to read, with "value" when the chart has to make it.
 {{- $pull := include "aaso.secretRef" (dict "path" "imagePullSecret" "entry" $v.imagePullSecret "name" (printf "%s-pull" $full) "key" ".dockerconfigjson" "optional" true) | fromJson -}}
 {{- if and $pull (ne $pull.key ".dockerconfigjson") }}{{ fail "imagePullSecret.secretFrom.value: a pull Secret has the key .dockerconfigjson" }}{{ end -}}
 {{- $mcpToken := dict -}}
+{{- if $v.webhook.enabled -}}
+{{- include "aaso.exposureCheck" (dict "path" "webhook" "m" $v.webhook) -}}
+{{- end -}}
 {{- if $v.mcpServer.enabled -}}
 {{- include "aaso.mcpServerCheck" . -}}
 {{- $mcpToken = include "aaso.secretRef" (dict "path" "mcpServer.auth.token" "entry" $v.mcpServer.auth.token "name" (printf "%s-mcp-token" $full) "key" "token" "optional" true) | fromJson -}}
@@ -140,6 +150,15 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
   valueFrom: {secretKeyRef: {name: {{ $s.mcp.name }}, key: {{ $s.mcp.key }}}}
 {{- end -}}
 
+{{- define "aaso.databaseEnv" -}}
+{{- $s := include "aaso.secrets" . | fromJson -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $s.database.name }}
+      key: {{ $s.database.key }}
+{{- end -}}
+
 {{- define "aaso.env" -}}
 {{- $s := include "aaso.secrets" . | fromJson -}}
 {{- $bucketCM := .Values.s3.bucketConfigMap -}}
@@ -148,11 +167,7 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- end -}}
 - name: POD_NAMESPACE
   valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-- name: DATABASE_URL
-  valueFrom:
-    secretKeyRef:
-      name: {{ $s.database.name }}
-      key: {{ $s.database.key }}
+{{ include "aaso.databaseEnv" . }}
 {{- if $bucketCM }}
 {{- range list "BUCKET_HOST" "BUCKET_PORT" "BUCKET_NAME" }}
 - name: {{ . }}
@@ -191,6 +206,7 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- $v := $root.Values -}}
 {{- $api := eq .component "api" -}}
 {{- $gateway := eq .component "mcp-gateway" -}}
+{{- $webhook := eq .component "webhook" -}}
 {{- $s := include "aaso.secrets" $root | fromJson -}}
 {{- $mcpServer := and $api $v.mcpServer.enabled -}}
 {{- $c := index $v (ternary "mcpGateway" .component $gateway) -}}
@@ -221,7 +237,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
-      {{- if or $api $gateway }}
+      {{- if or $api $gateway $webhook }}
       # A stopping copy accepts for 5s more, then gives what is in flight up to 60s.
       terminationGracePeriodSeconds: 75
       {{- end }}
@@ -260,6 +276,9 @@ spec:
             - --listen=:{{ $c.port }}
             - --service-namespaces={{ without $v.serviceNamespaces "" | join "," }}
             - --denied-cidrs={{ join "," $c.deniedCIDRs }}
+            {{- else if $webhook }}
+            - --listen=:{{ $c.port }}
+            - {{ printf "--public-url=%s" ($c.publicURL | default (printf "http://%s.%s.svc:%v" $name $root.Release.Namespace $c.port)) | quote }}
             {{- else }}
             - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
@@ -267,11 +286,14 @@ spec:
             {{- with $s.pull }}
             - --session-pull-secret={{ .name }}
             {{- end }}
-            {{- range $flag, $value := dict "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "default-history-hours" $c.defaultHistoryHours "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
+            {{- range $flag, $value := dict "workers" $c.workers "start-timeout" $c.startTimeout "default-history-hours" $c.defaultHistoryHours "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
             {{- if ne (toString $value) "" }}
             - --{{ $flag }}={{ $value }}
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if and $api (ne (toString $v.controller.defaultHistoryHours) "") }}
+            - --default-history-hours={{ $v.controller.defaultHistoryHours }}
             {{- end }}
             {{- range $c.extraArgs }}
             - {{ . | quote }}
@@ -283,10 +305,14 @@ spec:
             - name: GOMEMLIMIT
               value: {{ $c.goMemLimit | quote }}
             {{- end }}
-            {{- if $gateway }}
+            {{- if or $gateway $webhook }}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            {{- if $gateway }}
             {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
+            {{- else }}
+            {{- include "aaso.databaseEnv" $root | nindent 12 }}
+            {{- end }}
             {{- with $v.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -301,14 +327,16 @@ spec:
               value: /etc/aaso/admin/token
             {{- end }}
           ports:
-            {{- if or $api $gateway }}
+            {{- if or $api $gateway $webhook }}
             - {name: http, containerPort: {{ $c.port }}}
             {{- end }}
             {{- if $mcpServer }}
             - {name: mcp, containerPort: {{ $v.mcpServer.port }}}
             {{- end }}
-            {{- if not $api }}
+            {{- if not (or $api $webhook) }}
             - {name: metrics, containerPort: 8081}
+            {{- end }}
+            {{- if not $api }}
             - {name: health, containerPort: 8082}
             {{- end }}
           livenessProbe:
@@ -321,7 +349,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          {{- if not $gateway }}
+          {{- if not (or $gateway $webhook) }}
           volumeMounts:
             {{- if $api }}
             - {name: admin-token, mountPath: /etc/aaso/admin, readOnly: true}
@@ -336,7 +364,7 @@ spec:
             - {name: s3-ca, mountPath: /etc/aaso/s3-ca, readOnly: true}
             {{- end }}
           {{- end }}
-      {{- if not $gateway }}
+      {{- if not (or $gateway $webhook) }}
       volumes:
         {{- if not $api }}
         - name: tmp
@@ -379,4 +407,108 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end -}}
+
+{{/*
+The ingress, HTTPRoute and Gateway of a server, on the host of its publicURL. Takes (dict
+"root" $ "m" <its values> "name" <its Service> "paths" <list> "ingressType" <pathType>
+"routeType" <path type of the HTTPRoute>).
+*/}}
+{{- define "aaso.exposure" -}}
+{{- $root := .root -}}
+{{- $m := .m -}}
+{{- $name := .name -}}
+{{- $paths := .paths -}}
+{{- $type := .ingressType -}}
+{{- $routeType := .routeType -}}
+{{- if $m.ingress.enabled }}
+{{- $host := (urlParse $m.publicURL).hostname }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" $root | nindent 4 }}
+  {{- with $m.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $m.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $m.ingress.tlsSecret }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range $paths }}
+          - path: {{ . }}
+            pathType: {{ $type }}
+            backend:
+              service:
+                name: {{ $name }}
+                port: {number: {{ $m.port }}}
+          {{- end }}
+{{- end }}
+{{- if $m.httpRoute.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" $root | nindent 4 }}
+  {{- with $m.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- if $m.gateway.enabled }}
+    - name: {{ $name }}
+    {{- else }}
+    {{- toYaml $m.httpRoute.parentRefs | nindent 4 }}
+    {{- end }}
+  hostnames: [{{ (urlParse $m.publicURL).hostname | quote }}]
+  rules:
+    - matches:
+        {{- range $paths }}
+        - path: {type: {{ $routeType }}, value: {{ . }}}
+        {{- end }}
+      backendRefs:
+        - {name: {{ $name }}, port: {{ $m.port }}}
+{{- end }}
+{{- if $m.gateway.enabled }}
+{{- $tls := hasPrefix "https:" $m.publicURL }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" $root | nindent 4 }}
+  {{- with $m.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $m.gateway.className }}
+  listeners:
+    - name: {{ ternary "https" "http" $tls }}
+      hostname: {{ (urlParse $m.publicURL).hostname | quote }}
+      port: {{ ternary 443 80 $tls }}
+      protocol: {{ ternary "HTTPS" "HTTP" $tls }}
+      {{- if $tls }}
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: {{ $m.gateway.tlsSecret }}}]
+      {{- end }}
+      allowedRoutes: {namespaces: {from: Same}}
+{{- end }}
 {{- end -}}

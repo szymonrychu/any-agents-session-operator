@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
@@ -51,6 +52,12 @@ const (
 	// ConditionInterrupted is True while a cut run waits to be continued, False once the
 	// operator gave that up.
 	ConditionInterrupted = "Interrupted"
+	// reasonRunCut and reasonIdleCut say whether claude was at work when the run was cut.
+	reasonRunCut  = "RunCut"
+	reasonIdleCut = "IdleCut"
+
+	// reasonIdle is the end a run is given in agreement with its pod.
+	reasonIdle = "idle"
 	// ConditionTranscript is False while the last history of a run is not in the archive.
 	ConditionTranscript = "TranscriptSaved"
 	notSaved            = "the last history was not saved: the next run resumes from older history"
@@ -82,6 +89,8 @@ type SessionReconciler struct {
 
 	// StartTimeout fails a run that is not Running by then; 0 never does.
 	StartTimeout time.Duration
+	// StartRetries is how many runs in a row may end before claude is ready; 0 means 8.
+	StartRetries int32
 	// Workers is how many Sessions reconcile at once.
 	Workers int
 	// Finalizers are added to every Session next to the slot one.
@@ -97,7 +106,7 @@ type SessionReconciler struct {
 	// Gateway serves the MCP servers of the Agents.
 	Gateway render.Gateway
 	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
-	// assigned a slot to a Finished or Failed one.
+	// assigned a slot to a waiting one or saw that its Session ended.
 	Wake <-chan event.GenericEvent
 }
 
@@ -118,6 +127,33 @@ func ref(s *v1alpha1.Session, run int32) SessionRef {
 func active(p v1alpha1.SessionPhase) bool {
 	return p == v1alpha1.PhaseStarting || p == v1alpha1.PhaseRunning
 }
+
+// Over tells from the status alone that a Session is not to run again.
+func Over(s *v1alpha1.Session, startRetries int32) bool {
+	if s.Status.Phase != v1alpha1.PhaseFinished && s.Status.Phase != v1alpha1.PhaseFailed {
+		return false
+	}
+	if s.Spec.Stop {
+		return true
+	}
+	if meta.IsStatusConditionTrue(s.Status.Conditions, ConditionStartFailed) {
+		return s.Status.StartFailures >= startRetries
+	}
+	return !meta.IsStatusConditionTrue(s.Status.Conditions, ConditionInterrupted)
+}
+
+// CrashLimit is how often in a row the Agent lets a Session be continued; found is false for
+// an Agent that is gone.
+func CrashLimit(ctx context.Context, c client.Client, s *v1alpha1.Session) (limit int32, found bool, err error) {
+	var agent v1alpha1.Agent
+	err = c.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.AgentRef)}, &agent)
+	if err != nil {
+		return 0, false, client.IgnoreNotFound(err)
+	}
+	return ptr.Deref(agent.Spec.MaxCrashRestarts, 3), true, nil
+}
+
+func (r *SessionReconciler) startRetries() int32 { return cmp.Or(r.StartRetries, 8) }
 
 // Reconcile moves one Session one step; every step can be repeated.
 func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -161,6 +197,10 @@ func (r *SessionReconciler) reconcile(ctx context.Context, req ctrl.Request) (ct
 func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(s, SlotFinalizer) {
 		return ctrl.Result{}, nil
+	}
+	// A message must not be taken while the pod closes.
+	if err := r.Dispatcher.End(ctx, ref(s, s.Status.Run), "removed"); err != nil {
+		return ctrl.Result{}, err
 	}
 	if active(s.Status.Phase) {
 		wait, err := r.teardown(ctx, s)
@@ -269,31 +309,40 @@ func (r *SessionReconciler) save(ctx context.Context, s *v1alpha1.Session) error
 }
 
 func (r *SessionReconciler) queued(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
-	// Only a Session that never ran and still waits: a later resume has its own item.
+	if Over(s, r.startRetries()) {
+		return ctrl.Result{}, nil // the cleanup deletes it
+	}
+	// Only a Session that never ran: a later run has its own item.
 	if s.Status.Run == 0 && (s.Status.Phase == "" || s.Status.Phase == v1alpha1.PhaseQueued) {
-		removed, err := r.Dispatcher.Enqueue(ctx, s)
-		if err != nil {
+		if err := r.Dispatcher.Enqueue(ctx, s); err != nil {
 			return ctrl.Result{}, err
 		}
-		if removed {
-			s.Status.Phase, s.Status.Message, s.Status.QueuePosition = v1alpha1.PhaseFinished, "removed from the queue", 0
-			s.Status.LastActivity = &metav1.Time{Time: time.Now()}
-			return ctrl.Result{}, r.save(ctx, s)
+	}
+	// What a waiting Session waited for may have been removed from the queue.
+	_, ended, err := r.Dispatcher.Ended(ctx, ref(s, s.Status.Run))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if ended {
+		if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run+1)); err != nil {
+			return ctrl.Result{}, err
 		}
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionInterrupted)
+		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionStartFailed)
+		s.Status.Phase, s.Status.Message, s.Status.QueuePosition = v1alpha1.PhaseFinished, "removed from the queue", 0
+		s.Status.LastActivity = &metav1.Time{Time: time.Now()}
+		return ctrl.Result{}, r.save(ctx, s)
 	}
 	ok, err := r.Dispatcher.Assigned(ctx, ref(s, s.Status.Run+1))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if ok {
-		switch c := meta.FindStatusCondition(s.Status.Conditions, ConditionInterrupted); {
-		case c != nil && c.Status == metav1.ConditionTrue:
-			s.Status.Restarts++
-			if err := r.Dispatcher.Continue(ctx, s, ref(s, s.Status.Run+1), s.Status.Restarts, c.Message); err != nil {
+		if c := meta.FindStatusCondition(s.Status.Conditions, ConditionInterrupted); c != nil && c.Status == metav1.ConditionTrue {
+			err := r.Dispatcher.Continue(ctx, s, ref(s, s.Status.Run+1), s.Status.Restarts, c.Message, c.Reason == reasonIdleCut)
+			if err != nil {
 				return ctrl.Result{}, err
 			}
-		case !meta.IsStatusConditionTrue(s.Status.Conditions, ConditionStartFailed):
-			s.Status.Restarts = 0
 		}
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionInterrupted)
 		s.Status.Run++
@@ -347,21 +396,18 @@ func jobEnd(job *batchv1.Job) (v1alpha1.SessionPhase, string) {
 	return "", ""
 }
 
-// finish releases the slot and records the end of the run.
+// finish records the end of the run, decides what becomes of the Session and frees the slot.
+// Every step can be repeated, and the Session may be marked as ended already.
 func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, phase v1alpha1.SessionPhase, message string) error {
-	if err := r.Dispatcher.Released(ctx, ref(s, s.Status.Run)); err != nil {
-		return err
-	}
-	// Before the phase says so: the next run may only start after it.
-	if r.Follower != nil {
-		if err := r.Follower.Complete(ctx, ref(s, s.Status.Run)); err != nil {
-			return err
-		}
-	}
+	run := ref(s, s.Status.Run)
 	report := RunReport{Code: -1}
 	if r.Follower != nil {
+		// Before the phase says so: the next run may only start after it.
+		if err := r.Follower.Complete(ctx, run); err != nil {
+			return err
+		}
 		var err error
-		if report, err = r.Follower.Report(ctx, ref(s, s.Status.Run)); err != nil {
+		if report, err = r.Follower.Report(ctx, run); err != nil {
 			return err
 		}
 	}
@@ -376,42 +422,42 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	// A run is Running once claude was ready; the wrapper may still say that it never was.
 	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
 	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
+	endedBy, ended, err := r.Dispatcher.Ended(ctx, run)
+	if err != nil {
+		return err
+	}
+	// Only the mark says that a run ended idle: without it the run was cut, whatever its code.
+	marked := ended && endedBy == reasonIdle
 	// Before the switch: it turns a run that never was ready into a failed one.
-	reason := endReason(s, phase, report.Code, ready)
-	switch {
-	case s.Spec.Stop:
-	case ready:
+	reason := endReason(s, report.Code, ready, marked)
+	lost := false
+	if ready {
 		s.Status.StartFailures = 0
 		if report.Completed {
 			s.Status.Restarts = 0
 		}
-		if r.Follower == nil {
-			break
+		// Also for a run that was meant to end: what claude recorded does not count as lost.
+		if r.Follower != nil {
+			if lost, err = r.Follower.Recover(ctx, run, !marked && !s.Spec.Stop); err != nil {
+				return err
+			}
 		}
-		died := phase == v1alpha1.PhaseFailed
-		lost, err := r.Follower.Recover(ctx, ref(s, s.Status.Run), died)
-		if err != nil {
-			return err
-		}
-		if !died {
-			break
-		}
-		aborted := meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted)
-		if !aborted && (report.Code == wrapperclient.ExitInterrupted || report.Open || lost) {
-			why := interruption(report.Code)
-			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
-				Type: ConditionInterrupted, Status: metav1.ConditionTrue, Reason: "RunCut", Message: why,
-			})
-			message = "interrupted: " + why
-		}
-	default:
-		if err := r.failedStart(ctx, s); err != nil {
-			return err
-		}
+	}
+	over := ended
+	switch {
+	case s.Spec.Stop || marked:
+		over, phase = true, v1alpha1.PhaseFinished
+	case !ready:
+		failedStart(s)
+		over = over || s.Status.StartFailures >= r.startRetries()
 		phase = v1alpha1.PhaseFailed
-		message = cmp.Or(why, message)
-		if message == "" {
-			message = neverReady
+		message = cmp.Or(why, message, neverReady)
+	case meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
+		over = true
+	default:
+		quiet := !report.Open && !lost && report.Code != wrapperclient.ExitInterrupted
+		if message, over, err = r.cut(ctx, s, report.Code, quiet, over, endedBy); err != nil {
+			return err
 		}
 	}
 	if message == "" {
@@ -420,19 +466,71 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	s.Status.Phase, s.Status.Message, s.Status.PodIP = phase, message, ""
 	s.Status.LastActivity = &metav1.Time{Time: time.Now()}
 	if r.Follower != nil {
-		if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), reason); err != nil {
+		if err := r.Follower.Ended(ctx, run, reason); err != nil {
 			return err
 		}
-		// Right before the phase says that the run ended: a crash until then repeats it.
 		if err := r.Follower.Record(ctx, s, reason); err != nil {
 			return err
 		}
 	}
+	if over {
+		end := "failed"
+		if s.Spec.Stop {
+			end = "stopped"
+		}
+		if err := r.Dispatcher.End(ctx, run, end); err != nil {
+			return err
+		}
+	}
+	// The slot is free once the history has the run.
+	if err := r.Dispatcher.Released(ctx, run); err != nil {
+		return err
+	}
 	return r.save(ctx, s)
 }
 
+// cut decides about a run the operator did not end: it is continued up to the limit of the
+// Agent, else the Session is over. It returns the message of the status.
+func (r *SessionReconciler) cut(ctx context.Context, s *v1alpha1.Session, code int, quiet, over bool, endedBy string) (string, bool, error) {
+	limit, found, err := CrashLimit(ctx, r.Client, s)
+	if err != nil {
+		return "", false, err
+	}
+	why := interruption(code)
+	// Nothing crashed where an idle pod was stopped.
+	counts := !quiet || code != 0
+	condition := metav1.Condition{Type: ConditionInterrupted, Status: metav1.ConditionFalse, Reason: "GivenUp"}
+	message := "interrupted: " + why
+	switch {
+	case !found:
+		message += fmt.Sprintf("; not continued, Agent %s is gone", s.Spec.AgentRef)
+		over = true
+	// Before over: a repeat of the step finds the Session ended by the limit itself.
+	case counts && s.Status.Restarts >= limit:
+		message += fmt.Sprintf("; not continued after %d restarts in a row, the limit of Agent spec.maxCrashRestarts is %d",
+			s.Status.Restarts, limit)
+		over = true
+	case over:
+		message += "; not continued, the Session had already ended: " + endedBy
+	default:
+		if counts {
+			s.Status.Restarts++
+		}
+		condition.Status, condition.Reason = metav1.ConditionTrue, reasonRunCut
+		if quiet {
+			condition.Reason = reasonIdleCut
+		}
+	}
+	condition.Message = message
+	if condition.Status == metav1.ConditionTrue {
+		condition.Message = why
+	}
+	meta.SetStatusCondition(&s.Status.Conditions, condition)
+	return message, over, nil
+}
+
 // endReason is why a run ended, as the metrics count it.
-func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready bool) string {
+func endReason(s *v1alpha1.Session, code int, ready, marked bool) string {
 	switch {
 	case s.Spec.Stop:
 		return "stopped"
@@ -444,8 +542,8 @@ func endReason(s *v1alpha1.Session, phase v1alpha1.SessionPhase, code int, ready
 		return "boot_failed"
 	case !ready:
 		return "never_started"
-	case phase != v1alpha1.PhaseFailed:
-		return "idle"
+	case marked:
+		return reasonIdle
 	case code == wrapperclient.ExitClaudeDied:
 		return "claude_died"
 	case code == wrapperclient.ExitInterrupted:
@@ -488,25 +586,18 @@ func interruption(code int) string {
 		return "claude died"
 	case wrapperclient.ExitInterrupted:
 		return "the pod was stopped during a turn"
+	case 0:
+		return "the pod was stopped"
 	}
 	return "the pod was lost"
 }
 
 // failedStart counts a run that ended before claude was ready.
-func (r *SessionReconciler) failedStart(ctx context.Context, s *v1alpha1.Session) error {
-	agent := &v1alpha1.Agent{}
-	err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.AgentRef)}, agent)
-	if client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	if s.Status.FailedAgentGeneration != agent.Generation {
-		s.Status.StartFailures, s.Status.FailedAgentGeneration = 0, agent.Generation
-	}
+func failedStart(s *v1alpha1.Session) {
 	s.Status.StartFailures++
 	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
 		Type: ConditionStartFailed, Status: metav1.ConditionTrue, Reason: "NeverReady",
 	})
-	return nil
 }
 
 func (r *SessionReconciler) running(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
@@ -911,6 +1002,10 @@ func (r *SessionReconciler) service(ctx context.Context, h render.ClusterHost) (
 
 // stop ends the run with its pod, then releases the slot.
 func (r *SessionReconciler) stop(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
+	// At once: a message must not be taken while the pod closes.
+	if err := r.Dispatcher.End(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
+		return ctrl.Result{}, err
+	}
 	if !active(s.Status.Phase) {
 		if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run+1)); err != nil {
 			return ctrl.Result{}, err

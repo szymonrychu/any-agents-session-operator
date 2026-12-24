@@ -38,8 +38,13 @@ func runAPI(args []string) error {
 	flags.StringVar(&login.Issuer, "mcp-oidc-issuer", "", "issuer of the access tokens of the MCP server")
 	flags.StringVar(&login.Audience, "mcp-oidc-audience", "", "audience of those tokens")
 	flags.StringVar(&login.PublicURL, "mcp-public-url", "", "https://host under which clients reach the MCP server")
+	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	// The bounds of SessionPool.spec.historyHours.
+	if *historyHours < 0 || *historyHours > 87600 {
+		return fmt.Errorf("default-history-hours: want 0 to 87600, got %d", *historyHours)
 	}
 	dsn, tokenFile := os.Getenv("DATABASE_URL"), os.Getenv("ADMIN_TOKEN_FILE")
 	if dsn == "" || tokenFile == "" {
@@ -111,6 +116,7 @@ func runAPI(args []string) error {
 	backend := &api.Server{
 		Client: kube.GetClient(), Queue: store, Archive: history,
 		Wrapper: &wrapperclient.Client{}, AdminTokenFile: tokenFile, Namespaces: namespaces,
+		DefaultHistoryHours: int32(*historyHours),
 	}
 	servers := []*http.Server{{
 		Addr:              *listen,

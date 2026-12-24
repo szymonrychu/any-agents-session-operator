@@ -15,9 +15,9 @@ func Report(ctx context.Context, o Options, ref controller.SessionRef) (controll
 	return (&follower{Options: o}).Report(ctx, ref)
 }
 
-// Resume is what the dispatcher does with an ended Session that has pending messages.
+// Resume is what the dispatcher does with a Session that waits without a place in the queue.
 func Resume(ctx context.Context, o Options, s *v1alpha1.Session) error {
-	return (&dispatcher{Options: o}).resume(ctx, s)
+	return (&dispatcher{Options: o}).waiting(ctx, s)
 }
 
 // Recover is what the follower settles when a run ends.

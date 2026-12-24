@@ -3,6 +3,7 @@ package worker_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +11,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -23,7 +23,8 @@ const interrupted = "The previous run was interrupted"
 func holding(t *testing.T, backoff time.Duration, maxCrashRestarts *int32) (*world, string, func()) {
 	t.Helper()
 	w := newWorld(t)
-	w.cluster.idle, w.cluster.hold = time.Hour, true
+	w.idle(0)
+	w.cluster.hold = true
 	w.options = func(o *worker.Options) { o.ContinueBackoff = backoff }
 	var agent v1alpha1.Agent
 	must(t, w.get("a", &agent))
@@ -101,9 +102,8 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 			t.Fatalf("run %d got %v", run, got)
 		}
 	}
-	w.eventually("given up", func() bool { return w.interruptedCondition(s) == "GivenUp" })
-	got := w.session(s)
-	if got.Phase != v1alpha1.PhaseFailed || got.Restarts != 3 || !strings.Contains(got.Message, "limit of Agent spec.maxCrashRestarts is 3") {
+	w.eventually("given up", func() bool { return w.gone(s) })
+	if got := w.runsOf(s); len(got) != 4 || !strings.Contains(got[0].Message, "limit of Agent spec.maxCrashRestarts is 3") {
 		t.Errorf("%+v", got)
 	}
 	time.Sleep(time.Second)
@@ -118,12 +118,10 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 		event.Limit != 3 || event.Reason == "" {
 		t.Errorf("event of run %d: %+v", got, event)
 	}
-	w.send(s, "m", "go on")
-	w.eventually("the message", func() bool {
-		return w.session(s).Run == 5 && slices.Contains(w.given(s), "go on")
-	})
-	if got := w.session(s).Restarts; got != 0 {
-		t.Errorf("restarts %d", got)
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "m", "go on",
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("a message to a Session that was given up: %v", err)
 	}
 	w.clean()
 }
@@ -131,22 +129,27 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 func TestNoContinuationAtLimitZeroNorBySurprise(t *testing.T) {
 	w, s, _ := holding(t, 100*time.Millisecond, ptr.To[int32](0))
 	w.crashRun(s, 1, 1)
-	w.eventually("given up", func() bool { return w.interruptedCondition(s) == "GivenUp" })
+	w.eventually("given up", func() bool { return w.gone(s) })
 	var agent v1alpha1.Agent
 	must(t, w.get("a", &agent))
 	agent.Spec.MaxCrashRestarts = ptr.To[int32](1)
 	must(t, k8s.Update(context.Background(), &agent))
 	time.Sleep(time.Second)
-	if _, jobs, _ := w.ran(); len(jobs) != 1 {
-		t.Fatalf("jobs %v", jobs)
+	if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 {
+		t.Fatalf("jobs %v, %d events", jobs, w.continued(s))
 	}
-	w.send(s, "m", "go on")
-	// The new message starts it, and from then on it is continued once.
-	w.crashRun(s, 2, 1)
-	w.crashRun(s, 3, 1)
-	w.eventually("given up again", func() bool { return w.interruptedCondition(s) == "GivenUp" })
-	if _, jobs, _ := w.ran(); len(jobs) != 3 || w.continued(s) != 1 {
-		t.Errorf("jobs %v, %d events", jobs, w.continued(s))
+}
+
+// The message of a run cut after its Session ended names that, not the limit of the Agent.
+func TestACutRunOfAnEndedSessionSaysWhy(t *testing.T) {
+	w, s, _ := holding(t, 100*time.Millisecond, nil)
+	w.saved(s, 1, 1)
+	must(t, w.queue.End(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "", "pool_deleted"))
+	w.pod(s).crash()
+	w.eventually("gone", func() bool { return w.gone(s) })
+	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "had already ended: pool_deleted") ||
+		strings.Contains(got[0].Message, "maxCrashRestarts") {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -177,32 +180,26 @@ func TestStopAndInterruptDoNotContinue(t *testing.T) {
 				return w.session(s).Phase == v1alpha1.PhaseRunning && len(w.given(s)) == 1 && w.pod(s).heard()
 			})
 			if how == "stop" {
-				var session v1alpha1.Session
-				must(t, w.get(s, &session))
-				patch := client.MergeFrom(session.DeepCopy())
-				session.Spec.Stop = true
-				must(t, k8s.Patch(context.Background(), &session, patch))
+				w.stopSession(s)
+				w.eventually("ended", func() bool { return w.over(s) })
 			} else {
 				p := w.pod(s)
 				p.mu.Lock()
-				p.busy = 0
+				p.busy, p.last = 0, time.Now()
 				p.publishLocked("turn.interrupted", nil)
 				p.mu.Unlock()
 				w.eventually("the event", func() bool {
 					types, _, _ := w.archive.saved(s)
 					return slices.Contains(types, "turn.interrupted")
 				})
-				p.crash()
 			}
-			w.eventually("ended", func() bool {
-				phase := w.session(s).Phase
-				return phase == v1alpha1.PhaseFailed || phase == v1alpha1.PhaseFinished
-			})
 			time.Sleep(time.Second)
-			messages, err := w.queue.Messages(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s})
-			must(t, err)
-			if _, jobs, _ := w.ran(); len(jobs) != 1 || w.interruptedCondition(s) != "" || len(messages) != 1 {
-				t.Errorf("jobs %v, %s, %d messages", jobs, w.interruptedCondition(s), len(messages))
+			if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 || len(w.given(s)) != 1 {
+				t.Errorf("jobs %v, %d events, %v", jobs, w.continued(s), w.given(s))
+			}
+			// After an interrupt the Session goes on and is idle.
+			if how == "interrupt" && w.session(s).Phase != v1alpha1.PhaseRunning {
+				t.Errorf("%+v", w.session(s))
 			}
 		})
 	}
@@ -211,7 +208,8 @@ func TestStopAndInterruptDoNotContinue(t *testing.T) {
 // A prompt the pod never confirmed is delivered again, with no note ahead of it.
 func TestAPromptThatWasNeverConfirmedComesAgainAlone(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle, w.cluster.lose = time.Hour, true
+	w.idle(0)
+	w.cluster.lose = true
 	w.options = func(o *worker.Options) { o.ContinueBackoff = 100 * time.Millisecond }
 	one := w.enqueue(w.pool("p", 1), "task")
 	s := name(one)
@@ -245,7 +243,7 @@ func (a *memory) first(name, kind string, into any) int {
 // again, and a crash does not lose it.
 func TestATypedMessageStaysPendingUntilItIsRecorded(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) { o.SaveInterval = 200 * time.Millisecond }
 	one := w.enqueue(w.pool("p", 1), "one")
 	s := name(one)
@@ -279,7 +277,7 @@ func TestATypedMessageStaysPendingUntilItIsRecorded(t *testing.T) {
 // interrupt dropped is closed, not sent again.
 func TestATypedMessageHoldsBackTheNextButNotAnInterrupt(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	one := w.enqueue(w.pool("p", 1), "one")
 	s := name(one)
 	w.operate()
@@ -287,7 +285,8 @@ func TestATypedMessageHoldsBackTheNextButNotAnInterrupt(t *testing.T) {
 	w.send(s, "a", "slow")
 	w.send(s, "b", "next")
 	w.eventually("typed", func() bool { return slices.Equal(w.given(s), []string{"one", "slow"}) })
-	_, _, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "c", "now", queue.LaneInterrupt)
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "c", "now",
+		queue.LaneInterrupt, queue.Trigger{}, queue.Log{})
 	must(t, err)
 	w.eventually("the interrupt lane", func() bool { return slices.Equal(w.given(s), []string{"one", "slow", "now"}) })
 	w.pod(s).interrupt("turn-of-slow")

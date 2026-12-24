@@ -50,6 +50,7 @@ var (
 	waitingID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	secondID  = uuid.MustParse("00000000-0000-0000-0000-000000000002")
 	runningID = uuid.MustParse("00000000-0000-0000-0000-000000000003")
+	triggerID = uuid.MustParse("00000000-0000-0000-0000-000000000004")
 	started   = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
@@ -59,10 +60,26 @@ type fakeQueue struct {
 	items    []queue.Item // queued first, in order
 	messages []queue.Message
 	runs     []queue.Run // newest first
-	fail     error       // of Enqueue
+	triggers []queue.TriggerEntry
+	fail     error // of Enqueue
 }
 
-func (q *fakeQueue) Unread(context.Context, queue.SessionRef) (int, error) { return 0, nil }
+func (q *fakeQueue) Session(context.Context, queue.SessionRef) (queue.Session, error) {
+	return queue.Session{}, queue.ErrNotFound
+}
+func (q *fakeQueue) End(context.Context, queue.SessionRef, string, string) error { return nil }
+func (q *fakeQueue) ListTriggers(context.Context, queue.TriggerFilter) ([]queue.TriggerEntry, error) {
+	return q.triggers, nil
+}
+
+func (q *fakeQueue) GetTrigger(_ context.Context, id uuid.UUID) (queue.TriggerEntry, error) {
+	for _, e := range q.triggers {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return queue.TriggerEntry{}, queue.ErrNotFound
+}
 func (q *fakeQueue) List(context.Context, queue.PoolRef) ([]queue.Item, error) {
 	return slices.Clone(q.items), nil
 }
@@ -97,13 +114,13 @@ func (q *fakeQueue) Remove(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (q *fakeQueue) Enqueue(_ context.Context, e queue.Event) (queue.Item, bool, error) {
+func (q *fakeQueue) Store(_ context.Context, e queue.Event) (queue.Stored, error) {
 	if q.fail != nil {
-		return queue.Item{}, false, q.fail
+		return queue.Stored{}, q.fail
 	}
 	item := queue.Item{ID: uuid.New(), Pool: e.Pool, Prompt: e.Prompt, State: queue.StateQueued, DedupID: e.DedupID}
 	q.items = append(q.items, item)
-	return item, true, nil
+	return queue.Stored{Outcome: queue.OutcomeStarted, Item: item}, nil
 }
 
 func (q *fakeQueue) Messages(context.Context, queue.SessionRef) ([]queue.Message, error) {
@@ -221,6 +238,11 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 	for _, id := range []string{"first", "second"} {
 		e.queue.messages = append(e.queue.messages, queue.Message{ID: uuid.New(), DedupID: id, Lane: queue.LaneRegular, State: queue.MessagePending})
 	}
+	e.queue.triggers = []queue.TriggerEntry{{
+		ID: triggerID, Namespace: "team", Pool: "p", Outcome: queue.OutcomeStarted,
+		Trigger: queue.Trigger{Kind: "webhook", Name: "gh", ID: triggerID.String(), At: started}, EraseAt: started,
+		Headers: map[string]string{"x-event": "issues"}, Body: []byte(`{"action":"<opened>"}`),
+	}}
 	e.queue.runs = []queue.Run{{UID: "uid-gone", Namespace: "team", Session: "gone", Run: 1, Agent: "agent", EndedAt: started}}
 	e.archive.events = []archive.Event{
 		{Run: 1, Seq: 1, Data: json.RawMessage(`{"type":"user.message","text":"<hi>"}`)},
@@ -341,6 +363,8 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 		{"event_get", "GET", "/v1/history/uid-gone/1/1", "", map[string]any{"uid": "uid-gone", "run": 1, "seq": 1}, nil},
 		{"queue_list", "GET", "/v1/pools/team/p/queue", "", map[string]any{"namespace": "team", "pool": "p"}, nil},
 		{"queue_get", "GET", "/v1/queue/" + waitingID.String(), "", map[string]any{"item": waitingID}, nil},
+		{"trigger_list", "GET", "/v1/triggers", "", map[string]any{}, nil},
+		{"trigger_get", "GET", "/v1/triggers/" + triggerID.String(), "", map[string]any{"id": triggerID}, nil},
 		{"message_send", "POST", "/v1/messages", `{"id":"m1","namespace":"team","pool":"p","text":"go"}`,
 			map[string]any{"id": "m1", "namespace": "team", "pool": "p", "text": "go"},
 			func(e *env) bool { return len(e.queue.items) == 4 && e.queue.items[3].Prompt == "go" }},
@@ -528,6 +552,29 @@ func TestAnswersFit(t *testing.T) {
 	// A single entry is held to the same limit.
 	if got := e.object("session_get", map[string]any{"namespace": "team", "name": "s150"}); got["cut"] != true {
 		t.Errorf("session_get: %v", got)
+	}
+}
+
+func TestALargeTriggerIsCut(t *testing.T) {
+	e := newEnv(t, interceptor.Funcs{})
+	for name, c := range map[string]struct {
+		header  string
+		headers bool // still there
+	}{
+		"body":    {"issues", true},
+		"headers": {strings.Repeat("h", 50000), false},
+	} {
+		// Quotes and control characters take more room as JSON.
+		body := `{"a":"` + strings.Repeat(`é\n`, 30000) + `"}`
+		e.queue.triggers[0].Headers = map[string]string{"x-event": c.header}
+		e.queue.triggers[0].Body = []byte(body)
+		got := e.object("trigger_get", map[string]any{"id": triggerID})
+		event := got["event"].(map[string]any)
+		text, _ := event["body"].(string)
+		if got["cut"] != true || got["bytes"] != float64(len(body)) || len(text) < 10000 || !strings.HasPrefix(body, text) ||
+			(event["headers"] != nil) != c.headers {
+			t.Errorf("%s: cut %v, bytes %v, %d of the body, headers %v", name, got["cut"], got["bytes"], len(text), event["headers"] != nil)
+		}
 	}
 }
 

@@ -106,9 +106,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
-              ttlAfterLastActivity:
-                default: 168h
-                type: string
             required:
             - agentRef
             - maxSessions

@@ -74,7 +74,7 @@ func run(m *testing.M) int {
 
 func open(t *testing.T, schema string) *Postgres {
 	t.Helper()
-	q, err := Open(t.Context(), Config{DSN: dsn, Schema: schema, SessionName: func(i Item) string { return "s-" + i.ID.String() }})
+	q, err := Open(t.Context(), Config{DSN: dsn, Schema: schema})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,12 +114,28 @@ func check(t *testing.T, err error) {
 
 func add(t *testing.T, q *Postgres, p PoolRef, prompt string, priority int) Item {
 	t.Helper()
-	i, created, err := q.Enqueue(t.Context(), Event{Pool: p, Prompt: prompt, Priority: priority})
-	check(t, err)
-	if !created {
-		t.Fatalf("%s: not created", prompt)
+	out := store(t, q, Event{Pool: p, Prompt: prompt, Priority: priority})
+	if out.Duplicate || out.Outcome != OutcomeStarted {
+		t.Fatalf("%s: %+v", prompt, out)
 	}
-	return i
+	return out.Item
+}
+
+func store(t *testing.T, q *Postgres, e Event) Stored {
+	t.Helper()
+	return must(q.Store(t.Context(), e))(t)
+}
+
+// object queues the Session object of s, whose uid is "uid-" and its name.
+func object(t *testing.T, q *Postgres, s SessionRef, p PoolRef) Item {
+	t.Helper()
+	return must(q.EnqueueSession(t.Context(), s, "uid-"+s.Name, p, 0, Trigger{Kind: "resource", Name: s.Name}, Log{}))(t)
+}
+
+// send stores a message for a living Session.
+func send(t *testing.T, q *Postgres, s SessionRef, id, text string) Stored {
+	t.Helper()
+	return must(q.AddMessage(t.Context(), s, id, text, LaneRegular, Trigger{Kind: "api", ID: id}, Log{}))(t)
 }
 
 func order(t *testing.T, q *Postgres, p PoolRef) []string {
@@ -173,7 +189,7 @@ func TestOrderAndMoves(t *testing.T) {
 	if first.ID != res.ID || second.ID != low2.ID {
 		t.Fatalf("claimed %q then %q", first.Prompt, second.Prompt)
 	}
-	if second.Session != (SessionRef{"ns", "s-" + low2.ID.String()}) || second.State != StateClaimed || second.ClaimedAt.IsZero() {
+	if second.Session != (SessionRef{"ns", "session-" + low2.ID.String()}) || second.State != StateClaimed || second.ClaimedAt.IsZero() {
 		t.Fatalf("claimed item %+v", second)
 	}
 	if got := must(q.Assigned(ctx, second.Session))(t); got == nil || got.ID != low2.ID {
@@ -214,8 +230,8 @@ func TestSessionsAndResume(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()
 	s := SessionRef{"ns", "cr"}
-	a := must(q.EnqueueSession(ctx, s, PoolRef{}, 0))(t)
-	if b := must(q.EnqueueSession(ctx, s, PoolRef{}, 0))(t); b.ID != a.ID {
+	a := object(t, q, s, PoolRef{})
+	if b := object(t, q, s, PoolRef{}); b.ID != a.ID {
 		t.Fatal("session enqueued twice")
 	}
 	got := must(q.Claim(ctx, Limits{}))(t)
@@ -237,9 +253,12 @@ func TestSessionsAndResume(t *testing.T) {
 	if r3 := must(q.EnqueueResume(ctx, s, PoolRef{}, must(q.Finished(ctx, s))(t)))(t); r3.ID == r.ID {
 		t.Fatal("a finished resume blocks the next one")
 	}
-	_, _, err := q.AddMessage(ctx, s, "m", "hi", LaneRegular)
-	check(t, err)
+	send(t, q, s, "m", "hi")
 	check(t, q.Forget(ctx, s))
+	if got := must(q.Get(ctx, a.ID))(t); got.Session.Name != "" || got.State != StateDone {
+		t.Fatalf("item keeps content: %+v", got)
+	}
+	check(t, q.Purge(ctx, 0))
 	if _, err := q.Get(ctx, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("item kept: %v", err)
 	}
@@ -259,14 +278,15 @@ func TestDuplicateEvent(t *testing.T) {
 	)
 	for range 20 {
 		wg.Go(func() {
-			i, ok, err := q.Enqueue(ctx, e)
+			out, err := q.Store(ctx, e)
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			if ok {
+			if !out.Duplicate {
 				created.Add(1)
 			}
+			i := out.Item
 			ids.Store(i.ID, i.Labels["k"])
 		})
 	}
@@ -278,12 +298,12 @@ func TestDuplicateEvent(t *testing.T) {
 	}
 	first := must(q.Claim(ctx, wide))(t)
 	check(t, q.Release(ctx, first.ID, true))
-	if i, ok, err := q.Enqueue(ctx, e); err != nil || ok || i.ID != first.ID || i.State != StateDone {
-		t.Fatalf("duplicate of a done item: %+v %v %v", i, ok, err)
+	if out := store(t, q, e); !out.Duplicate || out.Item.ID != first.ID || out.Item.State != StateDone {
+		t.Fatalf("duplicate of a done item: %+v", out)
 	}
 	e.Pool = poolB
-	if _, ok, err := q.Enqueue(ctx, e); err != nil || !ok {
-		t.Fatalf("same id in another pool: %v %v", ok, err)
+	if out := store(t, q, e); out.Duplicate {
+		t.Fatalf("same id in another pool: %+v", out)
 	}
 }
 
@@ -352,14 +372,15 @@ func TestMessages(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()
 	s := SessionRef{"ns", "s"}
-	one, ok, err := q.AddMessage(ctx, s, "1", "one", LaneRegular)
-	if err != nil || !ok {
-		t.Fatal(ok, err)
+	object(t, q, s, PoolRef{})
+	first := send(t, q, s, "1", "one")
+	one := first.Message
+	if first.Duplicate {
+		t.Fatalf("%+v", first)
 	}
-	_, _, err = q.AddMessage(ctx, s, "2", "two", LaneInterrupt)
-	check(t, err)
-	if m, ok, err := q.AddMessage(ctx, s, "1", "changed", LaneRegular); err != nil || ok || m.ID != one.ID || m.Text != "one" {
-		t.Fatalf("duplicate: %+v %v %v", m, ok, err)
+	must(q.AddMessage(ctx, s, "2", "two", LaneInterrupt, Trigger{}, Log{}))(t)
+	if m := send(t, q, s, "1", "changed"); !m.Duplicate || m.Message.ID != one.ID || m.Message.Text != "one" {
+		t.Fatalf("duplicate: %+v", m)
 	}
 	texts := func() (got []string) {
 		for _, m := range must(q.Pending(ctx, s))(t) {
@@ -372,18 +393,18 @@ func TestMessages(t *testing.T) {
 	}
 	check(t, q.MarkDelivered(ctx, one.ID, "turn-1"))
 	check(t, q.MarkDelivered(ctx, one.ID, "turn-2"))
-	if m, _, err := q.AddMessage(ctx, s, "1", "one", LaneRegular); err != nil || m.State != MessageDelivered || m.TurnID != "turn-1" {
-		t.Fatalf("delivered: %+v %v", m, err)
+	if m := send(t, q, s, "1", "one").Message; m.State != MessageDelivered || m.TurnID != "turn-1" {
+		t.Fatalf("delivered: %+v", m)
 	}
 	if got := texts(); !slices.Equal(got, []string{"two"}) || must(q.Unread(ctx, s))(t) != 1 {
 		t.Fatalf("pending %v", got)
 	}
 
 	big := strings.Repeat("x", 256<<10+1)
-	if _, _, err := q.AddMessage(ctx, s, "3", big, LaneRegular); !errors.Is(err, ErrTooLarge) {
+	if _, err := q.AddMessage(ctx, s, "3", big, LaneRegular, Trigger{}, Log{}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("large message: %v", err)
 	}
-	if _, _, err := q.Enqueue(ctx, Event{Pool: poolA, Prompt: big}); !errors.Is(err, ErrTooLarge) {
+	if _, err := q.Store(ctx, Event{Pool: poolA, Prompt: big}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("large prompt: %v", err)
 	}
 }

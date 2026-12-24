@@ -32,7 +32,7 @@ func TestARunIsRecordedOnce(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()
 	s := SessionRef{"ns", "s"}
-	must(q.EnqueueSession(ctx, s, PoolRef{}, 0))(t)
+	object(t, q, s, PoolRef{})
 	item := must(q.Claim(ctx, wide))(t)
 	must(q.Bind(ctx, s, 1))(t)
 	check(t, q.ReleaseRun(ctx, s, 1))

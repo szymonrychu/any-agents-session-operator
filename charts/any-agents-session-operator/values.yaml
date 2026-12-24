@@ -78,8 +78,8 @@ controller:
   tmpSizeLimit: 2Gi
   workers: ""
   startTimeout: ""
-  defaultTTL: ""
-  # Hours a finished run of a Session without a pool stays readable; 0 keeps none.
+  # Hours a finished run of a Session without a pool stays readable; 0 keeps none. The API gets
+  # it too, for the trigger log.
   defaultHistoryHours: ""
   dedupRetention: ""
   proxyImage: ""
@@ -126,6 +126,27 @@ mcpServer:
   # A Gateway of its own for the HTTPRoute, instead of parentRefs.
   gateway: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
 
+# The addresses of the Webhook objects, under /hooks/, on a Deployment and Service of its own:
+# it reads the Secrets of namespaces, which the API may not.
+webhook:
+  enabled: false
+  replicas: 2
+  port: 8080
+  # https://host, without a path. Needed for the ingress and the HTTPRoute; without it
+  # status.url of a Webhook shows the Service in the cluster.
+  publicURL: ""
+  ingress: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+  # Attaches to a Gateway that is already there: [{name, namespace, sectionName}].
+  httpRoute: {enabled: false, annotations: {}, parentRefs: []}
+  # A Gateway of its own for the HTTPRoute, instead of parentRefs.
+  gateway: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+  extraArgs: []
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    # Large events that arrive together took up to 2.6 GiB: with less a flood of them can get a
+    # copy killed. See "Memory" in the README.
+    limits: {memory: 3Gi}
+
 # The gateway between the sessions and the MCP servers.
 mcpGateway:
   replicas: 2
@@ -160,13 +181,15 @@ crds:
 # Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
 # pods. The MCP gateway admits the session pods of the listed namespaces. The metrics port of
 # the controller and the gateway admits metricsFrom only. The port of mcpServer admits the pods of
-# the MCP gateway and mcpIngressFrom (an ingress controller, the proxies of a Gateway).
+# the MCP gateway and mcpIngressFrom (an ingress controller, the proxies of a Gateway). The
+# webhook admits webhookIngressFrom only; empty admits nobody.
 # WARNING: GET /v1/history of the API needs no login. While this is off, every pod of the cluster
 # can read the prompts, answers and tool outputs of all pools. See "History" in the README.
 networkPolicy:
   enabled: false
   apiIngressFrom: []
   mcpIngressFrom: []
+  webhookIngressFrom: []
   metricsFrom: []
 
 # A ServiceMonitor of the Prometheus Operator, whose CRD must be there, for the aaso_ metrics

@@ -22,7 +22,7 @@ import (
 )
 
 // Protocol of the API between the operator and the wrapper image; both must speak the same.
-const Protocol = "3"
+const Protocol = "4"
 
 const (
 	defaultPort    = 8080
@@ -45,7 +45,7 @@ const (
 	defaultIdleTimeout = 45 * time.Second
 )
 
-// Exit codes of the wrapper. 0 is an idle timeout or a signal while no turn ran.
+// Exit codes of the wrapper. 0 is an idle end (Close) or a signal while no turn ran.
 const (
 	ExitClaudeDied   = 1 // also: the wrapper could not start
 	ExitBootFailed   = 3 // claude never became ready
@@ -115,6 +115,9 @@ type State struct {
 	// TranscriptBytes is the size of the transcript Transcript returns: it grows with the
 	// conversation, so an unchanged one of the same session needs no download.
 	TranscriptBytes int64 `json:"transcript_bytes"`
+	// IdleMS is for how long nothing has run: 0 while a turn, a delivery, the boot or
+	// background work does.
+	IdleMS int64 `json:"idle_ms"`
 }
 
 // Message for a session; Lane is next (default) or interrupt.
@@ -297,6 +300,11 @@ func (c *Client) Message(ctx context.Context, to Target, id string) (MessageStat
 // Interrupt stops the running turn.
 func (c *Client) Interrupt(ctx context.Context, to Target) error {
 	return c.call(ctx, http.MethodPost, to, "/v1/interrupt", nil, nil)
+}
+
+// Close ends an idle run. A 409 busy means something runs; a repeated call succeeds.
+func (c *Client) Close(ctx context.Context, to Target) error {
+	return c.call(ctx, http.MethodPost, to, "/v1/close", nil, nil)
 }
 
 // Saved tells the wrapper that every event up to seq is in the archive.

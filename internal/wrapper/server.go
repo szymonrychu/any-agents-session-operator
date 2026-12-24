@@ -44,6 +44,13 @@ func (r *Runtime) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/interrupt", r.postInterrupt)
 	mux.HandleFunc("POST /v1/saved", r.postSaved)
+	mux.HandleFunc("POST /v1/close", func(w http.ResponseWriter, _ *http.Request) {
+		if err := r.closeIdle(); err != nil {
+			failSession(w, err)
+			return
+		}
+		reply(w, http.StatusAccepted, map[string]string{})
+	})
 	mux.HandleFunc("GET /v1/events", r.getEvents)
 	mux.HandleFunc("GET /v1/subagents", r.getSubagents)
 	mux.HandleFunc("GET /v1/state", func(w http.ResponseWriter, _ *http.Request) {
@@ -92,7 +99,7 @@ func fail(w http.ResponseWriter, code int, reason string) {
 // failSession maps an error of the runtime or the session to its status.
 func failSession(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errExiting), errors.Is(err, errNotReady), errors.Is(err, errNotStarted), errors.Is(err, errStarted):
+	case errors.Is(err, errExiting), errors.Is(err, errNotReady), errors.Is(err, errNotStarted), errors.Is(err, errStarted), errors.Is(err, errBusy):
 		fail(w, http.StatusConflict, err.Error())
 	case errors.Is(err, session.ErrNoTurn):
 		fail(w, http.StatusConflict, "no_turn")

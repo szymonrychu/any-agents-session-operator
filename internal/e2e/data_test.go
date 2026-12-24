@@ -90,10 +90,12 @@ func use(t *testing.T, c *mcp.ClientSession, tool string, args map[string]any, o
 	check(t, json.Unmarshal([]byte(text.Text), out))
 }
 
-// dataOverMCP reads the runs of the Session first with a second Session through the real gateway,
-// once per login of the MCP server, and deletes a Session straight at the server. It leaves
-// no Session of its own behind.
-func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, first string, objects func(session string) []string) {
+// dataOverMCP reads the runs of the living Session first of pool with a second Session through the
+// real gateway, once per login of the MCP server, and deletes a Session straight at the server. It
+// leaves no Session of its own behind.
+func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, pool, first string,
+	kill func(session string), objects func(session string) []string,
+) {
 	t.Helper()
 	ctx := t.Context()
 
@@ -180,7 +182,7 @@ func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, first str
 		})
 		defer func() { _ = c.Close() }()
 		var listed runList
-		use(t, c, "history_list", map[string]any{"pool": "p"}, &listed)
+		use(t, c, "history_list", map[string]any{"pool": pool}, &listed)
 		i := slices.IndexFunc(listed.Runs, func(r api.RunView) bool { return r.Session == first && r.Run == 1 })
 		if i < 0 {
 			t.Fatalf("%s: no run of %s in %+v", name, first, listed.Runs)
@@ -230,19 +232,22 @@ func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, first str
 	var started api.MessageAnswer
 	// The same id again sends nothing and names the Session once the item has one.
 	eventually(t, "the made session", func() bool {
-		use(t, straight, "message_send", map[string]any{"namespace": ns, "pool": "p", "id": "mcp1", "text": "hello"}, &started)
+		use(t, straight, "message_send", map[string]any{"namespace": ns, "pool": pool, "id": "mcp1", "text": "hello"}, &started)
 		return started.Session != ""
 	})
 	history := func() []api.RunView {
 		var listed runList
-		use(t, straight, "history_list", map[string]any{"pool": "p"}, &listed)
+		use(t, straight, "history_list", map[string]any{"pool": pool}, &listed)
 		return slices.DeleteFunc(listed.Runs, func(r api.RunView) bool { return r.Session != started.Session })
 	}
-	eventually(t, "the run of the made session in the history", func() bool {
+	// Its pod is lost once: a run of it is in the history while it lives on.
+	eventually(t, "the made session to run", func() bool {
 		var s v1alpha1.Session
-		return len(history()) == 1 && k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: started.Session}, &s) == nil &&
-			s.Status.Phase == v1alpha1.PhaseFinished
+		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: started.Session}, &s) == nil &&
+			s.Status.Phase == v1alpha1.PhaseRunning
 	})
+	kill(started.Session)
+	eventually(t, "the run of the made session in the history", func() bool { return len(history()) == 1 })
 	if len(objects(started.Session)) == 0 {
 		t.Fatal("no object of the made session")
 	}

@@ -67,12 +67,98 @@ const (
 	MessageUnconfirmed MessageState = "unconfirmed"
 )
 
+// Trigger says what started a Session or sent a message.
+type Trigger struct {
+	Kind string    `json:"kind"`
+	Name string    `json:"name"`
+	ID   string    `json:"id"`
+	From string    `json:"from"`
+	At   time.Time `json:"at"`
+}
+
+// Log is how the trigger log keeps an event.
+type Log struct {
+	ID      uuid.UUID // zero: a random one
+	Hours   int32     // 0 keeps none
+	Headers map[string]string
+	Body    []byte
+}
+
+// Event is one thing for a pool.
 type Event struct {
 	Pool     PoolRef
-	DedupID  string // empty: never a duplicate
-	Prompt   string
-	Priority int
-	Labels   map[string]string
+	DedupID  string // taken once per pool; empty: never a duplicate
+	Key      string // empty: always a new session
+	Prompt   string // of a new session
+	Followup string // for the living session of Key; empty: Prompt
+	// Why a prompt cannot be used; empty: it can. Only the one that is needed fails the event.
+	PromptReason, FollowupReason string
+	Priority                     int
+	Labels                       map[string]string
+	Trigger                      Trigger
+	Log                          Log
+	// Slots above 0 is the size of the pool: a new session is then stored only if the waiting
+	// and the running ones leave one free, else the outcome is missed.
+	Slots int
+}
+
+type Outcome string
+
+const (
+	OutcomeStarted  Outcome = "started"
+	OutcomeSent     Outcome = "sent"
+	OutcomeFiltered Outcome = "filtered"
+	OutcomeMissed   Outcome = "missed"
+	OutcomeFailed   Outcome = "failed"
+)
+
+type Stored struct {
+	Outcome   Outcome
+	Duplicate bool
+	Session   SessionRef // set also before the object exists
+	Item      Item       // of a new session
+	Message   Message    // of a living one
+	Log       uuid.UUID  // zero if no entry is kept
+}
+
+// Session is the row of a Session object.
+type Session struct {
+	Ref            SessionRef
+	UID, Pool, Key string
+	Trigger        *Trigger
+	Unread         int
+	Ended          bool
+	Reason         string // of the end: idle, stopped, removed, failed or that of Drop
+}
+
+type TriggerEntry struct {
+	ID                                   uuid.UUID
+	Trigger                              Trigger
+	Namespace, Pool, Session, SessionUID string
+	Outcome                              Outcome
+	Reason                               string
+	Run                                  int32
+	EraseAt                              time.Time
+	Headers                              map[string]string // GetTrigger only
+	Body                                 []byte            // GetTrigger only
+}
+
+// TriggerCursor names an entry in the order of the list.
+type TriggerCursor struct {
+	At time.Time
+	ID uuid.UUID
+}
+
+// TriggerFilter: zero fields do not filter.
+type TriggerFilter struct {
+	Namespaces                              []string  // the served ones
+	Pools                                   []PoolRef // those of a pool token; nil: all
+	Namespace, Kind, Name, Pool, SessionUID string
+	Run                                     int32
+	Outcome                                 Outcome
+	Since, Until                            time.Time // Since <= at < Until
+	After                                   TriggerCursor
+	Limit                                   int
 }
 
 type Item struct {
@@ -108,8 +194,9 @@ type Message struct {
 	TurnID    string
 	CreatedAt time.Time
 	Reason    string // why the wrapper refused it; it counts as delivered then
-	Attempts  int    // deliveries claude dropped
-	SentRun   int32  // the run it was last sent to, 0 if it did not arrive
+	Trigger   *Trigger
+	Attempts  int   // deliveries claude dropped
+	SentRun   int32 // the run it was last sent to, 0 if it did not arrive
 }
 
 // WireID is the message id the wrapper gets; it changes after a drop, as the wrapper takes an
@@ -122,9 +209,27 @@ func (m Message) WireID() string {
 }
 
 type Queue interface {
-	// Enqueue returns false and the first item for a DedupID already seen in the pool.
-	Enqueue(ctx context.Context, e Event) (Item, bool, error)
-	EnqueueSession(ctx context.Context, s SessionRef, p PoolRef, priority int) (Item, error)
+	// Store takes an event for a pool.
+	Store(ctx context.Context, e Event) (Stored, error)
+	// EnqueueSession queues a Session object once and makes or completes its row.
+	EnqueueSession(ctx context.Context, s SessionRef, uid string, p PoolRef, priority int, t Trigger, l Log) (Item, error)
+	// Session returns the living one of the name, else the last that ended, else ErrNotFound.
+	Session(ctx context.Context, s SessionRef) (Session, error)
+	// End marks it ended for good. Repeated it does nothing; the first reason stays.
+	End(ctx context.Context, s SessionRef, uid, reason string) error
+	// EndIdle marks it ended unless a message waits, and reports whether it is ended now.
+	EndIdle(ctx context.Context, s SessionRef, uid string) (bool, error)
+	// Revive takes the mark of EndIdle back, and no other.
+	Revive(ctx context.Context, s SessionRef, uid string) error
+	// LogTrigger writes an entry for an event that started nothing. An id that is there stays
+	// as it is.
+	LogTrigger(ctx context.Context, e TriggerEntry, l Log) error
+	// ListTriggers returns the entries that still have time, the newest first, without headers
+	// and body.
+	ListTriggers(ctx context.Context, f TriggerFilter) ([]TriggerEntry, error)
+	GetTrigger(ctx context.Context, id uuid.UUID) (TriggerEntry, error)
+	// EraseTriggers removes those whose time is over.
+	EraseTriggers(ctx context.Context) error
 	// Finished is to be read before deciding that a resume is due, and handed to EnqueueResume.
 	Finished(ctx context.Context, s SessionRef) (int, error)
 	// EnqueueResume returns the open resume of the session, or queues one. It queues none, and
@@ -141,7 +246,9 @@ type Queue interface {
 	MoveFirst(ctx context.Context, itemID uuid.UUID) error
 	Remove(ctx context.Context, itemID uuid.UUID) error
 	Counts(ctx context.Context, p PoolRef) (queued, running int, err error)
-	AddMessage(ctx context.Context, s SessionRef, dedupID, text string, lane Lane) (Message, bool, error)
+	// AddMessage stores for the living Session, else ErrNotFound; an id taken before is a
+	// duplicate also after the end.
+	AddMessage(ctx context.Context, s SessionRef, dedupID, text string, lane Lane, t Trigger, l Log) (Stored, error)
 	// AddFirst is AddMessage ahead of every message of the session.
 	AddFirst(ctx context.Context, s SessionRef, dedupID, text string) error
 	// Pending returns undelivered messages in arrival order, both lanes.

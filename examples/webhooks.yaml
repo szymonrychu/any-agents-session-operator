@@ -1,0 +1,146 @@
+# Sessions started by events (docs/triggers.md, "Webhook"), on top of quickstart.yaml: GitHub,
+# GitLab, Grafana and a trading server. Set the wrapper image as in quickstart.yaml.
+#
+# Keep the Webhooks you need. Each login is in a Secret of the Session namespace; make it with a
+# long random value and give the same value to the sender:
+#
+#   github-webhook (key secret), gitlab-webhook (key token), grafana-webhook (key token),
+#   trading-webhook (key secret)
+#
+# The chart needs:
+#
+#   webhook:
+#     enabled: true
+#     publicURL: https://hooks.example.com     # and ingress, httpRoute or gateway
+#   networkPolicy:
+#     enabled: true
+#     webhookIngressFrom: []                   # your senders or proxies; empty admits nobody
+#
+# The address of each is in status.url: kubectl get wh. Text of an event goes into the prompt as
+# it is: keep your own words first, and give the Agent only what it needs.
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: events
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.7.0
+  # An idle Session holds its slot in the pool.
+  idleTimeout: 5m
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata:
+  name: events
+spec:
+  agentRef: events
+  maxSessions: 1
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: github-issues
+spec:
+  poolRef: events
+  path: github-issues
+  auth:
+    hmac:
+      secretKeyRef: {name: github-webhook, key: secret}
+  filter: >-
+    header["x-github-event"] == "issues" && body.action == "opened"
+    && body.issue.labels.exists(l, l.name == "agent")
+  startPrompt: |
+    Issue #{{ .body.issue.number }} in {{ .body.repository.full_name }} was opened.
+    {{ .body.issue.title }}
+    {{ .body.issue.body }}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: github-pull-requests
+spec:
+  poolRef: events
+  path: github-pull-requests
+  auth:
+    hmac:
+      secretKeyRef: {name: github-webhook, key: secret}
+  filter: >-
+    header["x-github-event"] == "pull_request" && body.action in ["opened", "synchronize"]
+  startPrompt: |
+    Review pull request #{{ .body.pull_request.number }} in {{ .body.repository.full_name }}.
+    {{ .body.pull_request.title }}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: gitlab-issues
+spec:
+  poolRef: events
+  path: gitlab-issues
+  auth:
+    token:
+      header: X-Gitlab-Token
+      secretKeyRef: {name: gitlab-webhook, key: token}
+  filter: >-
+    body.object_kind == "issue" && body.object_attributes.action == "open"
+  startPrompt: |
+    Issue #{{ .body.object_attributes.iid }} in {{ .body.project.path_with_namespace }} was opened.
+    {{ .body.object_attributes.title }}
+    {{ .body.object_attributes.description }}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: gitlab-merge-requests
+spec:
+  poolRef: events
+  path: gitlab-merge-requests
+  auth:
+    token:
+      header: X-Gitlab-Token
+      secretKeyRef: {name: gitlab-webhook, key: token}
+  filter: >-
+    body.object_kind == "merge_request" && body.object_attributes.action == "open"
+  startPrompt: |
+    Review merge request !{{ .body.object_attributes.iid }} in {{ .body.project.path_with_namespace }}.
+    {{ .body.object_attributes.title }}
+    {{ .body.object_attributes.description }}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: grafana-alerts
+spec:
+  poolRef: events
+  path: grafana-alerts
+  auth:
+    token:
+      secretKeyRef: {name: grafana-webhook, key: token}
+  filter: >-
+    body.status == "firing"
+  # Alerts that come while the Session lives go to it.
+  reuse: true
+  startPrompt: |
+    Look into this Grafana alert: {{ .body.title }}
+    {{ json .body.alerts }}
+  followupPrompt: |
+    Another alert fired: {{ .body.title }}
+    {{ json .body.alerts }}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Webhook
+metadata:
+  name: trading
+spec:
+  poolRef: events
+  path: trading
+  auth:
+    hmac:
+      header: X-Signature-256
+      secretKeyRef: {name: trading-webhook, key: secret}
+  filter: >-
+    body.tier == 1
+  startPrompt: |
+    A price alert of tier 1 fired for {{ .body.ticker }}. Check the position and the plan.
+    {{ json .body }}

@@ -45,6 +45,7 @@ var (
 	errNotReady   = errors.New("not_ready")
 	errNotStarted = errors.New("not_started")
 	errStarted    = errors.New("already_started")
+	errBusy       = errors.New("busy")
 )
 
 // message is one accepted message id. done is closed once it was typed or failed, settled once
@@ -80,6 +81,7 @@ type Runtime struct {
 	dir      string // the --settings file
 	dead     chan struct{}
 	deadOnce sync.Once
+	closing  chan struct{} // closed by POST /v1/close
 
 	mu       sync.Mutex // decides what is accepted, atomically with exiting
 	sess     *session.Session
@@ -124,7 +126,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	return &Runtime{
 		cfg: cfg, hooks: srv, redactor: redact.FromEnv(cfg.Env), broker: newBroker(ringEvents, ringBytes),
-		dir: dir, dead: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
+		dir: dir, dead: make(chan struct{}), closing: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
 	}, nil
 }
@@ -144,14 +146,12 @@ func (r *Runtime) Close() {
 	_ = os.RemoveAll(r.dir)
 }
 
-// Run serves the session until ctx ends, a timeout passes or claude dies, then closes it within
+// Run serves the session until ctx ends, it is closed, the start timeout passes or claude dies, then closes it within
 // the grace period and returns the process exit code.
 func (r *Runtime) Run(ctx context.Context) int {
 	tick := maxIdleTick
-	for _, timeout := range []time.Duration{r.cfg.IdleTimeout, r.cfg.StartTimeout} {
-		if timeout > 0 {
-			tick = min(tick, max(timeout/10, time.Millisecond))
-		}
+	if r.cfg.StartTimeout > 0 {
+		tick = min(tick, max(r.cfg.StartTimeout/10, time.Millisecond))
 	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
@@ -162,6 +162,8 @@ func (r *Runtime) Run(ctx context.Context) int {
 			reason = "signal"
 		case <-r.dead:
 			reason = "failed"
+		case <-r.closing:
+			reason = "idle_timeout"
 		case <-ticker.C:
 			reason = r.expired()
 		}
@@ -228,22 +230,48 @@ func (r *Runtime) outcome(reason string, interrupted bool) (int, string) {
 	return 0, reason
 }
 
-// expired marks the runtime exiting when its timeout passed and names it, else "".
+// expired marks the runtime exiting when no start came in time and names it, else "".
 func (r *Runtime) expired() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.sess != nil && (r.sess.State() == session.StateBusy || r.sess.Background(r.cfg.BackgroundMax) > 0) {
-		r.activity = time.Now()
-	}
-	timeout, reason := r.cfg.IdleTimeout, "idle_timeout"
-	if r.sess == nil {
-		timeout, reason = r.cfg.StartTimeout, "start_timeout"
-	}
-	if timeout <= 0 || r.inflight > 0 || (r.sess != nil && !closed(r.booted)) || time.Since(r.activity) < timeout {
+	r.idleLocked() // what runs now counts as activity, also once it ended
+	if r.sess != nil || r.cfg.StartTimeout <= 0 || time.Since(r.activity) < r.cfg.StartTimeout {
 		return ""
 	}
 	r.exiting = true
-	return reason
+	return "start_timeout"
+}
+
+// idleLocked says for how long nothing has run; busy while a turn, a delivery, the boot or
+// background work does. r.mu is held.
+func (r *Runtime) idleLocked() (idle time.Duration, busy bool) {
+	if r.sess == nil {
+		return 0, false
+	}
+	if r.inflight > 0 || !closed(r.booted) || r.sess.State() == session.StateBusy ||
+		r.sess.Background(r.cfg.BackgroundMax) > 0 {
+		r.activity = time.Now()
+		return 0, true
+	}
+	return time.Since(r.activity), false
+}
+
+// closeIdle ends the run unless something runs; no message is accepted from then on.
+func (r *Runtime) closeIdle() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sess == nil {
+		return errNotStarted
+	}
+	if r.exiting {
+		return nil
+	}
+	if _, busy := r.idleLocked(); busy {
+		return errBusy
+	}
+	r.exiting = true
+	close(r.closing)
+	return nil
 }
 
 func closed(c <-chan struct{}) bool {
@@ -610,13 +638,15 @@ type status struct {
 	LastSeq         uint64    `json:"last_seq"`
 	ReadyOnce       bool      `json:"ready_once"`
 	TranscriptBytes int64     `json:"transcript_bytes"`
+	IdleMS          int64     `json:"idle_ms"`
 }
 
 func (r *Runtime) status() status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	idle, _ := r.idleLocked()
 	s := status{State: "waiting", ClaudeSessionID: r.uploaded, LastActivity: r.activity.UTC(),
-		RunID: r.cfg.RunID, LastSeq: r.broker.lastSeq(), ReadyOnce: r.ready}
+		RunID: r.cfg.RunID, LastSeq: r.broker.lastSeq(), ReadyOnce: r.ready, IdleMS: idle.Milliseconds()}
 	if r.sess != nil {
 		s.ClaudeSessionID, s.TurnID = r.sess.ClaudeSessionID(), r.sess.TurnID()
 		s.Background = r.sess.Background(r.cfg.BackgroundMax)

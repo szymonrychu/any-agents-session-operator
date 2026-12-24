@@ -1,0 +1,5 @@
+{"id":"8f0e","ticker":"QQQ_US_EQ","kind":"price","purpose":"entry","direction":"above",
+ "threshold":500,"price":501.2,"target":"trader","fired_at":"2026-12-24T15:00:00Z","tier":1,
+ "stale_after":"2026-12-24T15:30:00Z","session":"open",
+ "position":{"qty":1,"price":480,"value_pln":1900},
+ "plan":{"id":7,"invalidation_price":470,"review_on":"2027-01-05"}}

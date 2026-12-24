@@ -35,7 +35,15 @@ func (q *Postgres) Active(ctx context.Context) ([]Item, error) {
 func (q *Postgres) Bind(ctx context.Context, s SessionRef, run int32) (bool, error) {
 	tag, err := q.db.Exec(ctx, `UPDATE items SET run = $3 WHERE session_ns = $1 AND session_name = $2
 		AND state = 'claimed' AND run IN (0, $3)`, s.Namespace, s.Name, run)
-	return tag.RowsAffected() > 0, err
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	// The entry of what started the Session learns its first run.
+	// Only of the newest row: one of the name that was removed before it ran has no run.
+	_, err = q.db.Exec(ctx, `UPDATE triggers t SET session_uid = s.uid, run = $3 FROM
+		(SELECT uid, log FROM sessions WHERE ns = $1 AND name = $2`+lastFirst+`) s
+		WHERE t.id = s.log AND t.run = 0`, s.Namespace, s.Name, run)
+	return true, err
 }
 
 // ReleaseRun finishes the item run holds; repeated, it leaves the slot of a later run alone.
@@ -63,47 +71,32 @@ func (q *Postgres) PendingSessions(ctx context.Context) ([]SessionRef, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[SessionRef])
 }
 
-// Resumes reports whether the session has pending messages that start it again. When its last
-// run could not start, or what it waited for was removed, they must be newer than that: all
-// times are the database's.
-func (q *Postgres) Resumes(ctx context.Context, s SessionRef, startFailed bool) (bool, error) {
-	var out bool
-	err := q.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM messages
-		WHERE session_ns = $1 AND session_name = $2 AND state = 'pending' AND created_at > coalesce((
-			SELECT finished_at FROM (
-				SELECT state, finished_at FROM items
-				WHERE session_ns = $1 AND session_name = $2 AND state IN ('done', 'removed')
-				ORDER BY finished_at DESC LIMIT 1) last
-			WHERE $3 OR state = 'removed'), '-infinity'))`, s.Namespace, s.Name, startFailed).Scan(&out)
-	return out, err
-}
-
 // Reject takes a message the wrapper will never accept out of the way, with the reason.
 func (q *Postgres) Reject(ctx context.Context, messageID uuid.UUID, reason string) error {
-	_, err := q.db.Exec(ctx, `UPDATE messages SET state = 'delivered', reason = $2
-		WHERE id = $1 AND state = 'pending'`, messageID, reason)
+	_, err := q.db.Exec(ctx, `WITH m AS (UPDATE messages SET state = 'delivered', reason = $2
+			WHERE id = $1 AND state = 'pending' RETURNING log)
+		UPDATE triggers t SET outcome = 'failed', reason = $2 FROM m WHERE t.id = m.log`, messageID, reason)
 	return err
 }
 
-// Drop removes an item that can never start, and says why.
+// Drop removes an item that can never start, ends its Session and says why.
 func (q *Postgres) Drop(ctx context.Context, itemID uuid.UUID, reason string) error {
-	_, err := q.db.Exec(ctx, `UPDATE items SET state = 'removed', reason = $2
-		WHERE id = $1 AND state IN ('queued', 'claimed')`, itemID, reason)
-	return err
-}
-
-// Removed reports whether the last thing the session waited for was removed from the queue.
-func (q *Postgres) Removed(ctx context.Context, s SessionRef) (bool, error) {
-	var out bool
-	err := q.db.QueryRow(ctx, `SELECT coalesce((SELECT state = 'removed' FROM items
-		WHERE session_ns = $1 AND session_name = $2 AND state IN ('done', 'removed')
-		ORDER BY finished_at DESC LIMIT 1), false)`, s.Namespace, s.Name).Scan(&out)
-	return out, err
+	return q.locked(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE items SET state = 'removed', reason = $2
+			WHERE id = $1 AND state IN ('queued', 'claimed')`, itemID, reason)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return endItem(ctx, tx, itemID, reason)
+	})
 }
 
 // Sending records that a message is about to go to run, or with run 0 that it did not arrive.
 func (q *Postgres) Sending(ctx context.Context, messageID uuid.UUID, run int32) error {
-	_, err := q.db.Exec(ctx, `UPDATE messages SET sent_run = $2 WHERE id = $1 AND state = 'pending'`, messageID, run)
+	_, err := q.db.Exec(ctx, `WITH m AS (UPDATE messages SET sent_run = $2 WHERE id = $1 AND state = 'pending'
+			RETURNING log, session)
+		UPDATE triggers t SET run = $2, session_uid = s.uid FROM m JOIN sessions s ON s.id = m.session
+		WHERE t.id = m.log AND $2 > 0`, messageID, run)
 	return err
 }
 
@@ -126,17 +119,29 @@ func (q *Postgres) Redeliver(ctx context.Context, messageID uuid.UUID, attempt i
 }
 
 func (q *Postgres) requeue(ctx context.Context, messageID uuid.UUID, attempt, limit int) error {
-	_, err := q.db.Exec(ctx, `UPDATE messages SET
+	_, err := q.db.Exec(ctx, `WITH m AS (UPDATE messages SET
 		state = CASE WHEN attempts + 1 < $3 THEN 'pending' ELSE 'delivered' END,
 		reason = CASE WHEN attempts + 1 < $3 THEN '' ELSE 'dropped' END,
 		turn_id = '', sent_run = 0, attempts = attempts + 1
-		WHERE id = $1 AND attempts = $2 AND state IN ('pending', 'delivered') AND reason = ''`, messageID, attempt, limit)
+		WHERE id = $1 AND attempts = $2 AND state IN ('pending', 'delivered') AND reason = '' RETURNING log, reason)
+		UPDATE triggers t SET outcome = 'failed', reason = m.reason FROM m WHERE t.id = m.log AND m.reason = 'dropped'`,
+		messageID, attempt, limit)
 	return err
 }
 
-// Purge drops the finished items no session refers to any more, once older than keep.
+// Purge drops what only held ids, once older than keep: forgotten Sessions with their items,
+// messages and ids, and the ids of missed events.
 func (q *Postgres) Purge(ctx context.Context, keep time.Duration) error {
-	_, err := q.db.Exec(ctx, `DELETE FROM items WHERE state IN ('done', 'removed') AND session_name = ''
-		AND finished_at <= now() - make_interval(secs => $1)`, keep.Seconds())
-	return err
+	for _, sql := range []string{
+		`DELETE FROM sessions WHERE forgotten AND ended_at <= now() - make_interval(secs => $1)`,
+		`DELETE FROM pool_ids WHERE session IS NULL AND created_at <= now() - make_interval(secs => $1)`,
+		// Items a copy of the version before wrote.
+		`DELETE FROM items WHERE state IN ('done', 'removed') AND session_name = '' AND session IS NULL
+			AND finished_at <= now() - make_interval(secs => $1)`,
+	} {
+		if _, err := q.db.Exec(ctx, sql, keep.Seconds()); err != nil {
+			return err
+		}
+	}
+	return nil
 }

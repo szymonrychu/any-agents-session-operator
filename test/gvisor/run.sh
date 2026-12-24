@@ -68,7 +68,7 @@ is 'no command: reason' "$(cat "$tmp/reason")" '*failed to load /not/there*'
 # The real wrapper in its PTY with the fake claude: SIGTERM during a turn, the stop message is answered.
 create "${open[@]}" -w /work --tmpfs /work:mode=1777 -v "$bin:/bin-test:ro" -p 127.0.0.1::8080 \
   -e HOME=/work -e CLAUDE_CONFIG_DIR=/work/.claude -e WRAPPER_WORKDIR=/work -e WRAPPER_CLAUDE_BIN=/bin-test/claude \
-  -e WRAPPER_PROTOCOL=3 -e WRAPPER_RUN_ID=r1 -e WRAPPER_STOP_GRACE=30s -e WRAPPER_STOP_MESSAGE='hand over' \
+  -e WRAPPER_PROTOCOL=4 -e WRAPPER_RUN_ID=r1 -e WRAPPER_STOP_GRACE=30s -e WRAPPER_STOP_MESSAGE='hand over' \
   -e 'FAKE_CLAUDE_SCENARIO={"turns":[{"match":"long","steps":[{"sleep":3},{"text":"long done"}]}]}' -- /bin-test/wrapper
 docker start "$name" >/dev/null
 api=http://$(docker port "$name" 8080)/v1

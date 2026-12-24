@@ -2,6 +2,7 @@ package worker_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
@@ -38,7 +40,7 @@ func TestEventsRunOneAfterTheOther(t *testing.T) {
 		return queued == 1 && running == 1
 	})
 	w.eventually("both", func() bool {
-		return w.session(name(one)).Phase == v1alpha1.PhaseFinished && w.session(name(two)).Phase == v1alpha1.PhaseFinished
+		return w.over(name(one)) && w.over(name(two))
 	})
 	if !slices.Equal(w.done(name(one)), []string{"one"}) || !slices.Equal(w.done(name(two)), []string{"two"}) {
 		t.Errorf("processed %v %v", w.done(name(one)), w.done(name(two)))
@@ -52,9 +54,6 @@ func TestEventsRunOneAfterTheOther(t *testing.T) {
 	types, transcript, _ := w.archive.saved(name(one))
 	if !slices.Contains(types, "turn.completed") || !slices.Contains(types, "run.closing") || transcript != "one\n" {
 		t.Errorf("saved %v %q", types, transcript)
-	}
-	if got := w.session(name(one)); got.ClaudeSessionID == "" || got.LastActivity == nil {
-		t.Errorf("%+v", got)
 	}
 	w.eventually("empty counts", func() bool {
 		queued, running := w.poolStatus("p")
@@ -72,7 +71,7 @@ func TestAPoolNeverExceedsItsSize(t *testing.T) {
 	}
 	w.operate()
 	w.eventually("all four", func() bool {
-		return !slices.ContainsFunc(items, func(i queue.Item) bool { return w.session(name(i)).Phase != v1alpha1.PhaseFinished })
+		return !slices.ContainsFunc(items, func(i queue.Item) bool { return !w.over(name(i)) })
 	})
 	if peak, jobs, _ := w.ran(); peak != 2 || len(jobs) != 4 {
 		t.Errorf("peak %d, jobs %v", peak, jobs)
@@ -93,7 +92,7 @@ func TestCrashBetweenClaimAndCreate(t *testing.T) {
 		must(t, err)
 	}
 	w.operate()
-	w.eventually("the session", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseFinished })
+	w.eventually("the session", func() bool { return w.over(name(one)) })
 	if _, jobs, _ := w.ran(); !slices.Equal(w.done(name(one)), []string{"one"}) || len(jobs) != 1 {
 		t.Errorf("processed %v, jobs %v", w.done(name(one)), jobs)
 	}
@@ -105,7 +104,7 @@ func TestCrashBetweenClaimAndCreate(t *testing.T) {
 
 func TestRestartKeepsTheRunningSession(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	p := w.pool("p", 1)
 	one := w.enqueue(p, "one")
 	stop := w.operate()
@@ -157,54 +156,14 @@ func TestARunThatCannotStartFreesItsSlot(t *testing.T) {
 	}
 }
 
-func TestAMessageRacingTheExitRunsOnce(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.idle = time.Hour
-	p := w.pool("p", 1)
-	one := w.enqueue(p, "one")
-	w.operate()
-	w.eventually("the first turn", func() bool { return len(w.done(name(one))) == 1 })
-	w.eventually("running", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseRunning })
-
-	first := w.pod(name(one))
-	first.mu.Lock()
-	first.exitOnNextIn = true
-	first.mu.Unlock()
-	w.send(name(one), "m1", "raced")
-	w.send(name(one), "m2", "/exit")
-	w.send(name(one), "m3", "after")
-
-	w.eventually("the resumed run", func() bool { return len(w.done(name(one))) == 3 })
-	time.Sleep(500 * time.Millisecond)
-	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "raced", "after"}) {
-		t.Errorf("processed %v", got)
-	}
-	claude := w.session(name(one)).ClaudeSessionID
-	_, _, starts := w.ran()
-	if got := starts[name(one)]; !slices.Equal(got, []string{"|", "|" + claude}) {
-		t.Errorf("starts %v", got)
-	}
-	w.eventually("the history", func() bool {
-		_, transcript, _ := w.archive.saved(name(one))
-		return transcript == "one\nraced\nafter\n"
-	})
-	refused, created, err := w.queue.AddMessage(context.Background(),
-		queue.SessionRef{Namespace: w.ns, Name: name(one)}, "m2", "/exit", queue.LaneRegular)
-	must(t, err)
-	if created || refused.State != queue.MessageDelivered || refused.Reason != "blocked_command" {
-		t.Errorf("%+v", refused)
-	}
-	w.clean()
-}
-
 func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	w := newWorld(t)
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("stays"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	short := w.pool("short", 1, func(p *v1alpha1.SessionPool) {
-		p.Spec.TTLAfterLastActivity.Duration = 2 * time.Second
 		p.Spec.HistoryHours = ptr.To[int32](0) // with history the events of a run outlive it
 		p.Spec.Mounts = []v1alpha1.Mount{{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{Size: resource.MustParse("1Gi")}}}
 	})
-	long := w.pool("long", 1)
+	long := w.pool("long", 1, func(p *v1alpha1.SessionPool) { p.Spec.AgentRef = "stays" })
 	kept, gone := w.enqueue(long, "kept"), w.enqueue(short, "gone")
 	// Someone's volume that claims to be the Session's.
 	foreign := &corev1.PersistentVolumeClaim{ObjectMeta: w.meta("foreign"), Spec: corev1.PersistentVolumeClaimSpec{
@@ -215,13 +174,24 @@ func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	w.create(foreign)
 	w.operate()
 
-	w.eventually("the finished run", func() bool { return len(w.done(name(gone))) == 1 })
+	var uid string
+	w.eventually("the finished run", func() bool {
+		var s v1alpha1.Session
+		if w.get(name(gone), &s) == nil {
+			uid = string(s.UID)
+		}
+		return len(w.done(name(gone))) == 1 && uid != ""
+	})
 	w.eventually("the cleanup", func() bool {
 		err := w.get(name(gone), &v1alpha1.Session{})
 		return apierrors.IsNotFound(err)
 	})
-	if _, transcript, keys := w.archive.saved(name(gone)); keys != 0 || transcript != "" {
-		t.Errorf("history stays: %d %q", keys, transcript)
+	k := archive.SessionKey{Namespace: w.ns, Name: name(gone), UID: uid}
+	if _, _, err := w.archive.Transcript(context.Background(), k); !errors.Is(err, archive.ErrNotFound) {
+		t.Errorf("the transcript stays: %v", err)
+	}
+	if len(w.eventsOf(name(gone))) != 0 {
+		t.Errorf("events stay: %v", w.eventsOf(name(gone)))
 	}
 	var pvc corev1.PersistentVolumeClaim
 	must(t, w.get(name(gone)+".work", &pvc))
@@ -237,8 +207,8 @@ func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	}
 	must(t, w.get(name(kept), &v1alpha1.Session{}))
 	// The redelivery of its event does not run it again.
-	if _, created, err := w.queue.Enqueue(context.Background(), queue.Event{Pool: short, Prompt: "gone", DedupID: "gone"}); err != nil || created {
-		t.Errorf("redelivery: created=%v %v", created, err)
+	if out, err := w.queue.Store(context.Background(), queue.Event{Pool: short, Prompt: "gone", DedupID: "gone"}); err != nil || !out.Duplicate {
+		t.Errorf("redelivery: %+v %v", out, err)
 	}
 }
 
@@ -256,15 +226,18 @@ func TestEventsAreSavedDuringATurn(t *testing.T) {
 	}
 }
 
-// Removing what a Session created by hand waits for ends the wait; a newer message revives it.
+// Removing what a Session created by hand waits for ends it.
 func TestRemovingAQueuedItemFinishesItsSession(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	p := w.pool("p", 1)
 	blocker := w.enqueue(p, "blocker")
 	w.operate()
 	w.eventually("the blocker", func() bool { return len(w.done(name(blocker))) == 1 })
-	w.create(&v1alpha1.Session{ObjectMeta: w.meta("hand"), Spec: v1alpha1.SessionSpec{AgentRef: "a", PoolRef: "p", Prompt: "by hand"}})
+	// Held, so that what its status says can be read before it is deleted.
+	hand := &v1alpha1.Session{ObjectMeta: w.meta("hand"), Spec: v1alpha1.SessionSpec{AgentRef: "a", PoolRef: "p", Prompt: "by hand"}}
+	hand.Finalizers = []string{"test/hold"}
+	w.create(hand)
 	remove := func() {
 		var id queue.Item
 		w.eventually("the queued item", func() bool {
@@ -286,27 +259,20 @@ func TestRemovingAQueuedItemFinishesItsSession(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 
-	// A removed resume stays removed: the messages before the removal wait for a newer one.
-	w.send("hand", "m1", "first")
-	remove()
-	time.Sleep(time.Second)
-	items, err := w.queue.Active(context.Background())
-	must(t, err)
-	if len(items) != 1 {
-		t.Fatalf("the removed item came back: %+v", items)
+	// A removed Session has ended: it takes no message.
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: "hand"}, "m1", "first",
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("a message to a removed Session: %v", err)
 	}
-	w.send("hand", "m2", "second")
-	w.pod(name(blocker)).exit()
-	w.eventually("the revived session", func() bool {
-		return slices.Equal(w.done("hand"), []string{"by hand", "first", "second"})
-	})
 }
 
 // A slash command leaves no marker in the transcript: one that may have reached a pod is not
 // sent to the next one.
 func TestACommandOfUnknownFateIsNotRepeated(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
+	w.options = func(o *worker.Options) { o.ContinueBackoff = 100 * time.Millisecond }
 	p := w.pool("p", 1)
 	one := w.enqueue(p, "one")
 	w.operate()
@@ -324,8 +290,10 @@ func TestACommandOfUnknownFateIsNotRepeated(t *testing.T) {
 	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "/compact"}) {
 		t.Errorf("processed %v", got)
 	}
-	if _, jobs, _ := w.ran(); len(jobs) != 1 {
-		t.Errorf("a run for nothing: %v", jobs)
+	w.eventually("the continued run", func() bool { return w.session(name(one)).Run == 2 })
+	time.Sleep(500 * time.Millisecond)
+	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "/compact"}) {
+		t.Errorf("repeated: %v", got)
 	}
 }
 
@@ -356,24 +324,24 @@ func TestFailedStartsBackOffAndStop(t *testing.T) {
 	w.send(name(one), "m", "hi")
 	begun := time.Now()
 	w.operate()
-	w.eventually("three runs", func() bool {
-		s := w.session(name(one))
-		return s.StartFailures == 3 && s.Phase == v1alpha1.PhaseFailed
-	})
+	w.eventually("three runs", func() bool { return w.over(name(one)) })
 	if took := time.Since(begun); took < 3*time.Second {
 		t.Errorf("three runs in %s: no backoff", took)
 	}
-	time.Sleep(5 * time.Second)
-	if _, jobs, starts := w.ran(); len(jobs) != 3 || !slices.Equal(starts[name(one)][:2], []string{"|", "|"}) {
+	time.Sleep(time.Second)
+	if _, jobs, starts := w.ran(); len(jobs) != 3 || len(w.runsOf(name(one))) != 3 || !slices.Equal(starts[name(one)][:2], []string{"|", "|"}) {
 		t.Errorf("jobs %v, starts %v", jobs, starts)
 	}
-	w.send(name(one), "m2", "again")
-	w.eventually("a newer message", func() bool { return w.session(name(one)).Run == 4 })
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: name(one)}, "m2", "again",
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("a message to a Session that was given up: %v", err)
+	}
 }
 
 func TestAMessageLostInACrashRunsAgain(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) { o.ContinueBackoff = 100 * time.Millisecond }
 	p := w.pool("p", 1)
 	one := w.enqueue(p, "one")
@@ -392,7 +360,7 @@ func TestAMessageLostInACrashRunsAgain(t *testing.T) {
 // The last transcript is not given up on because one read and one upload failed.
 func TestTheFinalTranscriptIsRetried(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	p := w.pool("p", 1)
 	one := w.enqueue(p, "one")
 	w.operate()
@@ -409,24 +377,23 @@ func TestTheFinalTranscriptIsRetried(t *testing.T) {
 	w.pod(name(one)).exit()
 	w.eventually("the saved history", func() bool {
 		_, transcript, _ := w.archive.saved(name(one))
-		s := w.session(name(one))
-		return transcript == "one\ntwo\n" && s.Phase == v1alpha1.PhaseFinished &&
-			!meta.IsStatusConditionFalse(s.Conditions, "TranscriptSaved")
+		// The run is recorded, and the Session deleted, only once the last history is saved.
+		return transcript == "one\ntwo\n" && w.over(name(one))
 	})
 }
 
 func TestAPodThatBreaksTheProtocolIsGivenUp(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	p := w.pool("p", 1)
 	one := w.enqueue(p, "one")
 	w.operate()
 	w.eventually("running", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseRunning && len(w.done(name(one))) == 1 })
 	w.pod(name(one)).violate()
-	w.eventually("given up", func() bool {
-		s := w.session(name(one))
-		return s.Phase == v1alpha1.PhaseFailed && strings.Contains(s.Message, "protocol violation") && w.claimed() == 0
-	})
+	w.eventually("given up", func() bool { return w.over(name(one)) && w.claimed() == 0 })
+	if got := w.runsOf(name(one))[0]; got.Reason != "aborted" || !strings.Contains(got.Message, "protocol violation") {
+		t.Errorf("%+v", got)
+	}
 	if _, jobs, _ := w.ran(); len(jobs) != 1 {
 		t.Errorf("jobs %v", jobs)
 	}

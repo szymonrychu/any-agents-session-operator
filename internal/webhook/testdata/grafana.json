@@ -1,0 +1,8 @@
+{"receiver":"My Super Webhook","status":"firing","orgId":1,
+ "alerts":[{"status":"firing",
+   "labels":{"alertname":"High memory usage","team":"blue","zone":"us-1"},
+   "annotations":{"summary":"This alert was triggered for zone us-1"},
+   "startsAt":"2021-10-12T09:51:03.157076+02:00","endsAt":"0001-01-01T00:00:00Z",
+   "fingerprint":"c6eadffa33fcdf37","values":{"B":44.23943737541908,"C":1}}],
+ "groupLabels":{},"commonLabels":{"team":"blue"},"commonAnnotations":{},
+ "groupKey":"{}:{}","truncatedAlerts":0,"title":"[FIRING:1]  (blue)","state":"alerting"}

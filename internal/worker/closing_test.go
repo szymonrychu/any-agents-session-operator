@@ -59,7 +59,7 @@ func (p *pod) writes(text string) {
 
 func TestTheEndOfAStoppedSessionIsSaved(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	stop := w.operate()
 	s, p := w.running("p")
 	p.stick()
@@ -80,13 +80,13 @@ func TestTheEndOfAStoppedSessionIsSaved(t *testing.T) {
 	close(p.changed)
 	p.changed = make(chan struct{})
 	p.mu.Unlock()
-	w.eventually("stopped", func() bool { return w.session(s).Phase == v1alpha1.PhaseFinished })
+	w.eventually("stopped", func() bool { return w.over(s) })
 	w.clean()
 }
 
 func TestNothingIsSaidSavedWhileTheArchiveRefuses(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.operate()
 	s, p := w.running("p")
 	w.archive.mu.Lock()
@@ -118,15 +118,15 @@ func TestAHandoverDoesNotResetTheRestarts(t *testing.T) {
 	w.pod(s).drain()
 	w.saved(s, 2, 1)
 	w.pod(s).drain()
-	w.eventually("given up", func() bool { return w.interruptedCondition(s) == "GivenUp" })
-	if got := w.session(s).Restarts; got != 1 {
-		t.Errorf("restarts %d", got)
+	w.eventually("given up", func() bool { return w.gone(s) })
+	if got := w.runsOf(s); len(got) != 2 || !strings.Contains(got[0].Message, "not continued after 1 restarts") {
+		t.Errorf("%+v", got)
 	}
 }
 
 func TestAClosingPodDoesNotHoldOthers(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) { o.SessionWorkers = 1 }
 	w.operate()
 	s, p := w.running("p")

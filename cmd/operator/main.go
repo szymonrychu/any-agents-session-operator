@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // the image brings no zone data of its own that a Schedule could rely on
 
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -44,7 +45,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: operator controller|api|mcp-gateway [flags]")
+		return errors.New("usage: operator controller|api|mcp-gateway|webhook [flags]")
 	}
 	switch args[0] {
 	case "controller":
@@ -53,6 +54,8 @@ func run(args []string) error {
 		return runAPI(args[1:])
 	case "mcp-gateway":
 		return runGateway(args[1:])
+	case "webhook":
+		return runWebhook(args[1:])
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
@@ -77,9 +80,8 @@ func runController(args []string) error {
 	sessionWorkers := flags.Int("session-workers", 4, "Sessions reconciled at once")
 	backoff := flags.Duration("start-backoff", 30*time.Second, "pause after a first run whose claude never got ready, doubled each time")
 	backoffMax := flags.Duration("start-backoff-max", 30*time.Minute, "longest such pause")
-	startRetries := flags.Int("start-retries", 8, "such runs in a row before only a newer message or a changed Agent tries again")
+	startRetries := flags.Int("start-retries", 8, "such runs in a row before the Session ends")
 	saveInterval := flags.Duration("save-interval", 30*time.Second, "how often the transcript of a running turn is saved")
-	defaultTTL := flags.Duration("default-ttl", 168*time.Hour, "keep a Session without a pool this long after its last activity")
 	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	retention := flags.Duration("dedup-retention", 720*time.Hour, "refuse a repeated event this long after its Session is gone")
 	if err := flags.Parse(args); err != nil {
@@ -152,7 +154,7 @@ func runController(args []string) error {
 			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
 			Gateway: gateway, GVisorImage: *gvisorImage,
 			Namespaces: namespaces, StartTimeout: *startTimeout,
-			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
+			Workers: *workers, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
 			SessionPullSecret:   *pullSecret,
 			DefaultHistoryHours: int32(*historyHours),

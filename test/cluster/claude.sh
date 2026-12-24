@@ -21,16 +21,20 @@ stty raw -echo
 echo '? for shortcuts'
 
 record() { jq -nc --arg t "$2" --arg id "msg_$RANDOM$RANDOM" "$1" >>"$transcript"; }
-# input waits for a bracketed paste and its CR; text is what was pasted, line its first line.
+# input waits for a bracketed paste and its CR; text is what was pasted, line its first line. A
+# paste followed by Ctrl-U instead (CSI 117;5u) was never submitted: the wrapper gave it up.
 # Not read -d $'\r': bash turns ICRNL on while it reads up to a delimiter.
 input() {
-  local part
-  text=
-  until [[ $text == *$'\e[201~' ]]; do
-    IFS= read -r -d '~' part || exit 0
-    text+=$part~
+  local part key='[117;5'
+  while [[ $key == '[117;5' ]]; do
+    text=
+    until [[ $text == *$'\e[201~' ]]; do
+      IFS= read -r -d '~' part || exit 0
+      text+=$part~
+    done
+    IFS= read -r -N 1 key || exit 0
+    [[ $key != $'\e' ]] || IFS= read -r -d u key || exit 0
   done
-  IFS= read -r -N 1 || exit 0
   text=${text#*$'\e[200~'}
   text=${text%$'\e[201~'}
   line=${text%%$'\n'*}

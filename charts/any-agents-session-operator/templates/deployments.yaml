@@ -3,6 +3,24 @@
 {{ include "aaso.deployment" (dict "root" $ "component" "api") }}
 ---
 {{ include "aaso.deployment" (dict "root" $ "component" "mcp-gateway") }}
+{{- if .Values.webhook.enabled }}
+---
+{{ include "aaso.deployment" (dict "root" $ "component" "webhook") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aaso.fullname" . }}-webhook
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: webhook
+spec:
+  selector:
+    {{- include "aaso.selector" . | nindent 4 }}
+    app.kubernetes.io/component: webhook
+  ports:
+    - {name: http, port: {{ .Values.webhook.port }}, targetPort: {{ .Values.webhook.port }}}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -18,20 +36,24 @@ spec:
   ports:
     # The network policy of a session pod names this port: keep targetPort the same number.
     - {name: http, port: {{ .Values.mcpGateway.port }}, targetPort: {{ .Values.mcpGateway.port }}}
+{{- $disruptable := list "mcp-gateway" "controller" "api" }}
+{{- if .Values.webhook.enabled }}{{ $disruptable = append $disruptable "webhook" }}{{ end }}
+{{- range $disruptable }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "aaso.fullname" . }}-mcp-gateway
+  name: {{ include "aaso.fullname" $ }}-{{ . }}
   labels:
-    {{- include "aaso.labels" . | nindent 4 }}
-    app.kubernetes.io/component: mcp-gateway
+    {{- include "aaso.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ . }}
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      {{- include "aaso.selector" . | nindent 6 }}
-      app.kubernetes.io/component: mcp-gateway
+      {{- include "aaso.selector" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ . }}
+{{- end }}
 {{- with .Values.mcpGateway.autoscaling }}
 {{- if .enabled }}
 ---
@@ -88,7 +110,9 @@ spec:
   ports:
     - {name: http, port: {{ .Values.mcpServer.port }}, targetPort: {{ .Values.mcpServer.port }}}
 {{- end }}
-{{- range list "controller" "api" "mcp-gateway" }}
+{{- $accounts := list "controller" "api" "mcp-gateway" }}
+{{- if .Values.webhook.enabled }}{{ $accounts = append $accounts "webhook" }}{{ end }}
+{{- range $accounts }}
 ---
 apiVersion: v1
 kind: ServiceAccount

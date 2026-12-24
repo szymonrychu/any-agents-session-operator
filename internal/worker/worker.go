@@ -1,5 +1,6 @@
 // Package worker is what the controller does beside its reconcilers: it starts Sessions from the
-// queue, delivers messages, collects what running pods report and deletes what has expired.
+// queue, delivers messages, collects what running pods report, ends idle runs and deletes what
+// ended Sessions leave.
 package worker
 
 import (
@@ -19,6 +20,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
+	"github.com/szymonrychu/any-agents-session-operator/internal/schedule"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -35,10 +37,8 @@ type Queue interface {
 	Redeliver(ctx context.Context, messageID uuid.UUID, attempt int) error
 	Purge(ctx context.Context, keep time.Duration) error
 	Drop(ctx context.Context, itemID uuid.UUID, reason string) error
-	Removed(ctx context.Context, s queue.SessionRef) (bool, error)
 	Sending(ctx context.Context, messageID uuid.UUID, run int32) error
 	Unconfirmed(ctx context.Context, messageID uuid.UUID) error
-	Resumes(ctx context.Context, s queue.SessionRef, startFailed bool) (bool, error)
 	RecordRun(ctx context.Context, r queue.Run, hours int32) error
 	KeptRuns(ctx context.Context, uid string) ([]int, error)
 	DueRuns(ctx context.Context) ([]queue.Run, error)
@@ -76,7 +76,6 @@ type Options struct {
 	SubagentTimeout time.Duration
 	// ContinueBackoff is the pause before a cut run is continued the first time.
 	ContinueBackoff time.Duration
-	DefaultTTL      time.Duration
 	// DefaultHistoryHours is how long a finished run of a Session without a pool stays
 	// readable, 0 keeps none.
 	DefaultHistoryHours int32
@@ -131,7 +130,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	sessions := &controller.SessionReconciler{
 		Client:            mgr.GetClient(),
 		Reader:            mgr.GetAPIReader(),
-		Dispatcher:        slots{o.Queue, o.Archive, mgr.GetClient()},
+		Dispatcher:        slots{o.Queue, o.Archive, mgr.GetClient(), mgr.GetAPIReader(), o.DefaultHistoryHours},
 		Transcripts:       transcripts{o.Archive},
 		Wrapper:           o.Wrapper,
 		Follower:          f,
@@ -142,6 +141,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		SessionPullSecret: o.SessionPullSecret,
 		Gateway:           o.Gateway,
 		StartTimeout:      o.StartTimeout,
+		StartRetries:      o.StartRetries,
 		Workers:           o.SessionWorkers,
 		Finalizers:        []string{cleanupFinalizer},
 		Wake:              wake,
@@ -156,6 +156,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		controller.SetupConditions(mgr, o.OperatorLabels),
 		(&controller.PoolTokens{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr),
 		setupCleanup(mgr, o),
+		schedule.Setup(mgr, o.Queue),
 		mgr.Add(manager.RunnableFunc(d.run)),
 		mgr.Add(manager.RunnableFunc(f.run)),
 	)

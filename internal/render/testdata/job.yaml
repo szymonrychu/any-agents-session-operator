@@ -110,7 +110,6 @@ spec:
         - {name: CURL_CA_BUNDLE, value: /etc/aaso-ca/ca.crt}
         - {name: CLAUDE_CODE_OAUTH_TOKEN, value: aaso-egress-placeholder}
         - {name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1"}
-        - {name: WRAPPER_IDLE_TIMEOUT, value: "${IDLE}"}
         - {name: WRAPPER_HOOK_DIR, value: /etc/aaso/hooks}
         - {name: WRAPPER_STOP_MESSAGE, value: "Wrap up."}
         - {name: WRAPPER_STOP_GRACE, value: 3m0s}

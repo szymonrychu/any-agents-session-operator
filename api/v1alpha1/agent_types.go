@@ -125,7 +125,8 @@ type AgentSpec struct {
 	TurnMax metav1.Duration `json:"turnMax,omitempty"`
 	// MaxCrashRestarts is how many times in a row the operator continues a Session by itself
 	// after a run that was cut before a turn completed; 0 never does. It waits 30s, then 2m,
-	// then 8m each time. Past it the Session is Failed until a new message.
+	// then 8m each time. Past it the Session ends. An idle run whose pod was stopped does not
+	// count.
 	// +kubebuilder:default=3
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100

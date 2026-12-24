@@ -29,8 +29,7 @@ import (
 )
 
 const (
-	maxText = 256 << 10
-	// maxBody leaves room for the JSON escaping of maxText.
+	// maxBody leaves room for the JSON escaping of session.MaxText.
 	maxBody = 2 << 20
 	// maxBodies bounds what the requests in work may declare together: a body is held in memory,
 	// several times its size while it is decoded.
@@ -59,6 +58,9 @@ type Server struct {
 	AdminTokenFile string
 	// Namespaces limits what is served; empty serves all.
 	Namespaces []string
+	// DefaultHistoryHours is how long the trigger log keeps a message for a Session without a
+	// pool, 0 not at all.
+	DefaultHistoryHours int32
 
 	Poll      time.Duration // session status and archive polling of streams (1s)
 	Heartbeat time.Duration // 15s
@@ -175,6 +177,8 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/sessions/{ns}/{name}/transcript", s.getTranscript)
 	v1("POST /v1/sessions/{ns}/{name}/interrupt", s.interrupt)
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
+	v1("GET /v1/triggers", s.listTriggers)
+	v1("GET /v1/triggers/{id}", s.getTrigger)
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
