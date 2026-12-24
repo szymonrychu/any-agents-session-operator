@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,9 +21,11 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
-type sessionView struct {
+type SessionView struct {
 	Namespace    string                `json:"namespace"`
 	Name         string                `json:"name"`
+	Agent        string                `json:"agent"`
+	Labels       map[string]string     `json:"labels,omitempty"`
 	Pool         string                `json:"pool,omitempty"`
 	Phase        v1alpha1.SessionPhase `json:"phase"`
 	Run          int32                 `json:"run"`
@@ -29,6 +33,16 @@ type sessionView struct {
 	Unread       int                   `json:"unread"`
 	LastActivity *metav1.Time          `json:"lastActivity,omitempty"`
 	Message      string                `json:"message,omitempty"`
+}
+
+// SessionFilter: zero fields do not filter.
+type SessionFilter struct {
+	Namespace string   `json:"namespace,omitempty"`
+	Pool      *string  `json:"pool,omitempty" jsonschema:"empty text: sessions without a pool"`
+	Agent     string   `json:"agent,omitempty"`
+	Phase     *string  `json:"phase,omitempty" jsonschema:"Queued, Starting, Running, Finished or Failed"`
+	Labels    []string `json:"labels,omitempty" jsonschema:"each as key=value; all must match"`
+	After     string   `json:"after,omitempty" jsonschema:"next of the page before"` // "<namespace>/<name>"
 }
 
 func ref(s *v1alpha1.Session) queue.SessionRef {
@@ -39,28 +53,34 @@ func key(s *v1alpha1.Session) archive.SessionKey {
 	return archive.SessionKey{Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
 }
 
-func (s *Server) view(r *http.Request, sess *v1alpha1.Session) (sessionView, error) {
-	unread, err := s.Queue.Unread(r.Context(), ref(sess))
-	st := sess.Status
-	phase := st.Phase
-	if phase == "" {
-		phase = v1alpha1.PhaseQueued
+func phaseOf(s *v1alpha1.Session) v1alpha1.SessionPhase {
+	if s.Status.Phase == "" {
+		return v1alpha1.PhaseQueued
 	}
-	return sessionView{Namespace: sess.Namespace, Name: sess.Name, Pool: string(sess.Spec.PoolRef), Phase: phase,
-		Run: st.Run, Position: st.QueuePosition, Unread: unread, LastActivity: st.LastActivity, Message: st.Message}, err
+	return s.Status.Phase
+}
+
+func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView, error) {
+	unread, err := s.Queue.Unread(ctx, ref(sess))
+	st := sess.Status
+	var labels map[string]string
+	if len(sess.Spec.Labels) > 0 {
+		labels = map[string]string{}
+		for k, v := range sess.Spec.Labels {
+			labels[k] = string(v)
+		}
+	}
+	return SessionView{Namespace: sess.Namespace, Name: sess.Name, Agent: string(sess.Spec.AgentRef), Labels: labels,
+		Pool: string(sess.Spec.PoolRef), Phase: phaseOf(sess), Run: st.Run, Position: st.QueuePosition, Unread: unread,
+		LastActivity: st.LastActivity, Message: st.Message}, err
 }
 
 func target(s *v1alpha1.Session) wrapperclient.Target {
 	return wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)}
 }
 
-// session is sessionOf the path.
-func (s *Server) session(r *http.Request, token string) (*v1alpha1.Session, error) {
-	return s.sessionOf(r.Context(), token, r.PathValue("ns"), r.PathValue("name"))
-}
-
-// sessionOf returns a Session if the token may see it and it is not being deleted.
-func (s *Server) sessionOf(ctx context.Context, token, namespace, name string) (*v1alpha1.Session, error) {
+// sessionOf returns a Session if the caller may see it and it is not being deleted.
+func (s *Server) sessionOf(ctx context.Context, c Caller, namespace, name string) (*v1alpha1.Session, error) {
 	if !s.served(namespace) {
 		return nil, errNotFound
 	}
@@ -71,16 +91,16 @@ func (s *Server) sessionOf(ctx context.Context, token, namespace, name string) (
 	if !sess.DeletionTimestamp.IsZero() {
 		return nil, errNotFound
 	}
-	return sess, s.allow(ctx, token, namespace, string(sess.Spec.PoolRef))
+	return sess, s.allow(ctx, c, namespace, string(sess.Spec.PoolRef))
 }
 
 // tokenPools returns the pools the token opens; all is true for the admin.
-func (s *Server) tokenPools(r *http.Request, token string) (pools []queue.PoolRef, all bool, err error) {
-	if s.admin(token) {
+func (s *Server) tokenPools(ctx context.Context, c Caller) (pools []queue.PoolRef, all bool, err error) {
+	if s.admin(c) {
 		return nil, true, nil
 	}
 	list := &v1alpha1.SessionPoolList{}
-	if err := s.Client.List(r.Context(), list); err != nil {
+	if err := s.Client.List(ctx, list); err != nil {
 		return nil, false, err
 	}
 	for i := range list.Items {
@@ -88,7 +108,7 @@ func (s *Server) tokenPools(r *http.Request, token string) (pools []queue.PoolRe
 		if !s.served(p.Namespace) {
 			continue
 		}
-		if opens(p, token) {
+		if opens(p, c.token) {
 			pools = append(pools, queue.PoolRef{Namespace: p.Namespace, Name: p.Name})
 		}
 	}
@@ -98,62 +118,124 @@ func (s *Server) tokenPools(r *http.Request, token string) (pools []queue.PoolRe
 	return pools, false, nil
 }
 
-func (s *Server) listSessions(w http.ResponseWriter, r *http.Request, token string) error {
-	pools, all, err := s.tokenPools(r, token)
+// Sessions yields those the caller may see, ordered by "<namespace>/<name>".
+func (s *Server) Sessions(ctx context.Context, c Caller, f SessionFilter) iter.Seq2[SessionView, error] {
+	return func(yield func(SessionView, error) bool) {
+		if err := s.sessions(ctx, c, f, yield); err != nil {
+			yield(SessionView{}, err)
+		}
+	}
+}
+
+func (s *Server) sessions(ctx context.Context, c Caller, f SessionFilter, yield func(SessionView, error) bool) error {
+	labels, err := labelFilter(f.Labels)
 	if err != nil {
 		return err
 	}
-	q := r.URL.Query()
-	list := &v1alpha1.SessionList{}
-	if err := s.Client.List(r.Context(), list, client.InNamespace(q.Get("ns"))); err != nil {
+	pools, all, err := s.tokenPools(ctx, c)
+	if err != nil {
 		return err
 	}
-	out := []sessionView{}
+	// The cache answers a namespace it does not watch with an error.
+	if f.Namespace != "" && !s.served(f.Namespace) {
+		return nil
+	}
+	list := &v1alpha1.SessionList{}
+	if err := s.Client.List(ctx, list, client.InNamespace(f.Namespace)); err != nil {
+		return err
+	}
+	text := func(sess v1alpha1.Session) string { return sess.Namespace + "/" + sess.Name }
+	slices.SortFunc(list.Items, func(a, b v1alpha1.Session) int { return strings.Compare(text(a), text(b)) })
+next:
 	for i := range list.Items {
 		sess := &list.Items[i]
 		pool := string(sess.Spec.PoolRef)
-		if !s.served(sess.Namespace) || !sess.DeletionTimestamp.IsZero() ||
+		if f.After != "" && text(*sess) <= f.After ||
+			!s.served(sess.Namespace) || !sess.DeletionTimestamp.IsZero() ||
 			(!all && !slices.Contains(pools, queue.PoolRef{Namespace: sess.Namespace, Name: pool})) ||
-			(q.Has("pool") && q.Get("pool") != pool) {
+			(f.Pool != nil && *f.Pool != pool) ||
+			(f.Agent != "" && f.Agent != string(sess.Spec.AgentRef)) ||
+			(f.Phase != nil && *f.Phase != string(phaseOf(sess))) {
 			continue
 		}
-		v, err := s.view(r, sess)
+		for k, v := range labels {
+			if got, ok := sess.Spec.Labels[k]; !ok || string(got) != v {
+				continue next
+			}
+		}
+		v, err := s.view(ctx, sess)
 		if err != nil {
 			return err
 		}
-		if !q.Has("phase") || q.Get("phase") == string(v.Phase) {
-			out = append(out, v)
+		if !yield(v, nil) {
+			break
 		}
+	}
+	return nil
+}
+
+func (s *Server) listSessions(w http.ResponseWriter, r *http.Request, c Caller) error {
+	q, err := queryOf(r)
+	if err != nil {
+		return err
+	}
+	// The old name of namespace would list unfiltered.
+	if q.Has("ns") {
+		return errBadRequest
+	}
+	f := SessionFilter{Namespace: q.Get("namespace"), Agent: q.Get("agent"), Labels: q["label"]}
+	if q.Has("pool") {
+		f.Pool = new(q.Get("pool"))
+	}
+	if q.Has("phase") {
+		f.Phase = new(q.Get("phase"))
+	}
+	out := []SessionView{}
+	for v, err := range s.Sessions(r.Context(), c, f) {
+		if err != nil {
+			return err
+		}
+		out = append(out, v)
 	}
 	return reply(w, http.StatusOK, map[string]any{"sessions": out})
 }
 
-func (s *Server) getSession(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+// Session returns one Session.
+func (s *Server) Session(ctx context.Context, c Caller, namespace, name string) (SessionView, error) {
+	sess, err := s.sessionOf(ctx, c, namespace, name)
 	if err != nil {
-		return err
+		return SessionView{}, err
 	}
-	v, err := s.view(r, sess)
+	return s.view(ctx, sess)
+}
+
+func (s *Server) getSession(w http.ResponseWriter, r *http.Request, c Caller) error {
+	v, err := s.Session(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
 		return err
 	}
 	return reply(w, http.StatusOK, v)
 }
 
-func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+// DeleteSession deletes a Session, which erases its history too.
+func (s *Server) DeleteSession(ctx context.Context, c Caller, namespace, name string) error {
+	sess, err := s.sessionOf(ctx, c, namespace, name)
 	if err != nil {
 		return err
 	}
 	// The UID keeps a recreated Session alive.
-	if err := s.Client.Delete(r.Context(), sess, client.Preconditions{UID: &sess.UID}); err != nil {
+	return s.Client.Delete(ctx, sess, client.Preconditions{UID: &sess.UID})
+}
+
+func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c Caller) error {
+	if err := s.DeleteSession(r.Context(), c, r.PathValue("ns"), r.PathValue("name")); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusAccepted)
 	return nil
 }
 
-type messageView struct {
+type MessageView struct {
 	ID     uuid.UUID          `json:"id"`
 	Sender string             `json:"senderId"`
 	Lane   queue.Lane         `json:"lane"`
@@ -162,24 +244,33 @@ type messageView struct {
 	Reason string             `json:"reason,omitempty"`
 }
 
-func (s *Server) getMessages(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+// Messages returns those of a Session, in order of arrival.
+func (s *Server) Messages(ctx context.Context, c Caller, namespace, name string) ([]MessageView, error) {
+	sess, err := s.sessionOf(ctx, c, namespace, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	messages, err := s.Queue.Messages(r.Context(), ref(sess))
+	messages, err := s.Queue.Messages(ctx, ref(sess))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out := []messageView{}
+	out := []MessageView{}
 	for _, m := range messages {
-		out = append(out, messageView{ID: m.ID, Sender: m.DedupID, Lane: m.Lane, State: m.State, TurnID: m.TurnID, Reason: m.Reason})
+		out = append(out, MessageView{ID: m.ID, Sender: m.DedupID, Lane: m.Lane, State: m.State, TurnID: m.TurnID, Reason: m.Reason})
+	}
+	return out, nil
+}
+
+func (s *Server) getMessages(w http.ResponseWriter, r *http.Request, c Caller) error {
+	out, err := s.Messages(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
+	if err != nil {
+		return err
 	}
 	return reply(w, http.StatusOK, map[string]any{"messages": out})
 }
 
-func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request, c Caller) error {
+	sess, err := s.sessionOf(r.Context(), c, r.PathValue("ns"), r.PathValue("name"))
 	if err != nil {
 		return err
 	}
@@ -199,8 +290,9 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request, token str
 	return nil
 }
 
-func (s *Server) interrupt(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+// Interrupt ends the running turn of a Session.
+func (s *Server) Interrupt(ctx context.Context, c Caller, namespace, name string) error {
+	sess, err := s.sessionOf(ctx, c, namespace, name)
 	if err != nil {
 		return err
 	}
@@ -208,7 +300,7 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request, token string)
 	if sess.Status.Phase != v1alpha1.PhaseRunning || sess.Status.PodIP == "" {
 		return noTurn
 	}
-	err = s.Wrapper.Interrupt(r.Context(), target(sess))
+	err = s.Wrapper.Interrupt(ctx, target(sess))
 	var refusal *wrapperclient.Error
 	switch {
 	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict:
@@ -216,17 +308,29 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request, token string)
 	case err != nil:
 		return apiError{http.StatusBadGateway, "pod_unreachable"}
 	}
+	return nil
+}
+
+func (s *Server) interrupt(w http.ResponseWriter, r *http.Request, c Caller) error {
+	if err := s.Interrupt(r.Context(), c, r.PathValue("ns"), r.PathValue("name")); err != nil {
+		return err
+	}
 	return reply(w, http.StatusOK, map[string]any{})
 }
 
-func (s *Server) stop(w http.ResponseWriter, r *http.Request, token string) error {
-	sess, err := s.session(r, token)
+// Stop asks a Session to end.
+func (s *Server) Stop(ctx context.Context, c Caller, namespace, name string) error {
+	sess, err := s.sessionOf(ctx, c, namespace, name)
 	if err != nil {
 		return err
 	}
 	patch := client.MergeFrom(sess.DeepCopy())
 	sess.Spec.Stop = true
-	if err := s.Client.Patch(r.Context(), sess, patch); err != nil {
+	return s.Client.Patch(ctx, sess, patch)
+}
+
+func (s *Server) stop(w http.ResponseWriter, r *http.Request, c Caller) error {
+	if err := s.Stop(r.Context(), c, r.PathValue("ns"), r.PathValue("name")); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusAccepted)

@@ -134,7 +134,7 @@ func (s *Server) openStream(pool queue.PoolRef) (func(), error) {
 }
 
 // getEvents streams the history from the archive, then live from the pod of each run.
-func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, token string) error {
+func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, c Caller) error {
 	q := r.URL.Query()
 	namespace, name := q.Get("namespace"), q.Get("session")
 	// A cache would read a "/" in a name as the namespace.
@@ -146,12 +146,12 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, token string)
 	if err != nil {
 		return err
 	}
-	sess, err := s.sessionOf(r.Context(), token, namespace, name)
+	sess, err := s.sessionOf(r.Context(), c, namespace, name)
 	if err != nil {
 		return err
 	}
 	var pool queue.PoolRef
-	if !s.admin(token) {
+	if !s.admin(c) {
 		pool = queue.PoolRef{Namespace: sess.Namespace, Name: string(sess.Spec.PoolRef)}
 	}
 	free, err := s.openStream(pool)
