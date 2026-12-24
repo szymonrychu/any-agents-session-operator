@@ -59,3 +59,36 @@ func TestRemovingBesideAnEnqueue(t *testing.T) {
 		})
 	}
 }
+
+// Forget changes several entries in an order of its own, so the sweep must not wait for one while
+// it holds others.
+func TestErasingEntriesBesideAForget(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	free, held := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{free, held} {
+		check(t, q.LogTrigger(ctx, TriggerEntry{ID: id, Outcome: OutcomeSent}, Log{Hours: 1}))
+	}
+	_, err := q.db.Exec(ctx, `UPDATE triggers SET erase_at = now()`)
+	check(t, err)
+	left := func() (ids []uuid.UUID) {
+		t.Helper()
+		rows, err := q.db.Query(ctx, `SELECT id FROM triggers`)
+		check(t, err)
+		return must(pgx.CollectRows(rows, pgx.RowTo[uuid.UUID]))(t)
+	}
+	tx := must(q.db.Begin(ctx))(t)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, `UPDATE triggers SET outcome = 'failed' WHERE id = $1`, held)
+	check(t, err)
+	check(t, q.EraseTriggers(ctx))
+	if got := left(); len(got) != 1 || got[0] != held {
+		t.Errorf("left beside a change: %v", got)
+	}
+	check(t, tx.Commit(ctx))
+	check(t, q.EraseTriggers(ctx))
+	if got := left(); len(got) != 0 {
+		t.Errorf("left at the next sweep: %v", got)
+	}
+}
