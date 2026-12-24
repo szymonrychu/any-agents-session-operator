@@ -101,6 +101,25 @@ api:
     # Follows the open event streams, at most 32, each holding about a chunk of the archive.
     limits: {memory: 1Gi}
 
+# Sessions, history, messages and the queue as MCP tools, on a port and Service of its own.
+# A valid login opens every tool and every pool, deleting included. See docs/mcp.md.
+mcpServer:
+  enabled: false
+  port: 8090
+  # At least one of the two; both may be set.
+  auth:
+    # At least 32 characters, random.
+    token: {value: "", secretFrom: {name: "", value: ""}}
+    # audience: a name of its own, not a client id.
+    oidc: {issuer: "", audience: ""}
+  # https://host, without a path. Needed for the ingress and for logins of people.
+  publicURL: ""
+  ingress: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+  # Attaches to a Gateway that is already there: [{name, namespace, sectionName}].
+  httpRoute: {enabled: false, annotations: {}, parentRefs: []}
+  # A Gateway of its own for the HTTPRoute, instead of parentRefs.
+  gateway: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+
 # The gateway between the sessions and the MCP servers.
 mcpGateway:
   replicas: 2
@@ -124,12 +143,14 @@ crds:
 
 # Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
 # pods. The MCP gateway admits the session pods of the listed namespaces. The metrics port of
-# the controller and the gateway admits metricsFrom only.
+# the controller and the gateway admits metricsFrom only. The port of mcpServer admits the pods of
+# the MCP gateway and mcpIngressFrom (an ingress controller, the proxies of a Gateway).
 # WARNING: GET /v1/history of the API needs no login. While this is off, every pod of the cluster
 # can read the prompts, answers and tool outputs of all pools. See "History" in the README.
 networkPolicy:
   enabled: false
   apiIngressFrom: []
+  mcpIngressFrom: []
   metricsFrom: []
 
 # A ServiceMonitor of the Prometheus Operator, whose CRD must be there, for the aaso_ metrics

@@ -47,6 +47,22 @@ spec:
   ports:
     # An egress rule may point here, as at the gateway: keep targetPort a number.
     - {name: http, port: {{ .Values.api.port }}, targetPort: {{ .Values.api.port }}}
+{{- if .Values.mcpServer.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aaso.fullname" . }}-mcp-server
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  selector:
+    {{- include "aaso.selector" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - {name: http, port: {{ .Values.mcpServer.port }}, targetPort: {{ .Values.mcpServer.port }}}
+{{- end }}
 {{- range list "controller" "api" "mcp-gateway" }}
 ---
 apiVersion: v1

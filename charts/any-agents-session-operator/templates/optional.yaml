@@ -12,12 +12,26 @@ spec:
       {{- include "aaso.selector" . | nindent 6 }}
       app.kubernetes.io/component: api
   policyTypes: [Ingress]
-  {{- with .Values.networkPolicy.apiIngressFrom }}
+  {{- if or .Values.networkPolicy.apiIngressFrom .Values.mcpServer.enabled }}
   ingress:
+    {{- with .Values.networkPolicy.apiIngressFrom }}
     - from:
         {{- toYaml . | nindent 8 }}
       ports:
         - {port: {{ $.Values.api.port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.mcpServer.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aaso.selector" . | nindent 14 }}
+              app.kubernetes.io/component: mcp-gateway
+        {{- with .Values.networkPolicy.mcpIngressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - {port: {{ .Values.mcpServer.port }}, protocol: TCP}
+    {{- end }}
   {{- end }}
 ---
 # Probes come from the node, which a NetworkPolicy does not keep out.
@@ -108,4 +122,99 @@ metadata:
 spec:
   storageClassName: {{ required "objectBucket.storageClassName is required" .Values.objectBucket.storageClassName }}
   generateBucketName: {{ include "aaso.bucketName" . }}
+{{- end }}
+{{- if .Values.mcpServer.enabled }}
+{{- $m := .Values.mcpServer }}
+{{- $name := printf "%s-mcp-server" (include "aaso.fullname" .) }}
+{{- $paths := list "/mcp" "/.well-known/oauth-protected-resource/mcp" }}
+{{- if $m.ingress.enabled }}
+{{- $host := (urlParse $m.publicURL).hostname }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+  {{- with $m.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $m.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $m.ingress.tlsSecret }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range $paths }}
+          - path: {{ . }}
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $name }}
+                port: {number: {{ $m.port }}}
+          {{- end }}
+{{- end }}
+{{- if $m.httpRoute.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+  {{- with $m.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- if $m.gateway.enabled }}
+    - name: {{ $name }}
+    {{- else }}
+    {{- toYaml $m.httpRoute.parentRefs | nindent 4 }}
+    {{- end }}
+  hostnames: [{{ (urlParse $m.publicURL).hostname | quote }}]
+  rules:
+    - matches:
+        {{- range $paths }}
+        - path: {type: Exact, value: {{ . }}}
+        {{- end }}
+      backendRefs:
+        - {name: {{ $name }}, port: {{ $m.port }}}
+{{- end }}
+{{- if $m.gateway.enabled }}
+{{- $tls := hasPrefix "https:" $m.publicURL }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+  {{- with $m.gateway.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $m.gateway.className }}
+  listeners:
+    - name: {{ ternary "https" "http" $tls }}
+      hostname: {{ (urlParse $m.publicURL).hostname | quote }}
+      port: {{ ternary 443 80 $tls }}
+      protocol: {{ ternary "HTTPS" "HTTP" $tls }}
+      {{- if $tls }}
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: {{ $m.gateway.tlsSecret }}}]
+      {{- end }}
+      allowedRoutes: {namespaces: {from: Same}}
+{{- end }}
 {{- end }}
