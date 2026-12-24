@@ -22,17 +22,21 @@ type SessionRef struct {
 
 // Dispatcher owns the slots.
 type Dispatcher interface {
-	// Enqueue queues a Session that has not run yet. It may be repeated, and reports that what
-	// the Session waited for was removed from the queue.
-	Enqueue(ctx context.Context, s *v1alpha1.Session) (removed bool, err error)
+	// Enqueue queues a Session that has not run yet. It may be repeated.
+	Enqueue(ctx context.Context, s *v1alpha1.Session) error
+	// Ended tells whether the Session takes nothing more, and why.
+	Ended(ctx context.Context, ref SessionRef) (reason string, ended bool, err error)
+	// End marks the Session ended for good. It may be repeated; the first reason stays.
+	End(ctx context.Context, ref SessionRef, reason string) error
 	// Assigned reports whether run ref.Run may start. It is asked for the run after the last
-	// one, also for Finished and Failed sessions.
+	// one, also for a Failed session that is to be continued.
 	Assigned(ctx context.Context, ref SessionRef) (bool, error)
 	// Released frees the slot of run ref.Run. It may be repeated and must then do nothing.
 	Released(ctx context.Context, ref SessionRef) error
 	// Continue prepares run ref.Run as the continuation of one that was cut: it tells claude so,
-	// ahead of the waiting messages, and records a run.continued event. It may be repeated.
-	Continue(ctx context.Context, s *v1alpha1.Session, ref SessionRef, restarts int32, reason string) error
+	// ahead of the waiting messages, and records a run.continued event. quiet is for a run cut
+	// while claude was idle: then nothing is typed. It may be repeated.
+	Continue(ctx context.Context, s *v1alpha1.Session, ref SessionRef, restarts int32, reason string, quiet bool) error
 	// Cancel drops all a stopped or deleted Session waits for.
 	Cancel(ctx context.Context, ref SessionRef) error
 }

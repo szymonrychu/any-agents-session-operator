@@ -95,11 +95,17 @@ func (s *slots) Released(_ context.Context, r controller.SessionRef) error {
 	return nil
 }
 
-func (s *slots) Enqueue(context.Context, *v1alpha1.Session) (bool, error) { return false, nil }
+func (s *slots) Enqueue(context.Context, *v1alpha1.Session) error { return nil }
+
+func (s *slots) Ended(context.Context, controller.SessionRef) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *slots) End(context.Context, controller.SessionRef, string) error { return nil }
 
 func (s *slots) Cancel(context.Context, controller.SessionRef) error { return nil }
 
-func (s *slots) Continue(context.Context, *v1alpha1.Session, controller.SessionRef, int32, string) error {
+func (s *slots) Continue(context.Context, *v1alpha1.Session, controller.SessionRef, int32, string, bool) error {
 	return nil
 }
 

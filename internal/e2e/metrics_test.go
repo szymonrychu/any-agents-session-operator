@@ -157,7 +157,7 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{}, Registry: fresh,
 			OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 			Namespaces: []string{ns}, StartTimeout: 30 * time.Second, Workers: 1,
-			DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+			DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 		}))
 		registry.Store(fresh)
 		run, stop := context.WithCancel(ctx)

@@ -391,7 +391,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		Queue: store, Archive: history, Wrapper: wrappers,
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 		Namespaces: []string{ns}, StartTimeout: 30 * time.Second, Workers: 1,
-		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+		DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 		Gateway: render.Gateway{Service: "mcp-gateway", Port: 8080, Key: gatewayKey},
 	}))
 	stopped := make(chan error, 1)

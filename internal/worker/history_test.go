@@ -97,7 +97,7 @@ func (w *world) object(name string) *v1alpha1.Session {
 
 func TestAFinishedRunIsInTheHistory(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	p := w.pool("p", 1, func(p *v1alpha1.SessionPool) {
 		p.Labels = map[string]string{"team": "x", "helm.sh/chart": "c", "app.kubernetes.io/name": "n"}
 	})
@@ -117,13 +117,14 @@ func TestAFinishedRunIsInTheHistory(t *testing.T) {
 	if got := w.runs(); len(got) != 0 {
 		t.Fatalf("a running run is listed: %+v", got)
 	}
+	uid := string(w.object(name(item)).UID)
 	w.pod(name(item)).exit()
 	w.eventually("the run", func() bool { return len(w.runs()) == 1 })
 	got := w.runs()[0]
 	if !maps.Equal(got.Labels, map[string]string{"team": "x", "ticket": "7"}) {
 		t.Errorf("labels %v", got.Labels)
 	}
-	if got.UID != string(w.object(name(item)).UID) || got.Namespace != w.ns || got.Session != name(item) || got.Run != 1 ||
+	if got.UID != uid || got.Namespace != w.ns || got.Session != name(item) || got.Run != 1 ||
 		got.Agent != "a" || got.Pool != "p" || got.Reason != "idle" {
 		t.Errorf("%+v", got)
 	}
@@ -133,17 +134,6 @@ func TestAFinishedRunIsInTheHistory(t *testing.T) {
 	}
 	if !got.StartedAt.Before(got.EndedAt) || got.EraseAt.Sub(got.EndedAt) != 72*time.Hour {
 		t.Errorf("times %v %v %v", got.StartedAt, got.EndedAt, got.EraseAt)
-	}
-
-	w.eventually("finished", func() bool { return w.session(name(item)).Phase == v1alpha1.PhaseFinished })
-	w.send(name(item), "m1", "two")
-	w.eventually("the second turn", func() bool {
-		return len(w.done(name(item))) == 2 && w.session(name(item)).Phase == v1alpha1.PhaseRunning
-	})
-	w.pod(name(item)).exit()
-	w.eventually("two runs", func() bool { return len(w.runs()) == 2 })
-	if got := w.runs(); got[0].Run != 2 || got[1].Run != 1 {
-		t.Errorf("%+v", got)
 	}
 }
 
@@ -242,8 +232,8 @@ func TestClosingARunSurvivesACrash(t *testing.T) {
 			stop := w.operate()
 			w.eventually("two tries", func() bool { return failed.Load() >= 2 })
 			stop()
-			if got := w.session(name(one)).Phase; got == v1alpha1.PhaseFinished {
-				t.Error("finished")
+			if got := w.session(name(one)).Phase; got == v1alpha1.PhaseFinished || w.gone(name(one)) {
+				t.Errorf("finished: %q", got)
 			}
 			before := w.runs()
 			if len(before) != c.rows {
@@ -252,7 +242,7 @@ func TestClosingARunSurvivesACrash(t *testing.T) {
 
 			w.options = nil
 			w.operate()
-			w.eventually("finished", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseFinished })
+			w.eventually("finished", func() bool { return w.over(name(one)) })
 			got := w.runs()
 			if len(got) != 1 || got[0].Reason != "idle" || c.rows == 1 && !got[0].EndedAt.Equal(before[0].EndedAt) {
 				t.Errorf("rows %+v, before %+v", got, before)
@@ -264,9 +254,9 @@ func TestClosingARunSurvivesACrash(t *testing.T) {
 func TestRunsThatNeverStartedOrWereCut(t *testing.T) {
 	t.Run("boot failure", func(t *testing.T) {
 		w := newWorld(t)
-		one := w.enqueue(w.pool("p", 1), "bootfails")
+		w.enqueue(w.pool("p", 1), "bootfails")
 		w.operate()
-		w.eventually("failed", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseFailed })
+		w.eventually("failed", func() bool { return len(w.runs()) == 1 })
 		if got := w.runs(); len(got) != 1 || got[0].Run != 1 || got[0].Reason != "boot_failed" {
 			t.Errorf("%+v", got)
 		}
@@ -276,7 +266,7 @@ func TestRunsThatNeverStartedOrWereCut(t *testing.T) {
 		w.crashRun(s, 1, 1)
 		w.saved(s, 2, 1)
 		w.pod(s).exit()
-		w.eventually("finished", func() bool { return w.session(s).Phase == v1alpha1.PhaseFinished })
+		w.eventually("finished", func() bool { return w.over(s) })
 		got := w.runs()
 		if len(got) != 2 || got[0].Run != 2 || got[0].Reason != "idle" ||
 			got[1].Run != 1 || got[1].Reason != "lost" && got[1].Reason != "claude_died" {
@@ -293,7 +283,8 @@ func (w *world) hand(name string) {
 func TestHistoryHours(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		w := newWorld(t)
-		w.cluster.idle = time.Hour
+		w.idle(0)
+		w.options = func(o *worker.Options) { o.DefaultHistoryHours = 0 }
 		off := w.enqueue(w.pool("off", 1, func(p *v1alpha1.SessionPool) { p.Spec.HistoryHours = ptr.To[int32](0) }), "off")
 		gone := w.enqueue(w.pool("gone", 1), "gone")
 		w.hand("hand")
@@ -309,7 +300,7 @@ func TestHistoryHours(t *testing.T) {
 			w.pod(s).exit()
 		}
 		w.eventually("finished", func() bool {
-			return !slices.ContainsFunc(sessions, func(s string) bool { return w.session(s).Phase != v1alpha1.PhaseFinished })
+			return !slices.ContainsFunc(sessions, func(s string) bool { return !w.gone(s) })
 		})
 		if got := w.runs(); len(got) != 0 {
 			t.Errorf("%+v", got)
@@ -320,8 +311,9 @@ func TestHistoryHours(t *testing.T) {
 		w.options = func(o *worker.Options) { o.DefaultHistoryHours = 5 }
 		w.hand("hand")
 		w.operate()
-		w.eventually("finished", func() bool { return w.session("hand").Phase == v1alpha1.PhaseFinished })
-		if got := w.runs(); len(got) != 1 || got[0].Pool != "" || got[0].EraseAt.Sub(got[0].EndedAt) != 5*time.Hour {
+		w.eventually("finished", func() bool { return w.over("hand") })
+		if got := w.runs(); len(got) != 1 || got[0].Pool != "" || got[0].EraseAt.Sub(got[0].EndedAt) != 5*time.Hour ||
+			got[0].Trigger == nil || got[0].Trigger.Kind != "resource" || got[0].Trigger.Name+got[0].Trigger.ID != "" {
 			t.Errorf("%+v", got)
 		}
 	})
@@ -381,7 +373,7 @@ func (w *world) status(name string, phase v1alpha1.SessionPhase, run int32) {
 }
 
 func (w *world) cleanerOptions() worker.Options {
-	return worker.Options{Queue: w.queue, Archive: w.archive, DefaultTTL: time.Minute, Poll: time.Second}
+	return worker.Options{Queue: w.queue, Archive: w.archive, Poll: time.Second, StartRetries: 8}
 }
 
 func watching(t *testing.T, f interceptor.Funcs) client.Client {
@@ -443,7 +435,7 @@ func (w *world) left(s *v1alpha1.Session, runs ...int) {
 // With the whole operator, whose hourly clean-up then erases the run that was kept.
 func TestExpiryKeepsRunsWithTimeLeft(t *testing.T) {
 	w := newWorld(t)
-	w.options = func(o *worker.Options) { o.DefaultTTL, o.HistorySweep = time.Minute, 200*time.Millisecond }
+	w.options = func(o *worker.Options) { o.HistorySweep = 200 * time.Millisecond }
 	s := ended(w, "s")
 	w.operate()
 	w.eventually("expired", func() bool { return apierrors.IsNotFound(w.get("s", &v1alpha1.Session{})) })

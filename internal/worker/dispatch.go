@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
@@ -56,6 +55,9 @@ type slots struct {
 	queue   Queue
 	archive archive.Archive
 	client  client.Client
+	reader  client.Reader
+	// hours is the history of a Session without a pool.
+	hours int32
 }
 
 func queueRef(ref controller.SessionRef) queue.SessionRef {
@@ -69,21 +71,37 @@ func poolOf(s *v1alpha1.Session) queue.PoolRef {
 	return queue.PoolRef{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}
 }
 
-func (d slots) Enqueue(ctx context.Context, s *v1alpha1.Session) (bool, error) {
+func (d slots) Enqueue(ctx context.Context, s *v1alpha1.Session) error {
 	ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
-	// For an event of a pool the row is there already and keeps its own trigger.
-	item, err := d.queue.EnqueueSession(ctx, ref, string(s.UID), poolOf(s), int(s.Spec.Priority),
-		queue.Trigger{Kind: "resource", Name: s.Name, ID: string(s.UID), At: s.CreationTimestamp.Time}, queue.Log{})
+	hours, err := historyHours(ctx, d.reader, d.hours, s)
 	if err != nil {
-		return false, err
+		return err
+	}
+	// For an event of a pool the row is there already and keeps its own trigger; this one is of
+	// a Session made with kubectl.
+	_, err = d.queue.EnqueueSession(ctx, ref, string(s.UID), poolOf(s), int(s.Spec.Priority),
+		queue.Trigger{Kind: "resource", At: s.CreationTimestamp.Time}, queue.Log{Hours: hours})
+	if err != nil || s.Spec.Prompt == "" {
+		return err
 	}
 	// The starting prompt is the first message.
-	if s.Spec.Prompt != "" {
-		if err := d.queue.AddFirst(ctx, ref, promptID, s.Spec.Prompt); err != nil {
-			return false, err
-		}
+	return d.queue.AddFirst(ctx, ref, promptID, s.Spec.Prompt)
+}
+
+func (d slots) Ended(ctx context.Context, ref controller.SessionRef) (string, bool, error) {
+	row, err := d.queue.Session(ctx, queueRef(ref))
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		return "", false, nil
+	// The row of an object of the same name that is gone.
+	case err != nil || row.UID != "" && row.UID != string(ref.UID):
+		return "", false, err
 	}
-	return item.State == queue.StateRemoved, nil
+	return row.Reason, row.Ended, nil
+}
+
+func (d slots) End(ctx context.Context, ref controller.SessionRef, reason string) error {
+	return d.queue.End(ctx, queueRef(ref), string(ref.UID), reason)
 }
 
 func (d slots) Assigned(ctx context.Context, ref controller.SessionRef) (bool, error) {
@@ -94,7 +112,7 @@ func (d slots) Released(ctx context.Context, ref controller.SessionRef) error {
 	return d.queue.ReleaseRun(ctx, queueRef(ref), ref.Run)
 }
 
-func (d slots) Continue(ctx context.Context, s *v1alpha1.Session, ref controller.SessionRef, restarts int32, reason string) error {
+func (d slots) Continue(ctx context.Context, s *v1alpha1.Session, ref controller.SessionRef, restarts int32, reason string, quiet bool) error {
 	messages, err := d.queue.Messages(ctx, queueRef(ref))
 	if err != nil {
 		return err
@@ -103,12 +121,12 @@ func (d slots) Continue(ctx context.Context, s *v1alpha1.Session, ref controller
 	said := slices.ContainsFunc(messages, func(m queue.Message) bool {
 		return m.State == queue.MessagePending && (m.DedupID == promptID || strings.HasPrefix(m.DedupID, noteID))
 	})
-	if !said {
+	if !said && !quiet {
 		if err := d.queue.AddFirst(ctx, queueRef(ref), noteID+strconv.Itoa(int(ref.Run)), fmt.Sprintf(note, reason)); err != nil {
 			return err
 		}
 	}
-	limit, _, err := crashLimit(ctx, d.client, s)
+	limit, _, err := controller.CrashLimit(ctx, d.client, s)
 	if err != nil {
 		return err
 	}
@@ -120,39 +138,6 @@ func (d slots) Continue(ctx context.Context, s *v1alpha1.Session, ref controller
 		return err
 	}
 	return d.archive.AppendEvents(ctx, key(ref), int(ref.Run), []archive.Event{{Seq: archive.OperatorSeq, Data: data}})
-}
-
-// crashLimit is how often in a row the Agent lets a Session be continued.
-func crashLimit(ctx context.Context, c client.Client, s *v1alpha1.Session) (limit int32, found bool, err error) {
-	var agent v1alpha1.Agent
-	err = c.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.AgentRef)}, &agent)
-	if err != nil {
-		return 0, false, client.IgnoreNotFound(err)
-	}
-	return ptr.Deref(agent.Spec.MaxCrashRestarts, 3), true, nil
-}
-
-// giveUp ends the waiting of a cut run that is not to be continued.
-func (d *dispatcher) giveUp(ctx context.Context, s *v1alpha1.Session) error {
-	c := meta.FindStatusCondition(s.Status.Conditions, controller.ConditionInterrupted)
-	if c == nil || c.Status != metav1.ConditionTrue {
-		return nil
-	}
-	limit, found, err := crashLimit(ctx, d.client, s)
-	if err != nil || found && s.Status.Restarts < limit {
-		return err
-	}
-	message := fmt.Sprintf("interrupted: %s; not continued after %d restarts in a row, the limit of Agent spec.maxCrashRestarts is %d: send a message to go on",
-		c.Message, s.Status.Restarts, limit)
-	if !found {
-		message = fmt.Sprintf("interrupted: %s; not continued, Agent %s is gone", c.Message, s.Spec.AgentRef)
-	}
-	before := s.DeepCopy()
-	meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
-		Type: controller.ConditionInterrupted, Status: metav1.ConditionFalse, Reason: "GivenUp", Message: message,
-	})
-	s.Status.Message = message
-	return client.IgnoreNotFound(d.client.Status().Patch(ctx, s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 }
 
 func (d slots) Cancel(ctx context.Context, ref controller.SessionRef) error {
@@ -420,7 +405,7 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 	return err
 }
 
-// deliver hands the pending messages to running pods and queues a new run for ended Sessions.
+// deliver hands the pending messages to the running pods of living Sessions.
 func (d *dispatcher) deliver(ctx context.Context) error {
 	refs, err := d.Queue.PendingSessions(ctx)
 	if err != nil {
@@ -436,19 +421,17 @@ func (d *dispatcher) deliver(ctx context.Context) error {
 			errs = append(errs, client.IgnoreNotFound(err))
 			continue
 		}
-		if s.Spec.Stop || !s.DeletionTimestamp.IsZero() {
+		if s.Spec.Stop || !s.DeletionTimestamp.IsZero() || s.Status.Phase != v1alpha1.PhaseRunning {
 			continue
 		}
-		switch s.Status.Phase {
-		case v1alpha1.PhaseRunning:
-			d.send(ctx, ref, s.UID, s.Status.Run, wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)})
-		case v1alpha1.PhaseFinished, v1alpha1.PhaseFailed:
-			if err := d.unconfirm(ctx, ref); err != nil {
+		row, err := d.Queue.Session(ctx, ref)
+		if err != nil || row.Ended {
+			if !errors.Is(err, queue.ErrNotFound) {
 				errs = append(errs, err)
-				continue
 			}
-			errs = append(errs, d.resume(ctx, &s))
+			continue
 		}
+		d.send(ctx, ref, s.UID, s.Status.Run, wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)})
 	}
 	return errors.Join(errs...)
 }
@@ -459,99 +442,53 @@ func command(text string) bool {
 	return ok
 }
 
-// unconfirm closes the commands an ended run left unanswered. A sender still at work decides
-// about its own.
-func (d *dispatcher) unconfirm(ctx context.Context, ref queue.SessionRef) error {
-	d.mu.Lock()
-	busy := d.delivering[ref]
-	d.mu.Unlock()
-	if busy {
-		return nil
-	}
-	messages, err := d.Queue.Pending(ctx, ref)
-	for _, m := range messages {
-		if m.SentRun != 0 && command(m.Text) {
-			err = errors.Join(err, d.Queue.Unconfirmed(ctx, m.ID))
-		}
-	}
-	return err
-}
-
-// resume queues a new run of an ended Session if it is due.
-func (d *dispatcher) resume(ctx context.Context, s *v1alpha1.Session) error {
+// waiting looks after a Session that waits without a place in the queue: it queues the next
+// run when that is due, and wakes one whose wait was removed.
+func (d *dispatcher) waiting(ctx context.Context, s *v1alpha1.Session) error {
 	ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
 	// Read first: an item that ends from here on voids the decision, the next pass takes it anew.
 	finished, err := d.Queue.Finished(ctx, ref)
 	if err != nil {
 		return err
 	}
-	due, err := d.resumes(ctx, d.client, s)
-	if err != nil || !due {
+	_, ended, err := slots{queue: d.Queue}.Ended(ctx, controller.SessionRef{Namespace: s.Namespace, Name: s.Name, UID: s.UID})
+	switch {
+	case err != nil:
 		return err
+	case ended:
+		select {
+		case d.wake <- event.GenericEvent{Object: s}:
+		default: // the reconciler asks again by itself
+		}
+		return nil
+	case !d.resumes(s):
+		return nil
 	}
 	_, err = d.Queue.EnqueueResume(ctx, ref, poolOf(s), finished)
 	return err
 }
 
-// resumes reports whether an ended Session is to run again: for pending messages, and after
-// runs whose claude never got ready by itself once the backoff passed, a few times. From then
-// on only a newer message or a changed Agent does it. A resume removed from the queue stays
-// removed until a newer message.
-func (o Options) resumes(ctx context.Context, c client.Client, s *v1alpha1.Session) (bool, error) {
-	if s.Spec.Stop {
-		return false, nil
+// resumes reports whether a Session is to run again now: a cut run, or one whose claude never
+// got ready, whose pause is over.
+func (o Options) resumes(s *v1alpha1.Session) bool {
+	if s.Status.Phase != v1alpha1.PhaseFinished && s.Status.Phase != v1alpha1.PhaseFailed {
+		return false
 	}
-	ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
-	if !meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionStartFailed) {
-		// A run given up on for its pod waits for a newer message: what waited must not loop.
-		if meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionAborted) {
-			return o.Queue.Resumes(ctx, ref, true)
-		}
-		switch cut := meta.FindStatusCondition(s.Status.Conditions, controller.ConditionInterrupted); {
-		case cut == nil:
-			return o.Queue.Resumes(ctx, ref, false)
-		case cut.Status != metav1.ConditionTrue:
-			return o.Queue.Resumes(ctx, ref, true)
-		}
-		limit, found, err := crashLimit(ctx, c, s)
-		if err != nil || !found || s.Status.Restarts >= limit {
-			return false, err
-		}
-		// 30s, 2m, then 8m each time.
-		wait := o.ContinueBackoff << (2 * min(s.Status.Restarts, 2))
-		if s.Status.LastActivity != nil && time.Since(s.Status.LastActivity.Time) < wait {
-			return false, nil
-		}
-		removed, err := o.Queue.Removed(ctx, ref)
-		return !removed, err
-	}
-	exhausted := s.Status.StartFailures >= o.StartRetries
-	if !exhausted {
-		wait := o.Backoff
+	var wait time.Duration
+	switch {
+	case meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionStartFailed):
+		wait = o.Backoff
 		for i := int32(1); i < s.Status.StartFailures && wait < o.BackoffMax; i++ {
 			wait *= 2
 		}
-		if s.Status.LastActivity != nil && time.Since(s.Status.LastActivity.Time) < min(wait, o.BackoffMax) {
-			return false, nil
-		}
+		wait = min(wait, o.BackoffMax)
+	case meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionInterrupted):
+		// 30s, 2m, then 8m each time.
+		wait = o.ContinueBackoff << (2 * min(max(s.Status.Restarts-1, 0), 2))
+	default:
+		return false
 	}
-	newer, err := o.Queue.Resumes(ctx, ref, true)
-	if err != nil || newer && exhausted {
-		return newer, err
-	}
-	if exhausted {
-		var agent v1alpha1.Agent
-		err := c.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.AgentRef)}, &agent)
-		if client.IgnoreNotFound(err) != nil || agent.Generation == s.Status.FailedAgentGeneration {
-			return false, client.IgnoreNotFound(err)
-		}
-	}
-	removed, err := o.Queue.Removed(ctx, ref)
-	if err != nil || removed {
-		return newer, err
-	}
-	unread, err := o.Queue.Unread(ctx, ref)
-	return unread > 0, err
+	return s.Status.LastActivity == nil || time.Since(s.Status.LastActivity.Time) >= wait
 }
 
 // send delivers in order, one sender per Session. A message is delivered once claude has
@@ -663,17 +600,12 @@ func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef
 	}
 	var errs []error
 	for _, s := range sessions.Items {
-		if s.Status.Phase == v1alpha1.PhaseFailed && s.DeletionTimestamp.IsZero() && d.watches(s.Namespace) {
-			if !s.Spec.Stop {
-				errs = append(errs, d.giveUp(ctx, &s))
-			}
-			// Nothing but time passes for these two.
-			if meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionStartFailed) ||
-				meta.IsStatusConditionTrue(s.Status.Conditions, controller.ConditionInterrupted) {
-				errs = append(errs, d.resume(ctx, &s))
-			}
-		}
 		ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
+		// Nothing but time and the queue change these.
+		if position[ref] == 0 && s.DeletionTimestamp.IsZero() && !s.Spec.Stop && d.watches(s.Namespace) &&
+			s.Status.Phase != v1alpha1.PhaseStarting && s.Status.Phase != v1alpha1.PhaseRunning && !controller.Over(&s, d.StartRetries) {
+			errs = append(errs, d.waiting(ctx, &s))
+		}
 		unread := 0
 		if slices.Contains(refs, ref) {
 			if unread, err = d.Queue.Unread(ctx, ref); err != nil {

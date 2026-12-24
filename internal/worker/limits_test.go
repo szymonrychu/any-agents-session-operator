@@ -50,7 +50,7 @@ func heap() int64 {
 
 func TestAFailingArchiveHoldsOnlyItsRun(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.operate()
 	s, p := w.running("p")
 	w.archive.mu.Lock()
@@ -96,7 +96,7 @@ func TestAFailingArchiveHoldsOnlyItsRun(t *testing.T) {
 
 func TestARunPastItsLimitKeepsItsTurns(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.archive.past = 2 << 30
 	w.operate()
 	s, p := w.running("p")
@@ -131,7 +131,7 @@ func TestARunPastItsLimitKeepsItsTurns(t *testing.T) {
 // The listing alone does not say that a run ended: a restarted operator reads its last chunk.
 func TestAnArchivedEndIsToldAfterARestart(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	stop := w.operate()
 	s, p := w.running("p")
 	p.mu.Lock()
@@ -152,7 +152,7 @@ func TestSubagentFilesAreSaved(t *testing.T) {
 	for name, hangs := range map[string]bool{"saved": false, "download hangs": true} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			w.cluster.idle = time.Hour
+			w.idle(0)
 			w.options = func(o *worker.Options) { o.SubagentTimeout = time.Second }
 			w.operate()
 			s, p := w.running("p")

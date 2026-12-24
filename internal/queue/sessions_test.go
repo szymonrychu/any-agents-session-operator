@@ -361,6 +361,23 @@ func TestTheTriggerLog(t *testing.T) {
 	if left != 6 {
 		t.Errorf("%d rows left", left)
 	}
+	// A Session removed before it ran never gets the run of the next one of its name.
+	again := SessionRef{"ns", "again"}
+	object := func(uid string) Item {
+		return must(q.EnqueueSession(ctx, again, uid, PoolRef{}, 0, Trigger{Kind: "resource"}, Log{Hours: 1}))(t)
+	}
+	check(t, q.Remove(ctx, object("first").ID))
+	check(t, q.Forget(ctx, again))
+	object("second")
+	for must(q.Claim(ctx, wide))(t).Session != again {
+	}
+	must(q.Bind(ctx, again, 1))(t)
+	for _, e := range must(q.ListTriggers(ctx, TriggerFilter{Kind: "resource"}))(t) {
+		if (e.Run == 1) != (e.SessionUID == "second") {
+			t.Errorf("after the bind: %+v", e)
+		}
+	}
+
 }
 
 func TestUpgradeFrom07(t *testing.T) {

@@ -341,6 +341,14 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	c.flush() // what a crash left uncounted
 	history := &history{f: f, ref: ref, to: to, stale: last > 0}
 	defer history.drop()
+	// Waited for before the run counts as drained: nothing marks or revives the Session then.
+	var watch sync.WaitGroup
+	watching, stopWatching := context.WithCancel(ctx)
+	defer watch.Wait()
+	defer stopWatching()
+	if !ended {
+		watch.Go(func() { f.watchIdle(watching, ref, to) })
+	}
 	saving, stopSaving := context.WithCancel(ctx)
 	saved := make(chan struct{})
 	go func() {

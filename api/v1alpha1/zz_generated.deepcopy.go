@@ -1336,7 +1336,6 @@ func (in *SessionPoolSpec) DeepCopyInto(out *SessionPoolSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	out.TTLAfterLastActivity = in.TTLAfterLastActivity
 	if in.HistoryHours != nil {
 		in, out := &in.HistoryHours, &out.HistoryHours
 		*out = new(int32)
