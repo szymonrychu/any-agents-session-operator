@@ -47,6 +47,12 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              historyHours:
+                default: 72
+                format: int32
+                maximum: 87600
+                minimum: 0
+                type: integer
               maxSessions:
                 format: int32
                 minimum: 1

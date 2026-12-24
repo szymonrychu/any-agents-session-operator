@@ -331,21 +331,28 @@ func fill(t *testing.T, a *S3, k SessionKey, run, n int) {
 	wg.Wait()
 }
 
-func TestEventsListOnlyWhatFollows(t *testing.T) {
-	a := newArchive(t)
-	fill(t, a, key, 1, 3000)
+// countKeys makes a count the keys its listings return.
+func countKeys(t *testing.T, a *S3) *atomic.Int64 {
+	t.Helper()
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(testConfig.CABundle)
-	var keys atomic.Int64
+	keys := new(atomic.Int64)
 	client, err := minio.New(strings.TrimPrefix(testConfig.Endpoint, "https://"), &minio.Options{
 		Creds:        credentials.NewStaticV4(testConfig.AccessKey, testConfig.SecretKey, ""),
 		Secure:       true,
 		Region:       testConfig.Region,
 		BucketLookup: minio.BucketLookupPath,
-		Transport:    listed{&http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}, &keys},
+		Transport:    listed{&http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}, keys},
 	})
 	check(t, err)
 	a.s3 = client
+	return keys
+}
+
+func TestEventsListOnlyWhatFollows(t *testing.T) {
+	a := newArchive(t)
+	fill(t, a, key, 1, 3000)
+	keys := countKeys(t, a)
 	if got := list(t, a, key, Cursor{1, 2990}); !slices.Equal(got, []string{"1/2991", "1/2992", "1/2993", "1/2994", "1/2995", "1/2996", "1/2997", "1/2998", "1/2999", "1/3000"}) {
 		t.Fatalf("got %v", got)
 	}
@@ -443,6 +450,99 @@ func TestDelete(t *testing.T) {
 	}
 	if err := a.Delete(ctx, SessionKey{"ns", "", ""}); err == nil {
 		t.Fatal("deleted with an incomplete key")
+	}
+}
+
+func runEvents(t *testing.T, a *S3, run int, after int64) (got []int64) {
+	t.Helper()
+	for e, err := range a.RunEvents(t.Context(), key, run, after) {
+		check(t, err)
+		if e.Run != run {
+			t.Fatalf("event of run %d in run %d", e.Run, run)
+		}
+		got = append(got, e.Seq)
+	}
+	return got
+}
+
+func TestRunEvents(t *testing.T) {
+	a := newArchive(t)
+	ctx := t.Context()
+	check(t, a.AppendEvents(ctx, key, 1, events(1, 2, 3)))
+	check(t, a.AppendEvents(ctx, key, 10, events(7)))
+	check(t, a.AppendEvents(ctx, key, 2, events(1, 2, 3)))
+	check(t, a.AppendEvents(ctx, key, 2, events(2, 3, 4)))
+	check(t, a.AppendEvents(ctx, key, 2, []Event{{Seq: OperatorSeq, Data: events(0)[0].Data}}))
+	for _, c := range []struct {
+		run   int
+		after int64
+		want  []int64
+	}{
+		{2, -1, []int64{0, 1, 2, 3, 4}},
+		{2, 0, []int64{1, 2, 3, 4}},
+		{2, 2, []int64{3, 4}},
+		{3, -1, nil},
+	} {
+		if got := runEvents(t, a, c.run, c.after); !slices.Equal(got, c.want) {
+			t.Errorf("run %d after %d: %v, want %v", c.run, c.after, got, c.want)
+		}
+	}
+}
+
+func TestRunEventsListsOnlyWhatIsRead(t *testing.T) {
+	a := newArchive(t)
+	fill(t, a, key, 1, 3000)
+	check(t, a.AppendEvents(t.Context(), key, 2, events(1)))
+	keys := countKeys(t, a)
+	for e, err := range a.RunEvents(t.Context(), key, 1, -1) {
+		check(t, err)
+		if e.Seq != 1 {
+			t.Fatalf("seq %d", e.Seq)
+		}
+		break
+	}
+	if n := keys.Load(); n == 0 || n > 1000 {
+		t.Errorf("listed %d keys", n)
+	}
+}
+
+func TestDeleteKeepsTheNamedRuns(t *testing.T) {
+	a := newArchive(t)
+	ctx := t.Context()
+	other := SessionKey{"ns", "a", "uid-2"}
+	for _, k := range []SessionKey{key, other} {
+		check(t, a.PutTranscript(ctx, k, 1, "id", strings.NewReader("body")))
+		check(t, a.PutSubagents(ctx, k, 1, strings.NewReader("files")))
+		for _, run := range []int{1, 2, 12} {
+			check(t, a.AppendEvents(ctx, k, run, events(1)))
+		}
+	}
+	_, err := a.core().NewMultipartUpload(ctx, a.bucket, a.dir(key)+transcriptName, minio.PutObjectOptions{})
+	check(t, err)
+	objects := func(k SessionKey) (names []string) {
+		for o := range a.s3.ListObjects(ctx, a.bucket, minio.ListObjectsOptions{Prefix: a.dir(k), Recursive: true}) {
+			check(t, o.Err)
+			names = append(names, strings.TrimPrefix(o.Key, a.dir(k)))
+		}
+		return names
+	}
+	before := objects(other)
+
+	check(t, a.Delete(ctx, key, 1))
+	check(t, a.Delete(ctx, key, 1))
+	if got, want := objects(key), []string{chunkName(1, 1, 1)}; !slices.Equal(got, want) {
+		t.Fatalf("left %v, want %v", got, want)
+	}
+	for u := range a.s3.ListIncompleteUploads(ctx, a.bucket, a.dir(key)+transcriptName, true) {
+		t.Fatalf("upload left: %s %v", u.Key, u.Err)
+	}
+	check(t, a.DeleteRun(ctx, key, 1))
+	check(t, a.DeleteRun(ctx, key, 1))
+	if got := objects(key); len(got) != 0 {
+		t.Fatalf("left %v", got)
+	}
+	if got := objects(other); !slices.Equal(got, before) {
+		t.Fatalf("other session: %v, had %v", got, before)
 	}
 }
 

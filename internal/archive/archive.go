@@ -61,5 +61,11 @@ type Archive interface {
 	AppendEvents(ctx context.Context, k SessionKey, run int, events []Event) error
 	// Events yields the events after the cursor by run and seq.
 	Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[Event, error]
-	Delete(ctx context.Context, k SessionKey) error
+	// RunEvents yields the events of one run after seq after, -1 for all of them, and lists only
+	// as far as it is read.
+	RunEvents(ctx context.Context, k SessionKey, run int, after int64) iter.Seq2[Event, error]
+	// Delete erases everything of a Session but the events of the runs in keep.
+	Delete(ctx context.Context, k SessionKey, keep ...int) error
+	// DeleteRun erases the events of one run.
+	DeleteRun(ctx context.Context, k SessionKey, run int) error
 }
