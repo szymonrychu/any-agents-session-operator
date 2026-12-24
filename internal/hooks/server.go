@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,9 +29,11 @@ const (
 	Stop               = "Stop"
 	StopFailure        = "StopFailure" // instead of Stop when an API error ends the turn
 	Interrupt          = "Interrupt"
+	// StatusLine is served for the statusLine command, which is no hook.
+	StatusLine = "StatusLine"
 )
 
-// Events lists every served event.
+// Events lists every served hook event.
 var Events = []string{SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop, StopFailure, Interrupt}
 
 // MaxBodyBytes caps a hook request body.
@@ -185,12 +188,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func knownEvent(event string) bool {
-	for _, e := range Events {
-		if e == event {
-			return true
-		}
-	}
-	return false
+	return event == StatusLine || slices.Contains(Events, event)
 }
 
 func (s *Server) dispatch(ctx context.Context, p Payload) (block bool) {

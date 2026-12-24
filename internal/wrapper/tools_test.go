@@ -14,7 +14,12 @@ import (
 // scripted is a scenario in a file: an environment variable holds only 128 KiB.
 func scripted(t *testing.T, turns ...map[string]any) string {
 	t.Helper()
-	b, err := json.Marshal(map[string]any{"boot": map[string]any{"min_seconds": 0.1}, "turns": turns})
+	return scriptedDoc(t, map[string]any{"boot": map[string]any{"min_seconds": 0.1}, "turns": turns})
+}
+
+func scriptedDoc(t *testing.T, scenario map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(scenario)
 	if err != nil {
 		t.Fatal(err)
 	}
