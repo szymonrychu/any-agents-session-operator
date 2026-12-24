@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -201,6 +202,7 @@ func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	w := newWorld(t)
 	short := w.pool("short", 1, func(p *v1alpha1.SessionPool) {
 		p.Spec.TTLAfterLastActivity.Duration = 2 * time.Second
+		p.Spec.HistoryHours = ptr.To[int32](0) // with history the events of a run outlive it
 		p.Spec.Mounts = []v1alpha1.Mount{{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{Size: resource.MustParse("1Gi")}}}
 	})
 	long := w.pool("long", 1)
