@@ -179,6 +179,9 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
 	v1("GET /v1/triggers", s.listTriggers)
 	v1("GET /v1/triggers/{id}", s.getTrigger)
+	v1("GET /v1/chats", s.listChats)
+	v1("GET /v1/chats/{ns}/{chat}/messages", s.listChatMessages)
+	v1("GET /v1/chats/{ns}/{chat}/messages/{id}", s.getChatMessage)
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
