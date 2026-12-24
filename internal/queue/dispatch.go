@@ -82,6 +82,9 @@ func (q *Postgres) Reject(ctx context.Context, messageID uuid.UUID, reason strin
 // Drop removes an item that can never start, ends its Session and says why.
 func (q *Postgres) Drop(ctx context.Context, itemID uuid.UUID, reason string) error {
 	return q.locked(ctx, func(tx pgx.Tx) error {
+		if err := lockSession(ctx, tx, itemID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE items SET state = 'removed', reason = $2
 			WHERE id = $1 AND state IN ('queued', 'claimed')`, itemID, reason)
 		if err != nil || tag.RowsAffected() == 0 {
