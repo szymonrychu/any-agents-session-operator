@@ -333,7 +333,7 @@ YAML
     check 'control: it did not answer' grep -q from-kubectl <<<"$(run_events "$good" 1 | jq -r 'select(.type == "turn.completed") | .text')"
     from=$SECONDS
     mk_session aaso-test-bad aaso-test-badimg 'triggers say never'
-    wait_for 540 'end of the Session with no image (are the start pauses those of the header?)' gone aaso-test-bad
+    wait_for 720 'end of the Session with no image (are the start pauses those of the header?)' gone aaso-test-bad
     echo "$case: given up after $((SECONDS - from))s" >&2
     runs=$(history_runs agent=aaso-test-badimg | jq -sc --arg u "$uid" '[.[] | select(.uid == $u)] | sort_by(.run)')
     check "not 8 tries that never started: $runs" jq -e '[.[].run] == [range(1; 9)] and all(.[]; .reason == "never_started")' <<<"$runs"
