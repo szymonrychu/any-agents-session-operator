@@ -32,6 +32,7 @@ type SessionView struct {
 	Run          int32                 `json:"run"`
 	Position     int32                 `json:"position,omitempty"`
 	Unread       int                   `json:"unread"`
+	Key          string                `json:"key,omitempty"`
 	LastActivity *metav1.Time          `json:"lastActivity,omitempty"`
 	Message      string                `json:"message,omitempty"`
 }
@@ -62,7 +63,10 @@ func phaseOf(s *v1alpha1.Session) v1alpha1.SessionPhase {
 }
 
 func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView, error) {
-	unread, err := s.Queue.Unread(ctx, ref(sess))
+	row, err := s.Queue.Session(ctx, ref(sess))
+	if errors.Is(err, queue.ErrNotFound) {
+		err = nil // made with kubectl just now
+	}
 	st := sess.Status
 	var labels map[string]string
 	if len(sess.Spec.Labels) > 0 {
@@ -73,7 +77,8 @@ func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView,
 	}
 	return SessionView{Namespace: sess.Namespace, Name: sess.Name, UID: sess.UID,
 		Agent: string(sess.Spec.AgentRef), Labels: labels,
-		Pool: string(sess.Spec.PoolRef), Phase: phaseOf(sess), Run: st.Run, Position: st.QueuePosition, Unread: unread,
+		Pool: string(sess.Spec.PoolRef), Phase: phaseOf(sess), Run: st.Run, Position: st.QueuePosition, Unread: row.Unread,
+		Key:          row.Key,
 		LastActivity: st.LastActivity, Message: st.Message}, err
 }
 
@@ -226,7 +231,10 @@ func (s *Server) DeleteSession(ctx context.Context, c Caller, namespace, name st
 		return err
 	}
 	// The UID keeps a recreated Session alive.
-	return s.Client.Delete(ctx, sess, client.Preconditions{UID: &sess.UID})
+	if err := s.Client.Delete(ctx, sess, client.Preconditions{UID: &sess.UID}); err != nil {
+		return err
+	}
+	return s.Queue.End(ctx, ref(sess), string(sess.UID), "removed")
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request, c Caller) error {
@@ -244,6 +252,17 @@ type MessageView struct {
 	State  queue.MessageState `json:"state"`
 	TurnID string             `json:"turnId,omitempty"`
 	Reason string             `json:"reason,omitempty"`
+	// Trigger is absent for one stored before the triggers were.
+	Trigger *queue.Trigger `json:"trigger,omitempty"`
+}
+
+func utc(t *queue.Trigger) *queue.Trigger {
+	if t == nil {
+		return nil
+	}
+	out := *t
+	out.At = out.At.UTC()
+	return &out
 }
 
 // Messages returns those of a Session, in order of arrival.
@@ -258,7 +277,8 @@ func (s *Server) Messages(ctx context.Context, c Caller, namespace, name string)
 	}
 	out := []MessageView{}
 	for _, m := range messages {
-		out = append(out, MessageView{ID: m.ID, Sender: m.DedupID, Lane: m.Lane, State: m.State, TurnID: m.TurnID, Reason: m.Reason})
+		out = append(out, MessageView{ID: m.ID, Sender: m.DedupID, Lane: m.Lane, State: m.State, TurnID: m.TurnID, Reason: m.Reason,
+			Trigger: utc(m.Trigger)})
 	}
 	return out, nil
 }
@@ -328,7 +348,10 @@ func (s *Server) Stop(ctx context.Context, c Caller, namespace, name string) err
 	}
 	patch := client.MergeFrom(sess.DeepCopy())
 	sess.Spec.Stop = true
-	return s.Client.Patch(ctx, sess, patch)
+	if err := s.Client.Patch(ctx, sess, patch); err != nil {
+		return err
+	}
+	return s.Queue.End(ctx, ref(sess), string(sess.UID), "stopped")
 }
 
 func (s *Server) stop(w http.ResponseWriter, r *http.Request, c Caller) error {

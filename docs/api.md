@@ -37,7 +37,8 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 
 ## Sessions
 
-Only living Sessions are here. A Session that ended is deleted, and every call for it answers 404,
+Only living Sessions are here. A Session that ended takes no message at once and is deleted
+shortly after; from then on every call for it answers 404,
 except the reads of the history (see [Alive or ended](triggers.md#alive-or-ended)).
 
 Every entry of `GET /v1/sessions`, and the answer of `GET /v1/sessions/{ns}/{name}`, names the
@@ -70,6 +71,10 @@ the entry in the [trigger log](#triggers), empty when none is kept. With it a cl
 | `pool` | Of the queue item: `queued`, `claimed`, `done`, `removed`. | `session` is empty while it waits; `position` is in the pool's queue, 0 once it left. The answer also has `item`, the id `/v1/queue` takes. |
 | `session` | Of the message: `pending`, `delivered`, `unconfirmed`. | The Session and its queue position, 0 when it does not wait. |
 
+A message that joins a living Session through its `key` answers as one for the target `session`:
+`state` is that of the message, `session` its name, also while it waits for a slot, `position` that
+of the Session in the queue, and there is no `item`.
+
 A message to an ended Session is 404 `not_found`, at once, also while it closes. A stopped or
 deleted Session is ended as soon as that call answered.
 
@@ -86,11 +91,11 @@ For the target `pool`:
 - `key`: messages with the same pool and key go to the same Session while it is alive, else a new
   one starts. Looking it up and storing are one step, also with several API copies. Without `key`
   every message starts a Session. A key is 1 to 256 printable characters; those that start with
-  `webhook/` or `schedule/` are the operator's (400).
+  `webhook/` or `schedule/` are the operator's (400). An empty one is none.
 - `followupText` goes to the living Session; without it `text` is used for both. It needs `key`
-  (400).
+  (400), and it is bound like `text`.
 - `trigger`: what caused the message. A caller may set only the kind `matrix` (400 otherwise),
-  with `name`, `id` and `from` of at most 256 characters each. Without `trigger` the kind is `api`
+  with `name`, `id` and `from` of at most 256 characters each and without NUL. Without `trigger` the kind is `api`
   and its `id` that of the message.
 - An `id` counts once per pool, whatever Session it went to.
 - For a message that joins a living Session `priority` and `labels` have no effect.
@@ -117,9 +122,10 @@ One entry per event that started or fed a run, also for those that started nothi
 [outcomes and reasons](triggers.md#the-trigger-log) are explained there. Both calls need the
 admin token, or a pool token for the entries of its own pool.
 
-Every filter is optional. The list is ordered by `at`, newest first, and `since` and `until` (RFC
-3339) select by it: `since` included, `until` not. A run that a Schedule made up stands at its
-planned time. `limit`, `after` and `next` work as in [the list of the history](#the-list).
+Every filter is optional. The answer is `{"triggers": [...], "next": "..."}`, ordered by `at`,
+newest first, and `since` and `until` (RFC 3339) select by it: `since` included, `until` not. A run
+that a Schedule made up stands at its planned time. `limit` (1 to 200, default 50), `after` and
+`next` work as in [the list of the history](#the-list).
 
 ```json
 {"id": "0192f0c1-...",
@@ -133,7 +139,7 @@ waits for a slot.
 
 `GET /v1/triggers/{id}` adds, for an event of a Webhook, `event` with `headers` and `body`: the
 whole event, without masking and without the header that carries the login. `body` is the JSON as
-it came; bytes that are no UTF-8 come as U+FFFD.
+it came, apart from white space; bytes that are no UTF-8 come as U+FFFD.
 
 ## What a Session can reach
 
@@ -149,7 +155,8 @@ a token.
 
 Each event has the id `<run>.<seq>`, its type as `event:` and one JSON object as `data:`. The
 stream starts with the history and follows the Session, also into later runs. When the Session ends, an
-open stream still gets everything up to `run.complete` and then ends; a new one gets 404. The
+open stream still gets everything up to `run.complete` and then ends; once the Session is deleted a
+new one gets 404. The
 token is
 checked when the stream opens only: an open one goes on after the token changed. Resume with
 `Last-Event-ID` or `after`; the header wins. `follow=false` ends after what exists now.

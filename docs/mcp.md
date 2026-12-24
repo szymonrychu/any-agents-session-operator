@@ -64,8 +64,9 @@ An answer is at most 40,000 bytes, so a page holds as many entries as fit.
 - `event_get` answers raw text: a part of the event as the API sends it, cut between two
   characters. While there is more, a second block `{"bytes": 786432, "next": 39800}` follows;
   pass `next` as `offset`. The parts put together are the event, byte for byte if it is UTF-8.
-- An event of the trigger log that is larger than a page comes with the first part of its body as
-  text, `bytes` and `cut: true`. The API shows it in full.
+- An entry of `trigger_get` that is larger than a page comes with the first part of `event.body` as
+  text, `bytes` (the size of the whole body) and `cut: true`; headers that alone do not fit are
+  left out. The API shows it in full.
 - Bytes that are no UTF-8 come as U+FFFD, in `event_get` and in `view=full`; `bytes` and
   `offset` count the event after that.
 
