@@ -1,0 +1,52 @@
+# A planner asks a pool of reviewers for a review and gets the answer as a message (docs/chat.md).
+# It needs chat.enabled in the chart, and goes on top of quickstart.yaml, which has the AgentAuth
+# claude. Set the wrapper image as there. Apply the Session by hand: do not keep it in GitOps.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentsChat
+metadata:
+  name: feature-x
+spec:
+  historyHours: 72
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: planner
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: reviewer
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0
+  # An idle reviewer holds a slot of the pool.
+  idleTimeout: 5m
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata:
+  name: reviewers
+spec:
+  agentRef: reviewer
+  maxSessions: 3
+  description: Reviews one branch. Send the repository, the branch and the goal.
+  chatRefs:
+    - name: feature-x
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Session
+metadata:
+  name: planner
+spec:
+  agentRef: planner
+  description: Plans feature X and decides.
+  prompt: Plan feature X, then ask the pool reviewers for a review of each branch.
+  chatRefs:
+    - name: feature-x
+      allowNewSessions: true

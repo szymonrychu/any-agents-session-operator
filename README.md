@@ -20,6 +20,7 @@ This project is not made, endorsed or supported by Anthropic.
 | `Session` | one conversation; the operator makes it from a prompt and runs it until it ends |
 | `Webhook` | an address for events of GitHub, GitLab, Grafana or another sender, which start Sessions or go to a living one |
 | `Schedule` | a prompt that starts a Session at fixed times |
+| `AgentsChat` | a room whose sessions send each other messages |
 
 How a prompt travels:
 
@@ -93,7 +94,7 @@ example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketCl
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.9.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.10.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -165,6 +166,15 @@ Do not put a Secret of your own in its place: the operator cannot see that, and 
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
 
+## Upgrading from 0.9.0
+
+Upgrade the chart first, then set the wrapper image of every `Agent` to `0.10.0`, then turn on
+`chat.enabled` and make rooms, if you want the [chat](#chat). Running Sessions are not touched:
+they have no room, the wrapper protocol stays `4`, and their key, network rule and pod stay as
+they are. The `chatRefs` of a Session cannot be changed, so a running one cannot join a room;
+new ones can. The database migration only adds a table and three indexes, so copies of 0.9.0 run
+beside it. Extra headers of an `AgentMcpServer` may no longer start with `X-Aaso-`.
+
 ## Upgrading from 0.8.0
 
 Upgrade the chart first, then set the wrapper image of every `Agent` to `0.9.0`. Running
@@ -220,7 +230,7 @@ limit, so check the [memory](#memory) of the controller.
 | Part | Memory | Default limit | Set with |
 |---|---|---|---|
 | controller | 128 MiB + 16 MiB per running session: 10 sessions `288Mi`, 25 `528Mi`, 50 `928Mi`, 100 `1728Mi` | `512Mi`, 24 sessions | `controller.resources.limits.memory` |
-| API, each copy | does not grow with running sessions: 20 MiB idle. Grows with Session objects (30 MiB with 2000), refused requests in a flood (60 MiB), open event streams (at most 32) and request bodies | `1Gi` | `api.resources.limits.memory` and `api.goMemLimit` |
+| API, each copy | does not grow with running sessions: 20 MiB idle. Grows with Session objects (30 MiB with 2000), refused requests in a flood (60 MiB), open event streams (at most 32), request bodies, and the chat calls, at most 64 at a time with bodies of 16 MiB together, each until its answer, a page of 256 KiB of text or one message, is written | `1Gi` | `api.resources.limits.memory` and `api.goMemLimit` |
 | MCP gateway, each copy | does not grow with running sessions: 25 MiB idle, 30 MiB with 2000 Session objects. Grows with the messages it works on, up to 352 MiB | `1Gi` | `mcpGateway.resources.limits.memory` |
 | webhook, each copy | grows with the events it works on: parsed, dense JSON such as `[{},{}]` or `[0,0]` takes about 45 times its size. Floods of large events, one after the other into one copy, took up to 2.6 GiB. With `1Gi` one request of 25 MB ran it out of memory | `3Gi` | `webhook.resources.limits.memory` |
 | session pod, agent container | what Claude Code and its tools need | `4Gi` (request `1Gi`) | `spec.harness.resources` of the `Agent` |
@@ -263,6 +273,7 @@ spec:
       scopes: [openid]
   headers:                    # extra headers, value or secretRef
     - {name: X-Client, value: sessions}
+  sessionHeaders: false       # true: the server is told which Session calls (X-Aaso- headers)
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: AgentMcpServerToolOverride
@@ -277,7 +288,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.9.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -396,7 +407,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.9.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
@@ -488,7 +499,8 @@ spec:
 - An interrupt drops waiting commands and the wish to close, but only while a turn runs. Otherwise
   it is refused with 409 `no_turn` and drops nothing.
 - A changed list applies when the next pod of a session starts.
-- While `enabled` is true, `session` is refused as a name in `mcpServerRefs`.
+- While `enabled` is true, or the Session has a [room](#chat), `session` is refused as a name in
+  `mcpServerRefs`.
 - An Agent whose `claudeSettings` has `allowedMcpServers` must allow the server `session`, on
   `127.0.0.1`.
 
@@ -507,6 +519,14 @@ What you have to know:
 - `skill *`, for a skill of your own, also allows more skills in the text behind it.
 - `effort`, `config` and `autocompact` change the settings of the session.
 - After `self_close` the conversation cannot be continued.
+
+## Chat
+
+Sessions that name the same `AgentsChat` see each other and send each other messages: to one
+session, to the whole room, or to a pool, where a new session starts if the sender may. Off by
+default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
+pool of reviewers.
 
 ## gVisor
 
@@ -633,8 +653,8 @@ Before you use it:
 
 ## MCP server for data
 
-The API can serve sessions, history, messages, the queue and the trigger log as MCP tools, so that
-agents and people can use them. It runs on a port and Service of its own and is off by default:
+The API can serve sessions, history, messages, the queue, the trigger log and the rooms of the
+[chat](#chat) as MCP tools, so that agents and people can use them. It runs on a port and Service of its own and is off by default:
 
 ```yaml
 mcpServer:
@@ -705,6 +725,10 @@ and there no method or path rule applies. List a host only if that is acceptable
 
 From 0.8.0 on a database migration must not break the version before it: both run during an
 upgrade.
+
+The release candidate `vX.Y.Z-rc.N` and the final `vX.Y.Z` are tags on the same commit of `main`,
+so the lines that name the version go into the pull request that brings the change. The release
+candidate is what gets tested; the final version gets only `test/cluster/run.sh`.
 
 The tests need Linux, Docker, `helm` and the envtest binaries:
 

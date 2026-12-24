@@ -2,7 +2,7 @@
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
 # model is asked. Parameters by environment, see below and lib.sh. KEEP=1 keeps the objects.
 #
-#   test/cluster/run.sh             # message tool mcp resume stop self, and webhook if there is one
+#   test/cluster/run.sh             # message tool mcp resume stop self, and webhook and chat if there are
 #   test/cluster/run.sh case...     # those only, of the above and of
 #     security wrapper-port containers logs closing                       (case-pod.sh)
 #     endpoint-x-api-key endpoint-bearer hostile auth-missing-secret      (case-login.sh)
@@ -12,6 +12,7 @@
 #     history-load history-expiry                                         (case-load.sh)
 #     self-name self-many                                                 (case-self.sh)
 #     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
+#     chat                                                               (case-chat.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
@@ -30,6 +31,7 @@
 # tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
+# The chat case is left out when the release has no chat port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 set -euo pipefail
@@ -99,6 +101,19 @@ setup() {
   fi
   api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
     -o jsonpath='{.items[0].metadata.name}') || return
+  chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
+    -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+  if ((named == 0)); then
+    if [[ -n $chat ]]; then
+      cases+=(chat)
+      loaded chat
+    else
+      echo 'skip chat: the release has no chat port'
+    fi
+  fi
+  if wants chat; then
+    [[ -n $chat ]] || { echo 'the release has no chat port' >&2; return 1; }
+  fi
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
@@ -172,6 +187,7 @@ spec:
   labels: {any-agents.io/history-reader: "true"} # for an operator whose API admits only those
   envs:
     - {name: AASO_TEST_API, value: "http://$api_service.$OPERATOR_NAMESPACE.svc.cluster.local:8080"}
+    - {name: AASO_TEST_CHAT, value: "$chat"}
   egressRefs: [aaso-test-api]
   mcpServerRefs: [{name: aaso-test-mcp}]
   volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
@@ -332,7 +348,7 @@ case_stop() {
 }
 
 # The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in webhook self pod login history data triggers load gvisor; do # one case-<group>.sh each
+for group in webhook self pod login history data triggers load gvisor chat; do # one case-<group>.sh each
   # shellcheck source=/dev/null
   . "$here/case-$group.sh"
 done

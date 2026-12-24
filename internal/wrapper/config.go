@@ -47,6 +47,8 @@ type Config struct {
 	MCPConfig string
 	// SelfCommand lists the commands the agent may run in its session; nil offers no tools.
 	SelfCommand []string
+	// ChatURL is where the chat tools send their calls, with a trailing slash; empty offers none.
+	ChatURL string
 	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
 	// hooks together; 0 no limit.
 	HookDir     string
@@ -88,6 +90,7 @@ func FromEnv(environ []string) (Config, error) {
 		HookDir:   vars["WRAPPER_HOOK_DIR"],
 
 		StopMessage: vars["WRAPPER_STOP_MESSAGE"],
+		ChatURL:     vars["WRAPPER_CHAT_URL"],
 	}
 	if list := vars["WRAPPER_SELF_COMMAND"]; list != "" {
 		if err := json.Unmarshal([]byte(list), &cfg.SelfCommand); err != nil {

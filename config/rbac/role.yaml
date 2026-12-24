@@ -49,6 +49,7 @@ rules:
   - agentmcpservers
   - agentmcpservertooloverrides
   - agents
+  - agentschats
   - schedules
   - sessionpools
   verbs:
@@ -62,6 +63,7 @@ rules:
   - agenthttpegresses/status
   - agentmcpservers/status
   - agents/status
+  - agentschats/status
   - schedules/status
   - sessionpools/status
   - sessions/finalizers

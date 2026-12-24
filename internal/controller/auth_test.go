@@ -80,7 +80,7 @@ func TestAnAgentFollowsItsAuth(t *testing.T) {
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	must(t, err)
-	must(t, controller.SetupConditions(mgr, map[string]string{"app": "operator"}))
+	must(t, controller.SetupConditions(mgr, map[string]string{"app": "operator"}, false))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()

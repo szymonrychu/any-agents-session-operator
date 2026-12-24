@@ -361,53 +361,61 @@ func (q *Postgres) AddMessage(ctx context.Context, s SessionRef, dedupID, text s
 		t.At = time.Now()
 	}
 	var out Stored
-	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
-		var (
-			row       uuid.UUID
-			uid, pool string
-			alive     = true
-		)
-		err := tx.QueryRow(ctx, `SELECT id, uid, pool FROM sessions WHERE ns = $1 AND name = $2 AND ended_at IS NULL FOR UPDATE`,
-			s.Namespace, s.Name).Scan(&row, &uid, &pool)
-		if errors.Is(err, pgx.ErrNoRows) {
-			alive = false
-			err = tx.QueryRow(ctx, `SELECT id FROM sessions WHERE ns = $1 AND name = $2`+lastFirst, s.Namespace, s.Name).Scan(&row)
-		}
-		if err != nil {
-			return err
-		}
-		if dedupID != "" {
-			var log *uuid.UUID
-			m, err := scanMessage(tx.QueryRow(ctx, `SELECT `+messageColumns+`, log FROM messages
-				WHERE session = $1 AND dedup_id = $2`, row, dedupID), &log)
-			if err == nil {
-				out = Stored{Outcome: OutcomeSent, Duplicate: true, Session: s, Message: m}
-				if log != nil {
-					out.Log = *log
-				}
-				return nil
-			}
-			if !errors.Is(err, ErrNotFound) {
-				return err
-			}
-		}
-		if !alive {
-			return ErrNotFound
-		}
-		log, err := writeEntry(ctx, tx, TriggerEntry{
-			Trigger: t, Namespace: s.Namespace, Pool: pool, Session: s.Name, SessionUID: uid, Outcome: OutcomeSent,
-		}, l)
-		if err != nil {
-			return err
-		}
-		m, err := insertMessage(ctx, tx, s, row, dedupID, text, lane, t, log)
-		out = Stored{Outcome: OutcomeSent, Session: s, Message: m, Log: log}
+	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) (err error) {
+		out, err = addMessage(ctx, tx, s, "", dedupID, text, lane, t, l)
 		return err
 	})
 	if err != nil {
 		return Stored{}, typed(err)
 	}
 	return out, nil
+}
+
+// addMessage locks the row of the living Session. With a uid, a Session of another object of
+// the name is ErrNotFound.
+func addMessage(ctx context.Context, tx pgx.Tx, s SessionRef, want, dedupID, text string, lane Lane,
+	t Trigger, l Log,
+) (Stored, error) {
+	var (
+		row       uuid.UUID
+		uid, pool string
+		alive     = true
+	)
+	err := tx.QueryRow(ctx, `SELECT id, uid, pool FROM sessions WHERE ns = $1 AND name = $2 AND ended_at IS NULL
+		AND ($3 = '' OR uid IN ('', $3)) FOR UPDATE`, s.Namespace, s.Name, want).Scan(&row, &uid, &pool)
+	if errors.Is(err, pgx.ErrNoRows) {
+		alive = false
+		err = tx.QueryRow(ctx, `SELECT id FROM sessions WHERE ns = $1 AND name = $2`+lastFirst, s.Namespace, s.Name).Scan(&row)
+	}
+	if err != nil {
+		return Stored{}, typed(err)
+	}
+	if dedupID != "" {
+		var log *uuid.UUID
+		m, err := scanMessage(tx.QueryRow(ctx, `SELECT `+messageColumns+`, log FROM messages
+			WHERE session = $1 AND dedup_id = $2`, row, dedupID), &log)
+		if err == nil {
+			out := Stored{Outcome: OutcomeSent, Duplicate: true, Session: s, Message: m}
+			if log != nil {
+				out.Log = *log
+			}
+			return out, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return Stored{}, err
+		}
+	}
+	if !alive {
+		return Stored{}, ErrNotFound
+	}
+	log, err := writeEntry(ctx, tx, TriggerEntry{
+		Trigger: t, Namespace: s.Namespace, Pool: pool, Session: s.Name, SessionUID: uid, Outcome: OutcomeSent,
+	}, l)
+	if err != nil {
+		return Stored{}, err
+	}
+	m, err := insertMessage(ctx, tx, s, row, dedupID, text, lane, t, log)
+	return Stored{Outcome: OutcomeSent, Session: s, Message: m, Log: log}, err
 }
 
 // AddFirst does nothing for a Session that ended or has no row. The starting prompt has the
@@ -445,6 +453,13 @@ func (q *Postgres) Unread(ctx context.Context, s SessionRef) (n int, err error) 
 	err = q.db.QueryRow(ctx, `SELECT count(*) FROM messages WHERE session_ns = $1 AND session_name = $2 AND state = 'pending'`,
 		s.Namespace, s.Name).Scan(&n)
 	return n, err
+}
+
+// lockSession locks the Session of an item. It comes before any change of the item: that is the
+// order of EnqueueSession and Forget.
+func lockSession(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT FROM sessions WHERE id = (SELECT session FROM items WHERE id = $1) FOR UPDATE`, itemID)
+	return err
 }
 
 // endItem ends the Session of a removed item. One whose object was never seen is forgotten

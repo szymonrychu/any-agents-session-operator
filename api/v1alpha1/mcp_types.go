@@ -56,6 +56,7 @@ type McpHeader struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.auth) || !has(self.headers) || self.headers.all(h, !h.name.matches('^(?i)authorization$'))",message="headers cannot set Authorization when auth is set"
+// +kubebuilder:validation:XValidation:rule="!has(self.headers) || self.headers.all(h, !h.name.matches('^(?i)x-aaso-'))",message="headers cannot start with X-Aaso-"
 type McpServerSpec struct {
 	// +kubebuilder:validation:Pattern=`^https?://[^/?#@]+(/[^?#]*)?$`
 	URL string `json:"url"`
@@ -65,6 +66,8 @@ type McpServerSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Headers []McpHeader `json:"headers,omitempty"`
+	// SessionHeaders tells the server the namespace, name and uid of the calling Session.
+	SessionHeaders bool `json:"sessionHeaders,omitempty"`
 }
 
 type AgentMcpServerStatus struct {
