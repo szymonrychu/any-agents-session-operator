@@ -1,0 +1,139 @@
+"""Loads one copy of the API: 8 readers of the full history and 32 event streams at once.
+
+Run in a pod by load.sh: API, namespace, seconds, then uid and session of two runs as
+arguments; the two pool tokens on stdin, one a line, in the order of the runs. It prints one
+JSON line of counts, never a token or an event. With an MCP address as an eighth argument, and the static
+MCP token as a third line, the readers read over MCP: history_get view=full to its end, and every
+cut event whole with event_get.
+"""
+import json
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+READERS, STREAMS = 8, 32
+api, namespace, seconds, uid_a, session_a, uid_b, session_b = sys.argv[1:8]
+mcp = sys.argv[8] if len(sys.argv) > 8 else ""
+runs = [(uid_a, session_a), (uid_b, session_b)]
+tokens = [sys.stdin.readline().strip(), sys.stdin.readline().strip()]
+mcp_token = sys.stdin.readline().strip() if mcp else ""
+end = time.time() + float(seconds)
+lock = threading.Lock()
+
+
+def totals():
+    return {"done": 0, "failed": 0, "busy": 0, "bytes": 0, "errors": [], "events": [set(), set()]}
+
+
+readers, streams = totals(), totals()
+
+
+def add(into, key, n=1):
+    with lock:
+        into[key] += n
+
+
+def open_url(into, url, token=None):
+    """The answer of a GET; a 503 is waited out and counted."""
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    for attempt in range(60):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
+        except urllib.error.HTTPError as error:
+            if error.code != 503 or attempt == 59:
+                raise
+            add(into, "busy")
+            time.sleep(1)
+
+
+def read_run(which):
+    events, after = 0, None
+    while True:
+        url = "%s/v1/history/%s/1?view=full" % (api, runs[which][0])
+        with open_url(readers, url + ("" if after is None else "&after=%d" % after)) as answer:
+            data = answer.read()
+        add(readers, "bytes", len(data))
+        page = json.loads(data)
+        events += len(page["events"])
+        after = page.get("next")
+        if after is None:
+            return events
+
+
+def call(tool, args):
+    """The text blocks of one MCP tool call."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+    head = {"Authorization": "Bearer " + mcp_token, "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream"}
+    for attempt in range(60):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(mcp, body.encode(), head), timeout=120) as answer:
+                data = answer.read()
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 503 or attempt == 59:
+                raise
+            add(readers, "busy")
+            time.sleep(1)
+    add(readers, "bytes", len(data))
+    result = json.loads(data)["result"]
+    if result.get("isError"):
+        raise RuntimeError(tool + ": " + result["content"][0]["text"][:100])
+    return [block["text"] for block in result["content"]]
+
+
+def read_mcp(which):
+    events, after, uid = 0, None, runs[which][0]
+    while True:
+        args = {"uid": uid, "run": 1, "view": "full"}
+        page = json.loads(call("history_get", args if after is None else dict(args, after=after))[0])
+        for event in page["events"]:
+            events += 1
+            offset = 0 if event.get("cut") else None
+            while offset is not None:
+                parts = call("event_get", {"uid": uid, "run": 1, "seq": int(event["id"].split(".")[1]), "offset": offset})
+                offset = json.loads(parts[1])["next"] if len(parts) > 1 else None
+        after = page.get("next")
+        if after is None:
+            return events
+
+
+def read_stream(which):
+    events, size = 0, 0
+    url = "%s/v1/events?namespace=%s&session=%s&follow=false" % (api, namespace, runs[which][1])
+    with open_url(streams, url, tokens[which]) as answer:
+        for line in answer:
+            size += len(line)
+            events += line.startswith(b"data:")
+    add(streams, "bytes", size)
+    return events
+
+
+def loop(into, read, which):
+    while True:
+        try:
+            events = read(which)
+            with lock:
+                into["done"] += 1
+                into["events"][which].add(events)
+        except Exception as error:  # every failure is counted, the status line says which
+            with lock:
+                into["failed"] += 1
+                into["errors"].append(str(error)[:200])
+            time.sleep(1)
+        if time.time() >= end:
+            return
+
+
+threads = [threading.Thread(target=loop, args=(readers, read_mcp if mcp else read_run, i % 2)) for i in range(READERS)]
+threads += [threading.Thread(target=loop, args=(streams, read_stream, i % 2)) for i in range(STREAMS)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+for result in (readers, streams):
+    result["events"] = [sorted(counts) for counts in result["events"]]
+    result["errors"] = sorted(set(result["errors"]))[:10]
+print(json.dumps({"readers": readers, "streams": streams}))

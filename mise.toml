@@ -49,3 +49,21 @@ run = [
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd:maxDescLen=0 paths=./api/... output:crd:dir=config/crd",
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./internal/schedule/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
 ]
+
+# Checks a person starts by hand against an installed operator (test/demand/run.sh), check name
+# as argument. KUBECONFIG must name the cluster.
+[tasks."demand:claude"]
+description = "Run one check with the real Claude Code; costs tokens"
+run = "test/demand/run.sh claude"
+
+[tasks."demand:storage"]
+description = "Run the gVisor volume check (volume) on a storage class"
+run = "test/demand/run.sh storage"
+
+[tasks."demand:git"]
+description = "Run the git check (git) on your repositories"
+run = "test/demand/run.sh git"
+
+[tasks."demand:load"]
+description = "Run the load check (data-load) on one API copy"
+run = "test/demand/run.sh load"

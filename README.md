@@ -728,6 +728,12 @@ an upgrade or a lost copy; it needs `webhook.enabled`:
 
     NAMESPACE=sessions test/cluster/steady.sh 600
 
+Checks started by hand only, never by CI: `demand:claude` uses the real Claude Code and costs
+tokens; `demand:storage`, `demand:git` and `demand:load` use the stand-in. Each prints what it needs
+(checks and parameters at the top of `test/demand/run.sh`):
+
+    KUBECONFIG=cluster.yaml mise run demand:claude turn-subscription
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
