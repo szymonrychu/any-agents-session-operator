@@ -784,3 +784,33 @@ func TestMcpServerHostRule(t *testing.T) {
 		t.Error("a_b.example.com is accepted")
 	}
 }
+
+func TestSelfCommandEnv(t *testing.T) {
+	for name, c := range map[string]struct {
+		self *v1alpha1.SelfCommand
+		want map[string]string
+	}{
+		"unset": {nil, map[string]string{}},
+		"off":   {&v1alpha1.SelfCommand{AllowedCommands: []v1alpha1.AllowedCommand{"self-close"}}, map[string]string{}},
+		"on": {&v1alpha1.SelfCommand{Enabled: true, AllowedCommands: []v1alpha1.AllowedCommand{"compact *", "self-close"}},
+			map[string]string{"WRAPPER_SELF_COMMAND": `["compact *","self-close"]`}},
+		"empty": {&v1alpha1.SelfCommand{Enabled: true}, map[string]string{"WRAPPER_SELF_COMMAND": `[]`}},
+	} {
+		in := goldenInput()
+		in.Agent.Spec.SelfCommand = c.self
+		same(t, name, env(mustRender(t, in).Job.Spec.Template.Spec.Containers[0], "WRAPPER_SELF_COMMAND"), c.want)
+	}
+}
+
+func TestTheNameSessionIsTaken(t *testing.T) {
+	spec := goldenInput().Agent.Spec
+	spec.McpServerRefs = []v1alpha1.McpServerRef{{Name: "session"}}
+	if err := render.ValidateAgent(spec, nil); err != nil {
+		t.Error(err)
+	}
+	spec.SelfCommand = &v1alpha1.SelfCommand{Enabled: true}
+	want := "mcpServerRefs: session is the name of the wrapper's own MCP server, which selfCommand turns on"
+	if err := render.ValidateAgent(spec, nil); err == nil || err.Error() != want {
+		t.Error(err)
+	}
+}
