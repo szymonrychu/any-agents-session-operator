@@ -40,6 +40,8 @@ type Query struct {
 	After int64    // the last seq seen, -1 from the start
 	// PageBytes ends a page, ReadBytes ends it after so many bytes of events were read.
 	PageBytes, ReadBytes int
+	// EventBytes: a larger event is replaced by its id, type and size; 0: none.
+	EventBytes int
 }
 
 // Page is a part of the events of a run; Next is the After of the following one.
@@ -58,6 +60,9 @@ func Read(ctx context.Context, l Log, k archive.SessionKey, run int, q Query) (P
 		}
 		read += len(e.Data)
 		out, err := render(run, e, q.View, q.Types)
+		if err == nil && q.EventBytes > 0 && len(out) > q.EventBytes {
+			out, err = name(run, e, len(out))
+		}
 		if err != nil {
 			return Page{}, err
 		}
@@ -67,7 +72,7 @@ func Read(ctx context.Context, l Log, k archive.SessionKey, run int, q Query) (P
 				break
 			}
 			page.Events = append(page.Events, out)
-			size += len(out)
+			size += len(out) + 1 // and the comma that follows
 		}
 		seen = e.Seq
 		// Nothing follows the run-complete event, and JavaScript cannot hold its seq.
@@ -77,6 +82,17 @@ func Read(ctx context.Context, l Log, k archive.SessionKey, run int, q Query) (P
 		}
 	}
 	return page, nil
+}
+
+// name stands for an event that is too large to send: its id, type and size.
+func name(run int, e archive.Event, size int) (json.RawMessage, error) {
+	var in struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(e.Data, &in)
+	// The type comes from a pod and may be as large as the event.
+	kind, _ := Preview(in.Type, chars)
+	return Encode(&short{ID: fmt.Sprintf("%d.%d", run, e.Seq), Type: events.Type(kind), Bytes: int64(size), Cut: true})
 }
 
 // Event returns one event in full, or archive.ErrNotFound.
@@ -125,14 +141,14 @@ func render(run int, e archive.Event, view View, types []string) (json.RawMessag
 	if view == Full {
 		fields["id"] = json.RawMessage(strconv.Quote(id))
 		fields["run"] = json.RawMessage(strconv.Itoa(run))
-		return encode(fields)
+		return Encode(fields)
 	}
 	out := shorten(events.Type(kind), e.Data)
 	if out == nil {
 		return nil, nil
 	}
 	out.ID = id
-	return encode(out)
+	return Encode(out)
 }
 
 type short struct {
@@ -222,8 +238,8 @@ func shorten(kind events.Type, data []byte) *short {
 	return out
 }
 
-// encode is json.Marshal without HTML escaping.
-func encode(v any) (json.RawMessage, error) {
+// Encode is json.Marshal without HTML escaping.
+func Encode(v any) (json.RawMessage, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
