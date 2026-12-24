@@ -72,6 +72,10 @@ MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and 
 with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 
+A token that opens nothing gets 404, whatever its body says. The requests with a body that one
+API copy works on may declare 16 MiB together; one that does not fit gets 503
+`too_many_requests`: send it again. A refusal is sent once the body, up to 2 MiB of it, was read.
+
 ## What a Session can reach
 
 The `methods` and `paths` of an egress rule bind only traffic that goes through the proxy,
