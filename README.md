@@ -428,6 +428,8 @@ and there no method or path rule applies. List a host only if that is acceptable
 
 ## Develop
 
+`mise run install` sets up the commit hook. `mise run test` searches for secrets first.
+
 The tests need Linux, Docker, `helm` and the envtest binaries:
 
     mise run test
