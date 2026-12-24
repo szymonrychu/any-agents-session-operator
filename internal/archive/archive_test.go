@@ -176,16 +176,22 @@ func TestTranscript(t *testing.T) {
 		t.Fatalf("empty: %v", err)
 	}
 	big := strings.Repeat("0123456789abcdef", 40<<20/16) // several parts
-	check(t, a.PutTranscript(ctx, key, 1, "one", strings.NewReader(big)))
+	check(t, a.PutTranscript(ctx, key, 1, "one", strings.NewReader(big), int64(len(big))))
 	if body, id := read(t, a, key); id != "one" || body != big {
 		t.Fatalf("id %q, %d bytes", id, len(body))
 	}
-	check(t, a.PutTranscript(ctx, key, 2, "two", strings.NewReader("short")))
-	// A source that breaks off must not replace the transcript, whatever its error.
-	for _, cause := range []error{errors.New("boom"), io.ErrUnexpectedEOF} {
-		broken := io.MultiReader(strings.NewReader(big[:20<<20]), iotest.ErrReader(cause))
-		if err := a.PutTranscript(ctx, key, 3, "three", broken); err == nil {
-			t.Fatalf("%v: stored", cause)
+	check(t, a.PutTranscript(ctx, key, 2, "two", strings.NewReader("short"), 5))
+	// A source that breaks off must not replace the transcript, whatever its error, and neither
+	// may one that shrank or grew, in one request or in parts.
+	for _, size := range []int{1 << 20, len(big)} {
+		for _, cause := range []error{errors.New("boom"), io.ErrUnexpectedEOF, io.EOF} {
+			broken := breaksOff{strings.NewReader(big[:size/2]), cause}
+			if err := a.PutTranscript(ctx, key, 3, "three", broken, int64(size)); err == nil {
+				t.Fatalf("%d bytes, %v: stored", size, cause)
+			}
+		}
+		if err := a.PutTranscript(ctx, key, 3, "three", strings.NewReader(big[:size]), int64(size-1)); err == nil {
+			t.Fatalf("%d bytes, grown: stored", size)
 		}
 	}
 	if body, id := read(t, a, key); id != "two" || body != "short" {
@@ -196,12 +202,26 @@ func TestTranscript(t *testing.T) {
 	}
 }
 
+// breaksOff answers cause where its bytes end.
+type breaksOff struct {
+	r     *strings.Reader
+	cause error
+}
+
+func (b breaksOff) ReadAt(p []byte, off int64) (int, error) {
+	n, err := b.r.ReadAt(p, off)
+	if err != nil {
+		err = b.cause
+	}
+	return n, err
+}
+
 func TestTranscriptRace(t *testing.T) {
 	a := newArchive(t)
 	ctx := t.Context()
 	body := func(n int) string { return strings.Repeat(fmt.Sprintf("id%03d;", n), 1000+n*500) }
 	put := func(n int) {
-		if err := a.PutTranscript(ctx, key, n, fmt.Sprintf("id%03d", n), strings.NewReader(body(n))); err != nil {
+		if err := a.PutTranscript(ctx, key, n, fmt.Sprintf("id%03d", n), strings.NewReader(body(n)), int64(len(body(n)))); err != nil {
 			t.Error(err)
 		}
 	}
@@ -413,7 +433,7 @@ func TestDelete(t *testing.T) {
 	ctx := t.Context()
 	others := []SessionKey{{"ns", "ab", "uid-1"}, {"ns-2", "a", "uid-1"}, {"ns", "a", "uid-10"}}
 	for _, k := range append(others, key) {
-		check(t, a.PutTranscript(ctx, k, 1, "id", strings.NewReader("body")))
+		check(t, a.PutTranscript(ctx, k, 1, "id", strings.NewReader("body"), 4))
 		check(t, a.AppendEvents(ctx, k, 1, events(1)))
 	}
 	work := make(chan int64)
@@ -511,7 +531,7 @@ func TestDeleteKeepsTheNamedRuns(t *testing.T) {
 	ctx := t.Context()
 	other := SessionKey{"ns", "a", "uid-2"}
 	for _, k := range []SessionKey{key, other} {
-		check(t, a.PutTranscript(ctx, k, 1, "id", strings.NewReader("body")))
+		check(t, a.PutTranscript(ctx, k, 1, "id", strings.NewReader("body"), 4))
 		check(t, a.PutSubagents(ctx, k, 1, strings.NewReader("files")))
 		for _, run := range []int{1, 2, 12} {
 			check(t, a.AppendEvents(ctx, k, run, events(1)))
@@ -554,7 +574,7 @@ func TestUntrustedCertificate(t *testing.T) {
 		a, err := New(c)
 		check(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		err = a.PutTranscript(ctx, key, 1, "id", bytes.NewReader(nil))
+		err = a.PutTranscript(ctx, key, 1, "id", bytes.NewReader(nil), 0)
 		cancel()
 		var unknown x509.UnknownAuthorityError
 		if !errors.As(err, &unknown) && (err == nil || !strings.Contains(err.Error(), "certificate")) {
