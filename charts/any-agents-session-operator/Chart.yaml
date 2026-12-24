@@ -2,7 +2,7 @@ apiVersion: v2
 name: any-agents-session-operator
 description: Runs Claude Code sessions as Kubernetes Jobs, with tokens kept in a sidecar.
 type: application
-version: 0.4.0
-appVersion: "0.4.0"
+version: 0.5.0
+appVersion: "0.5.0"
 sources:
   - https://github.com/szymonrychu/any-agents-session-operator
