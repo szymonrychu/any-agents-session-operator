@@ -70,7 +70,7 @@ func (s *Server) ChatHandler(key []byte) http.Handler {
 				if err != nil {
 					return err
 				}
-				return reply(w, http.StatusOK, out)
+				return replyAsIs(w, out)
 			}()
 			if err != nil {
 				chatFail(w, r, err)

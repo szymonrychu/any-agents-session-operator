@@ -230,6 +230,22 @@ func TestAnAnswerThatIsNotReadKeepsItsPlace(t *testing.T) {
 	}
 }
 
+func TestChatHistoryDoesNotEscapeTheText(t *testing.T) {
+	h := chatPort(t)
+	h.want(200, chatToken("b"), "POST", "/v1/chat/send", map[string]any{"chat": "dev", "text": "a < b && c > d", "room": true})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url+"/v1/chat/history", strings.NewReader(`{"chat":"dev"}`))
+	check(t, err)
+	req.Header.Set("Authorization", "Bearer "+chatToken("a"))
+	res, err := http.DefaultClient.Do(req)
+	check(t, err)
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	check(t, err)
+	if !strings.Contains(string(body), "a < b && c > d") {
+		t.Fatalf("history %s", body)
+	}
+}
+
 func TestTheChatPortServesNothingElse(t *testing.T) {
 	h := chatPort(t)
 	for _, path := range []string{"/v1/history", "/v1/sessions", "/v1/messages", "/healthz", "/readyz", "/v1/chat/", "/v1/chats"} {
