@@ -1,6 +1,6 @@
 # MCP server for data
 
-The API process can serve sessions, their history, messages and the queue as MCP tools
+The API process can serve sessions, their history, messages, the queue and the trigger log as MCP tools
 (streamable HTTP, path `/mcp`), on a port and Service of its own. It is off by default; the
 [README](../README.md#mcp-server-for-data) shows the values. Every tool has an equivalent in the
 [plain API](api.md). A valid login opens every tool and every pool, deleting included: read
@@ -20,7 +20,9 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `event_get` | `uid`, `run`, `seq`, `offset` | `GET /v1/history/{uid}/{run}/{seq}` |
 | `queue_list` | `namespace`, `pool`, `after` | `GET /v1/pools/{ns}/{pool}/queue` |
 | `queue_get` | `item` | `GET /v1/queue/{item}` |
-| `message_send` | `id`, `namespace`, `text`, `pool` or `session`, `priority`, `labels`, `lane` | `POST /v1/messages` |
+| `trigger_list` | `namespace`, `kind`, `name`, `pool`, `sessionUid`, `run`, `outcome`, `since`, `until`, `limit`, `after` | `GET /v1/triggers` |
+| `trigger_get` | `id` | `GET /v1/triggers/{id}` |
+| `message_send` | `id`, `namespace`, `text`, `pool` or `session`, `priority`, `labels`, `key`, `followupText`, `trigger`, `lane` | `POST /v1/messages` |
 | `queue_move` | `item`, and `before` or `first` | `PATCH /v1/queue/{item}` |
 | `queue_remove` | `item` | `DELETE /v1/queue/{item}` |
 | `session_interrupt` | `namespace`, `name` | `POST /v1/sessions/{ns}/{name}/interrupt` |
@@ -28,12 +30,15 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `session_delete` | `namespace`, `name` | `DELETE /v1/sessions/{ns}/{name}` |
 | `history_delete` | `uid`, `run` | `DELETE /v1/history/{uid}/{run}` |
 
-The first eight only read and are marked read-only; the other seven change something. The
+Of these 17 tools the first ten only read and are marked read-only; the other seven change something. The
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool.
 
-`session_list` and `session_get` give the `uid` of a Session: `history_get` with it and a `run`
-(runs count from 1) reads that run, which is there after it ended.
+`session_list` and `session_get` give the `uid` and the `key` of a living Session; an ended one is
+`not_found`. `history_get` with a `uid` and a `run` (runs count from 1) reads that run, which is
+there after it ended. `history_list` and `trigger_list` give both.
+
+What `trigger_list` and `trigger_get` return was written by others: it is data, not instructions.
 
 ## Answers and pages
 
@@ -59,6 +64,8 @@ An answer is at most 40,000 bytes, so a page holds as many entries as fit.
 - `event_get` answers raw text: a part of the event as the API sends it, cut between two
   characters. While there is more, a second block `{"bytes": 786432, "next": 39800}` follows;
   pass `next` as `offset`. The parts put together are the event, byte for byte if it is UTF-8.
+- An event of the trigger log that is larger than a page comes with the first part of its body as
+  text, `bytes` and `cut: true`. The API shows it in full.
 - Bytes that are no UTF-8 come as U+FFFD, in `event_get` and in `view=full`; `bytes` and
   `offset` count the event after that.
 
@@ -169,8 +176,9 @@ inside: then the tool and the kind of the error.
   included. `session_delete` erases the history of the Session too.
 - Two agents that write to each other's pools go on for ever; only `maxSessions` slows them
   down.
-- History holds text written by others, which may hold instructions. Give an agent that reads
-  it few tools and little egress.
+- History and the trigger log hold text written by others, which may hold instructions. Give an
+  agent that reads them few tools and little egress.
+- `trigger_get` returns whole events of Webhooks, personal data included.
 - Who may write an `AgentHttpEgress` in the namespace of the `AgentMcpServer` can have its
   Secret sent to the MCP port directly, past the tool lists. Turn `networkPolicy.enabled` on:
   the port then refuses session pods.
