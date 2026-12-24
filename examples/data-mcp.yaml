@@ -1,0 +1,63 @@
+# Agents that use the data of the operator through its MCP server (docs/mcp.md), on top of
+# quickstart.yaml: one only reads, one also sends and reorders messages. Give a SessionPool the
+# agentRef. Set the wrapper image as in quickstart.yaml. The names are those of a release "aaso"
+# in the namespace any-agents-session-operator.
+#
+# The static token, at least 32 random characters, is in two Secrets with the same value: one for
+# the API, and data-mcp in the Session namespace for the MCP gateway.
+#
+#   token=$(openssl rand -hex 32)
+#   kubectl -n sessions create secret generic data-mcp --from-literal=token="$token"
+#   kubectl -n any-agents-session-operator create secret generic data-mcp --from-literal=token="$token"
+#
+# The chart needs:
+#
+#   serviceNamespaces: [any-agents-session-operator]
+#   mcpServer:
+#     enabled: true
+#     auth:
+#       token:
+#         secretFrom: {name: data-mcp, value: token}
+#   networkPolicy:
+#     enabled: true          # the MCP port then admits the MCP gateway, and no session pod
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServer
+metadata:
+  name: sessions-data
+spec:
+  url: http://aaso-any-agents-session-operator-mcp-server.any-agents-session-operator.svc:8090/mcp
+  auth:
+    token:
+      secretRef: {name: data-mcp, key: token}
+    # Or a login with client credentials in place of token, with mcpServer.auth.oidc set in
+    # the chart:
+    # oidc:
+    #   grant: ClientCredentials
+    #   tokenURL: https://auth.example.com/token
+    #   clientID: sessions-reader
+    #   clientSecretRef: {name: data-mcp, key: clientSecret}
+---
+# Reads only. Without allowedTools an Agent gets every tool, session_delete included.
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: data-read
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.5.0
+  mcpServerRefs:
+    - name: sessions-data
+      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get]
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: data-write
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.5.0
+  mcpServerRefs:
+    - name: sessions-data
+      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, message_send, queue_move]
