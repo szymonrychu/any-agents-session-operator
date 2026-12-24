@@ -92,6 +92,7 @@ setup() {
   if ((named == 0)); then
     if [[ -n $webhook ]]; then
       cases+=(webhook)
+      loaded webhook
     else
       echo 'skip webhook: the release has no webhook'
     fi
@@ -406,7 +407,7 @@ case_stop() {
 }
 
 # The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in pod login history data; do
+for group in webhook self pod login history data; do # one case-<group>.sh each
   # shellcheck source=/dev/null
   . "$here/case-$group.sh"
 done
@@ -418,14 +419,19 @@ run_case() {
   echo "ok $case" >"$tmp/$case"
 }
 
-for c in "$@"; do
-  declare -F "case_${c//-/_}" >/dev/null || {
-    echo "no case $c" >&2
-    trap - EXIT
-    rm -rf "$tmp"
-    exit 2
-  }
-done
+# A case without a function would only say that it died: the run ends before anything is applied.
+loaded() { # case...
+  local c
+  for c; do
+    declare -F "case_${c//-/_}" >/dev/null || {
+      echo "no case $c" >&2
+      trap - EXIT
+      rm -rf "$tmp"
+      exit 2
+    }
+  done
+}
+loaded "${cases[@]}"
 setup || setup_failed 'see the lines above'
 for c in "${cases[@]}"; do
   [[ $c == data-rotate ]] || run_case "$c" >&2 &
