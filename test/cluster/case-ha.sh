@@ -62,8 +62,8 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
       [[ ! -e large ]] && (($1 <= 200000)) || cat pad
       printf '"}'
     } | curl -sS --max-time 30 "${@:3}" -H "Authorization: Bearer $HOOK_TOKEN" --data-binary @- -w '\n%{http_code}' "$2") || out=$'\n000'
-    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" --argjson end "$(date +%s)" \
-      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, end: $end, id: $id}'
+    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" --argjson till "$(date +%s)" \
+      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, till: $till, id: $id}'
   }
   probe() { # the data MCP server
     local ok=false
@@ -165,7 +165,7 @@ else
   # One event sent to the copy itself was taken, and one was on its way when its container ended.
   ha_under_way() { # the time it ended, records
     jq -es --argjson t "$1" 'map(select(.k == "hook" and .n > 200000))
-      | any(.[]; .code == "202") and any(.[]; .at < $t and .end >= $t)' "$2" >/dev/null
+      | any(.[]; .code == "202") and any(.[]; .at < $t and .till >= $t)' "$2" >/dev/null
   }
 
   # The accepted webhook events are in the trigger log and went to one Session.
@@ -180,13 +180,13 @@ else
 
   # A run every minute, each once, up to the end; what was taken reached the Session.
   ha_schedule() { # strict(0|1), the time the traffic stopped, entries, events of its Session
-    jq -rn --argjson strict "$1" --argjson end "$2" --slurpfile e "$3" --slurpfile ev "$4" '
+    jq -rn --argjson strict "$1" --argjson stopped "$2" --slurpfile e "$3" --slurpfile ev "$4" '
       ($e | map(.trigger.at | sub("[.][0-9]+"; "") | fromdateiso8601) | sort) as $at
       | ([$e[] | select(.outcome == "started" or .outcome == "sent")] | length) as $taken
       | ([$ev[] | select(.type == "user.message") | .text | scan("say scheduled")] | length) as $got
       | (if ($at | length) < 2 then "only \($at | length) runs of the Schedule, not 2" else empty end),
         (range(1; $at | length) | select($at[.] - $at[. - 1] != 60) | "a run \($at[.] - $at[. - 1])s after the one before"),
-        (select(($at | length) > 0 and $at[-1] < $end - 90) | "the Schedule stopped \($end - $at[-1])s before the traffic"),
+        (select(($at | length) > 0 and $at[-1] < $stopped - 90) | "the Schedule stopped \($stopped - $at[-1])s before the traffic"),
         ($e[] | select(.outcome != "started" and .outcome != "sent" and ($strict == 1 or .reason != "operator_down"))
           | "a run of the Schedule was \(.outcome) \(.reason)"),
         (select($taken == 0 or $got != $taken) | "\($taken) runs were taken and \($got) prompts arrived")'
