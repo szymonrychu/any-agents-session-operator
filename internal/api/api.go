@@ -87,6 +87,30 @@ func (s *Server) Handler() http.Handler {
 			}
 		})
 	}
+	places := make(chan struct{}, maxHistory)
+	// open serves without a token and reads none: for the reads of the history only.
+	open := func(pattern string, h func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case places <- struct{}{}:
+				defer func() { <-places }()
+			default:
+				fail(w, http.StatusServiceUnavailable, "too_many_requests")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), historyTime)
+			defer cancel()
+			// A client that reads slowly gives its place back too; the answer to a timeout still fits.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(historyTime + 5*time.Second))
+			if err := h(w, r.WithContext(ctx)); err != nil {
+				failWith(w, r, err)
+			}
+		})
+	}
+	open("GET /v1/history", s.listRuns)
+	open("GET /v1/history/{uid}/{run}", s.getRun)
+	open("GET /v1/history/{uid}/{run}/{seq}", s.getRunEvent)
+	v1("DELETE /v1/history/{uid}/{run}", s.deleteRun)
 	v1("POST /v1/messages", s.postMessage)
 	v1("GET /v1/events", s.getEvents)
 	v1("GET /v1/pools/{ns}/{pool}/queue", s.getQueue)
@@ -153,8 +177,13 @@ func failWith(w http.ResponseWriter, r *http.Request, err error) {
 		e = errTooLarge
 	case apierrors.IsConflict(err):
 		e = apiError{http.StatusConflict, "conflict"}
+	case errors.Is(err, context.DeadlineExceeded):
+		e = apiError{http.StatusGatewayTimeout, "timeout"}
 	default:
-		slog.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
+		// A client that hung up is no fault of the server, and anyone can do it.
+		if !errors.Is(err, context.Canceled) {
+			slog.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
+		}
 		e = apiError{http.StatusInternalServerError, "internal"}
 	}
 	fail(w, e.code, e.reason)

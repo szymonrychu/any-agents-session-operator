@@ -39,6 +39,10 @@ type Queue interface {
 	Sending(ctx context.Context, messageID uuid.UUID, run int32) error
 	Unconfirmed(ctx context.Context, messageID uuid.UUID) error
 	Resumes(ctx context.Context, s queue.SessionRef, startFailed bool) (bool, error)
+	RecordRun(ctx context.Context, r queue.Run, hours int32) error
+	KeptRuns(ctx context.Context, uid string) ([]int, error)
+	DueRuns(ctx context.Context) ([]queue.Run, error)
+	EraseRuns(ctx context.Context, uid string) error
 }
 
 // Options of the controller.
@@ -74,7 +78,12 @@ type Options struct {
 	// ContinueBackoff is the pause before a cut run is continued the first time.
 	ContinueBackoff time.Duration
 	DefaultTTL      time.Duration
-	DedupRetention  time.Duration
+	// DefaultHistoryHours is how long a finished run of a Session without a pool stays
+	// readable, 0 keeps none.
+	DefaultHistoryHours int32
+	// HistorySweep is how often runs whose time is over are erased.
+	HistorySweep   time.Duration
+	DedupRetention time.Duration
 	// Registry gets the business metrics; without one they are not served.
 	Registry prometheus.Registerer
 	// Poll is how often the queue is looked at without a notification.
@@ -108,6 +117,9 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	if o.SubagentTimeout <= 0 {
 		// Less than a pod of the default grace period still waits after its stop hooks.
 		o.SubagentTimeout = 15 * time.Second
+	}
+	if o.HistorySweep <= 0 {
+		o.HistorySweep = time.Hour
 	}
 	if o.SessionWorkers <= 0 {
 		o.SessionWorkers = 4

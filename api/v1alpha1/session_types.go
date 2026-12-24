@@ -55,7 +55,7 @@ type SessionSpec struct {
 	// +listMapKey=name
 	Mounts   []Mount `json:"mounts,omitempty"`
 	Priority int32   `json:"priority,omitempty"`
-	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:MaxProperties=64
 	Labels  map[string]LabelValue `json:"labels,omitempty"`
 	PoolRef ObjectName            `json:"poolRef,omitempty"`
 	Stop    bool                  `json:"stop,omitempty"`
@@ -130,6 +130,12 @@ type SessionPoolSpec struct {
 	MaxSessions int32 `json:"maxSessions"`
 	// +kubebuilder:default="168h"
 	TTLAfterLastActivity metav1.Duration `json:"ttlAfterLastActivity,omitempty"`
+	// HistoryHours is how long a finished run stays readable; 0: no history.
+	// A pointer: a 0 written by a Go client would turn into the default otherwise.
+	// +kubebuilder:default=72
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=87600
+	HistoryHours *int32 `json:"historyHours,omitempty"`
 }
 
 type SessionPoolStatus struct {

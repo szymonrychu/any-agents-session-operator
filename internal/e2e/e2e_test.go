@@ -35,6 +35,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -112,6 +113,13 @@ func database(t *testing.T) string {
 
 func objectStore(t *testing.T) *archive.S3 {
 	t.Helper()
+	store, _, _ := bucketStore(t)
+	return store
+}
+
+// bucketStore also returns a plain client and the prefix of the archive, to see every object.
+func bucketStore(t *testing.T) (*archive.S3, *minio.Client, string) {
+	t.Helper()
 	endpoint := os.Getenv("E2E_S3_ENDPOINT")
 	if endpoint == "" {
 		addr, stop, err := container("7070", "-e", "ROOT_ACCESS_KEY="+accessKey, "-e", "ROOT_SECRET_KEY="+secretKey,
@@ -132,10 +140,11 @@ func objectStore(t *testing.T) *archive.S3 {
 			t.Fatal(err)
 		}
 	}
+	prefix := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
 	store, err := archive.New(archive.Config{Endpoint: endpoint, Region: "us-east-1", Bucket: bucket,
-		Prefix: fmt.Sprintf("e2e-%d", time.Now().UnixNano()), AccessKey: accessKey, SecretKey: secretKey, PathStyle: true})
+		Prefix: prefix, AccessKey: accessKey, SecretKey: secretKey, PathStyle: true})
 	check(t, err)
-	return store
+	return store, s3, prefix + "/"
 }
 
 type process struct {
@@ -369,7 +378,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	store, err := queue.Open(ctx, queue.Config{DSN: database(t), Schema: fmt.Sprintf("e2e%d", time.Now().UnixNano())})
 	check(t, err)
 	defer store.Close()
-	history := objectStore(t)
+	history, s3, prefix := bucketStore(t)
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
@@ -518,6 +527,47 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	if !strings.Contains(string(saved), "echo: hello") || !strings.Contains(string(saved), "echo: again") {
 		t.Errorf("transcript: %s", saved)
 	}
+	// The finished runs are listed and read without a token, the event stream is not.
+	open := func(url string, out any) {
+		t.Helper()
+		res, err := http.Get(server.URL + url)
+		check(t, err)
+		defer func() { _ = res.Body.Close() }()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d", url, res.StatusCode)
+		}
+		check(t, json.NewDecoder(res.Body).Decode(out))
+	}
+	type runs struct {
+		Runs []struct {
+			UID, Session string
+			Run          int
+		}
+	}
+	var listed runs
+	open("/v1/history?pool=p", &listed)
+	if len(listed.Runs) != 2 || listed.Runs[0].Run != 2 || listed.Runs[1].Run != 1 || listed.Runs[1].Session != session {
+		t.Fatalf("history: %+v", listed.Runs)
+	}
+	uid := listed.Runs[1].UID
+	var content struct {
+		Events []struct{ Type, Text string }
+	}
+	open("/v1/history/"+uid+"/1", &content)
+	said := map[string]bool{}
+	for _, e := range content.Events {
+		said[e.Type+" "+e.Text] = true
+	}
+	if !said["user.message hello"] || !said["agent.message echo: hello"] {
+		t.Errorf("content of run 1: %+v", content.Events)
+	}
+	anonymous, err := http.Get(server.URL + "/v1/events?namespace=" + ns + "&session=" + session)
+	check(t, err)
+	_ = anonymous.Body.Close()
+	if anonymous.StatusCode != http.StatusUnauthorized {
+		t.Errorf("events without a token: %d", anonymous.StatusCode)
+	}
+
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
 	send(`"id":"m2","text":"long job"`)
 	eventually(t, "the long turn", func() bool {
@@ -545,4 +595,34 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		t.Errorf("claude got the interrupt after %s", took)
 	}
 	log.Printf("stream: %d events", len(out.all()))
+
+	// A delete by hand leaves nothing of the Session, not in the history and not in the bucket.
+	objects := func() (keys []string) {
+		t.Helper()
+		for o := range s3.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix + ns + "/" + session + "/", Recursive: true}) {
+			check(t, o.Err)
+			keys = append(keys, o.Key)
+		}
+		return keys
+	}
+	if len(objects()) == 0 {
+		t.Fatal("no object before the delete")
+	}
+	deleted, err := call(http.MethodDelete, path, "")
+	check(t, err)
+	_ = deleted.Body.Close()
+	if deleted.StatusCode != http.StatusAccepted {
+		t.Fatalf("delete: %d", deleted.StatusCode)
+	}
+	eventually(t, "the session to be gone", func() bool {
+		return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: session}, &v1alpha1.Session{}))
+	})
+	var left runs
+	open("/v1/history", &left)
+	if len(left.Runs) != 0 {
+		t.Errorf("history after the delete: %+v", left.Runs)
+	}
+	if keys := objects(); len(keys) != 0 {
+		t.Errorf("objects after the delete: %v", keys)
+	}
 }

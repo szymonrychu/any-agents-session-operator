@@ -51,7 +51,7 @@ spec:
                 additionalProperties:
                   maxLength: 256
                   type: string
-                maxProperties: 32
+                maxProperties: 64
                 type: object
               mounts:
                 items:

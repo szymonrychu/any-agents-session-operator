@@ -221,7 +221,7 @@ spec:
             {{- with $s.pull }}
             - --session-pull-secret={{ .name }}
             {{- end }}
-            {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
+            {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "default-history-hours" $c.defaultHistoryHours "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
             {{- if ne (toString $value) "" }}
             - --{{ $flag }}={{ $value }}
             {{- end }}
@@ -233,6 +233,10 @@ spec:
           env:
             - name: MEMORY_LIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory}}
+            {{- if and $api $c.goMemLimit }}
+            - name: GOMEMLIMIT
+              value: {{ $c.goMemLimit | quote }}
+            {{- end }}
             {{- if $gateway }}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

@@ -31,6 +31,8 @@ How a prompt travels:
 
 ## Limits
 
+- Reading [History](#history) needs no login: whoever reaches the API port reads the finished
+  runs of all pools.
 - It needs Cilium: the network boundary of a session is a `CiliumNetworkPolicy`.
 - Tokens an egress rule or an `AgentAuth` injects are not renewed. A token that expires stays
   expired until someone updates its Secret. Only the logins of an `AgentMcpServer` with `oidc`
@@ -148,29 +150,12 @@ Do not put a Secret of your own in its place: the operator cannot see that, and 
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
 
-## Upgrading from 0.3.0
+## Upgrading from 0.4.0
 
-What changed:
-
-- `Agent`: `authRef` names an `AgentAuth`, which replaces the placeholder variable and the
-  egress rule for the login. Some variables and Claude settings are now refused; see Login.
-- `SessionPool`: `accessTokenSecretRef` is gone, the operator makes the token.
-- Chart: `poolTokens` is gone, and the API has no right on Secrets.
-
-There is no conversion, so the order is:
-
-1. Stop senders. While 0.3.0 still runs, delete the `Session`s, then the `SessionPool`s and
-   `Agent`s.
-2. Delete old pool token Secrets named `<pool>-token`: they would keep the new pools closed.
-3. Remove `poolTokens` from the values and upgrade the chart. It brings the CRDs.
-4. Apply the `AgentAuth`s, the `Agent`s in the new form with the `harness.image` of the same
-   release, then the pools.
-5. Give clients the new pool tokens.
-
-What is missed fails visibly: the chart refuses `poolTokens`, a leftover 0.3.0 `Agent` is not
-`Accepted` (`authRef: required`), and a pool with an old Secret of that name says so in
-`TokenReady`. After a failed upgrade go forward, not back: 0.3.0 needs its own CRDs and the old
-form of `Agent`s and pools.
+History is on as soon as 0.5.0 runs, with 72 hours for every pool, and reading it needs no
+login (see [History](#history)). Close the network before the upgrade, or set `historyHours: 0`
+on the pools right after it: 0.4.0 does not know the field. Runs that ended before the upgrade
+do not appear.
 
 ## MCP servers
 
@@ -377,6 +362,36 @@ An Agent cannot change how its agent container is isolated. Its `annotations` mu
 service account tokens are refused, and so are environment variables that override the proxy
 or the CA of the operator. An `AgentHttpEgress` rule injects a credential over `http` only
 towards a Service of the cluster.
+
+## History
+
+Finished runs stay readable at `/v1/history` of the API, also when their Session is gone. The
+addresses are in [docs/api.md](docs/api.md#history).
+
+- `historyHours` of a `SessionPool` says for how long, counted from the end of a run: default
+  72, at most 87600, 0 keeps none.
+- `--default-history-hours` of the controller (chart: `controller.defaultHistoryHours`) is the
+  same for a Session without a pool, default 72.
+- The `metadata.labels` of a pool are copied into each Session it makes for a message, and can be
+  filtered by. Those under `helm.sh/` and `app.kubernetes.io/` are left out. A label of the pool
+  wins over one of the message. A Session holds at most 64 labels, those of the message first.
+- The data of a run whose time is over is erased within the next hour if its Session is gone;
+  while the Session exists only the entry in the history goes, and its events stay readable at
+  `/v1/events` with a token.
+- Before you take a namespace out of the served ones, delete its Sessions and let their history
+  end: what is left of them afterwards is never erased.
+
+Before you use it:
+
+- Reading needs no login. Whoever reaches the API port reads the prompts, answers and tool
+  outputs of all pools. `networkPolicy.enabled` is off by default: then that is every pod of the
+  cluster. Turn it on and list the readers in `networkPolicy.apiIngressFrom`, or set
+  `historyHours: 0`. An ingress in front of the API must leave out `/v1/history`.
+- Masking covers known secrets only.
+- An agent that reads history reads text of others, which may hold instructions: give it few
+  tools and little egress. [examples/history.yaml](examples/history.yaml) shows the rule.
+- If the database is lost, events stay in the bucket for ever: put a deletion rule on it, longer
+  than the longest history time and the longest life of a Session.
 
 ## Metrics
 

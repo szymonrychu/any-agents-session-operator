@@ -414,6 +414,10 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 		if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), reason); err != nil {
 			return err
 		}
+		// Right before the phase says that the run ended: a crash until then repeats it.
+		if err := r.Follower.Record(ctx, s, reason); err != nil {
+			return err
+		}
 	}
 	return r.save(ctx, s)
 }

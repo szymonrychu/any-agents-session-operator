@@ -58,6 +58,8 @@ type Follower interface {
 	Report(ctx context.Context, ref SessionRef) (RunReport, error)
 	// Ended counts the end of a run for the metrics, once. It may be repeated.
 	Ended(ctx context.Context, ref SessionRef, reason string) error
+	// Record puts a run that ended into the history, once. It may be repeated.
+	Record(ctx context.Context, s *v1alpha1.Session, reason string) error
 	// Recover settles what went to a run that ended: what the saved transcript holds counts as
 	// delivered. Of a run that died the rest is made pending again, and lost says there was one.
 	Recover(ctx context.Context, ref SessionRef, died bool) (lost bool, err error)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -341,6 +342,29 @@ func (d *dispatcher) claimed(ctx context.Context, item queue.Item) error {
 	return nil
 }
 
+// maxLabels is the MaxProperties of SessionSpec.labels.
+const maxLabels = 64
+
+// toolLabel reports a label a deploy tool put on the pool, which says nothing of its Sessions.
+func toolLabel(key string) bool {
+	return strings.HasPrefix(key, "helm.sh/") || strings.HasPrefix(key, "app.kubernetes.io/")
+}
+
+// poolLabels are the labels of a Session: those of its message, then those of the pool over
+// them. A new key of the pool is added, in order of the keys, only while there is room.
+func poolLabels(message, pool map[string]string) map[string]v1alpha1.LabelValue {
+	out := map[string]v1alpha1.LabelValue{}
+	for k, v := range message {
+		out[k] = v1alpha1.LabelValue(v)
+	}
+	for _, k := range slices.Sorted(maps.Keys(pool)) {
+		if _, has := out[k]; !toolLabel(k) && (has || len(out) < maxLabels) {
+			out[k] = v1alpha1.LabelValue(pool[k])
+		}
+	}
+	return out
+}
+
 // create makes the Session of an event from its pool. Its name comes from the item, so a repeat
 // after a crash finds it.
 func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
@@ -358,9 +382,16 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 	case refusedPool(&pool) != "":
 		return d.Queue.Release(ctx, item.ID, false)
 	}
-	labels := map[string]v1alpha1.LabelValue{}
-	for k, v := range item.Labels {
-		labels[k] = v1alpha1.LabelValue(v)
+	labels := poolLabels(item.Labels, pool.Labels)
+	var left []string
+	for k := range pool.Labels {
+		if _, ok := labels[k]; !ok && !toolLabel(k) {
+			left = append(left, k)
+		}
+	}
+	if slices.Sort(left); len(left) > 0 {
+		slog.Warn("labels of the pool left out of a Session", "namespace", item.Session.Namespace,
+			"session", item.Session.Name, "pool", pool.Name, "labels", left)
 	}
 	s := &v1alpha1.Session{
 		ObjectMeta: metav1.ObjectMeta{
