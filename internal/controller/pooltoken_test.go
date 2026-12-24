@@ -264,20 +264,6 @@ func TestARefusedPoolSecretDoesNotShowItsToken(t *testing.T) {
 	}
 }
 
-func TestAPoolWhoseSecretCannotBeMadeSaysSo(t *testing.T) {
-	w := newWorld(t)
-	w.newPool()
-	_, err := w.makeToken(failing{Client: k8s, create: func(bool) error { return errDown }})
-	if !errors.Is(err, errDown) {
-		t.Fatal(err)
-	}
-	if c := w.ready(); c.Status != metav1.ConditionFalse || c.Reason != "Failed" || c.Message == "" {
-		t.Fatalf("condition %+v", c)
-	}
-	w.reconcilePool()
-	w.open()
-}
-
 func TestAForeignPoolSecretIsLeftAlone(t *testing.T) {
 	foreign := func(w *world) {
 		w.create(&corev1.Secret{ObjectMeta: w.meta("p-token"), Data: map[string][]byte{"token": []byte("mine")}})

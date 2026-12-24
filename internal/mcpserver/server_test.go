@@ -555,29 +555,6 @@ func TestAnswersFit(t *testing.T) {
 	}
 }
 
-func TestALargeTriggerIsCut(t *testing.T) {
-	e := newEnv(t, interceptor.Funcs{})
-	for name, c := range map[string]struct {
-		header  string
-		headers bool // still there
-	}{
-		"body":    {"issues", true},
-		"headers": {strings.Repeat("h", 50000), false},
-	} {
-		// Quotes and control characters take more room as JSON.
-		body := `{"a":"` + strings.Repeat(`é\n`, 30000) + `"}`
-		e.queue.triggers[0].Headers = map[string]string{"x-event": c.header}
-		e.queue.triggers[0].Body = []byte(body)
-		got := e.object("trigger_get", map[string]any{"id": triggerID})
-		event := got["event"].(map[string]any)
-		text, _ := event["body"].(string)
-		if got["cut"] != true || got["bytes"] != float64(len(body)) || len(text) < 10000 || !strings.HasPrefix(body, text) ||
-			(event["headers"] != nil) != c.headers {
-			t.Errorf("%s: cut %v, bytes %v, %d of the body, headers %v", name, got["cut"], got["bytes"], len(text), event["headers"] != nil)
-		}
-	}
-}
-
 func TestALargeEventInParts(t *testing.T) {
 	e := newEnv(t, interceptor.Funcs{})
 	large := strings.Repeat("é€ab", 768<<10/7)

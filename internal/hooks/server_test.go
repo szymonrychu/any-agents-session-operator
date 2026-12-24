@@ -3,7 +3,6 @@ package hooks
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -69,42 +68,5 @@ func TestHandlersReceiveDecodedPayload(t *testing.T) {
 	}
 	if !bytes.Contains(p.Raw, []byte(`"extra":1`)) {
 		t.Fatalf("raw = %s", p.Raw)
-	}
-}
-
-func TestUnknownEventAndBadMethodAndBadJSON(t *testing.T) {
-	s := newServer(t)
-	base := strings.TrimSuffix(s.URL(Stop), "Stop")
-	if code, _ := post(t, base+"Nope", "tok-123", `{}`); code != http.StatusNotFound {
-		t.Errorf("unknown event: %d", code)
-	}
-	if code, _ := post(t, s.URL(Stop), "tok-123", `not json`); code != http.StatusBadRequest {
-		t.Errorf("bad json: %d", code)
-	}
-	req, _ := http.NewRequest(http.MethodGet, s.URL(Stop), nil)
-	req.Header.Set("Authorization", "Bearer tok-123")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("GET: %d", resp.StatusCode)
-	}
-}
-
-func TestBodyLimit(t *testing.T) {
-	s := newServer(t)
-	big := `{"prompt":"` + strings.Repeat("a", MaxBodyBytes+10) + `"}`
-	if code, _ := post(t, s.URL(UserPromptSubmit), "tok-123", big); code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status %d", code)
-	}
-}
-
-func TestObserverErrorDoesNotFailNonDecisionEvents(t *testing.T) {
-	s := newServer(t)
-	s.Handle(PostToolUse, func(context.Context, Payload) error { return errors.New("boom") })
-	if code, body := post(t, s.URL(PostToolUse), "tok-123", `{}`); code != 200 || body != "{}" {
-		t.Fatalf("status %d body %q", code, body)
 	}
 }

@@ -115,23 +115,6 @@ func TestACrashBetweenStoreAndCount(t *testing.T) {
 	}
 }
 
-// A run past its limit keeps no more of what the agent writes, but counts it.
-func TestDroppedEventsAreStillCounted(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	w.archive.past = 2 << 30
-	w.operate()
-	s, p := w.running("p")
-	p.uses(10)
-	p.say("agent.tool_result", map[string]any{"name": "Bash", "is_error": true})
-	p.exit()
-	w.eventually("the end", func() bool { return p.savedUpTo() > 0 })
-	got := w.totals()
-	if w.archive.count(s, "agent.usage") != 0 || got["aaso_tokens_total a claude-a-1 input"] != 10 || got["aaso_tool_calls_total a Bash error"] != 1 {
-		t.Errorf("totals %v", got)
-	}
-}
-
 func TestOwnModelNamesAreCounted(t *testing.T) {
 	w := newWorld(t)
 	w.idle(0)

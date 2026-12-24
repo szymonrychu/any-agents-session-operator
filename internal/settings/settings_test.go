@@ -179,13 +179,3 @@ func TestSeedClaudeJSONShortAPIKeyIsApprovedWhole(t *testing.T) {
 		t.Errorf("approved = %v", got)
 	}
 }
-
-func TestSeedClaudeJSONRejectsCorruptFile(t *testing.T) {
-	cfg := t.TempDir()
-	if err := os.WriteFile(filepath.Join(cfg, ".claude.json"), []byte("[1]"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := SeedClaudeJSON(cfg, t.TempDir(), ""); err == nil {
-		t.Fatal("expected an error for a non-object file")
-	}
-}

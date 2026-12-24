@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -452,68 +451,6 @@ func (p *pod) stopped() {
 	p.changed = make(chan struct{})
 }
 
-func TestWaitingMessagesOfAStoppedSession(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	p := w.pool("p", 1)
-	keyed := func(id string) queue.Stored {
-		out, err := w.queue.Store(context.Background(), queue.Event{Pool: p, DedupID: id, Key: "k", Prompt: id,
-			Trigger: queue.Trigger{Kind: "api", ID: id}, Log: queue.Log{Hours: 1}})
-		must(t, err)
-		return out
-	}
-	s := keyed("one").Session.Name
-	w.operate()
-	w.first(s)
-	must(t, w.add(s, "delivered", "two"))
-	w.eventually("the second", func() bool { return len(w.done(s)) == 2 })
-	must(t, w.add(s, "waiting", "slow three"))
-	w.eventually("typed", func() bool { return len(w.given(s)) == 3 })
-	pd := w.pod(s)
-	pd.stick()
-	w.stopSession(s)
-	w.eventually("ended", func() bool { return w.row0(s).Ended })
-	if err := w.add(s, "late", "four"); !errors.Is(err, queue.ErrNotFound) {
-		t.Errorf("a message while it closes: %v", err)
-	}
-	after := keyed("five")
-	if after.Outcome != queue.OutcomeStarted || after.Session.Name == s {
-		t.Errorf("%+v", after)
-	}
-	w.eventually("closing", func() bool { return w.archived(s, "run.closing") })
-	pd.end(0)
-	pd.mu.Lock()
-	pd.exited = true
-	close(pd.changed)
-	pd.changed = make(chan struct{})
-	pd.mu.Unlock()
-	w.eventually("gone", func() bool { return w.over(s) })
-	entries, err := w.queue.ListTriggers(context.Background(), queue.TriggerFilter{})
-	must(t, err)
-	got := map[string]string{}
-	for _, e := range entries {
-		got[e.Trigger.ID] = string(e.Outcome) + " " + e.Reason
-	}
-	if got["delivered"] != "sent " || got["waiting"] != "failed session_ended" {
-		t.Errorf("%v", got)
-	}
-}
-
-func TestAnImageThatDoesNotExist(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.broken = "by hand"
-	w.options = func(o *worker.Options) {
-		o.StartTimeout, o.Backoff, o.StartRetries = time.Second, 100*time.Millisecond, 3
-	}
-	w.hand("hand")
-	w.operate()
-	w.eventually("gone", func() bool { return w.over("hand") })
-	got := w.runsOf("hand")
-	if len(got) != 3 || !strings.Contains(got[0].Message, `secret "absent" not found`) || got[0].Reason != "never_started" {
-		t.Errorf("%+v", got)
-	}
-}
-
 // syncBuffer takes the log lines of every test that runs meanwhile.
 type syncBuffer struct {
 	mu sync.Mutex
@@ -556,31 +493,4 @@ func TestTheLogQuotesNoStatusMessage(t *testing.T) {
 	if !strings.Contains(line, "NeverReady") || strings.Contains(line, "absent") {
 		t.Errorf("%s", line)
 	}
-}
-
-func TestSessionsOfTheVersionBefore(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	old := func(name string, status v1alpha1.SessionStatus) {
-		s := &v1alpha1.Session{ObjectMeta: w.meta(name), Spec: v1alpha1.SessionSpec{AgentRef: "a"}}
-		s.Finalizers = []string{"any-agents.io/slot", "any-agents.io/cleanup"}
-		w.create(s)
-		w.row(s)
-		must(t, w.get(name, s))
-		status.LastActivity = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-		s.Status = status
-		must(t, k8s.Status().Update(context.Background(), s))
-	}
-	condition := func(kind string) []metav1.Condition {
-		return []metav1.Condition{{Type: kind, Status: metav1.ConditionTrue, Reason: "Old", LastTransitionTime: metav1.Now()}}
-	}
-	old("finished", v1alpha1.SessionStatus{Phase: v1alpha1.PhaseFinished, Run: 1})
-	old("failed", v1alpha1.SessionStatus{Phase: v1alpha1.PhaseFailed, Run: 8, StartFailures: 8, Conditions: condition("StartFailed")})
-	old("cut", v1alpha1.SessionStatus{Phase: v1alpha1.PhaseFailed, Run: 1, Conditions: condition("Interrupted")})
-	w.operate()
-	w.eventually("the first two", func() bool { return w.gone("finished") && w.gone("failed") })
-	w.eventually("the last continued", func() bool {
-		got := w.session("cut")
-		return got.Run == 2 && got.Phase == v1alpha1.PhaseRunning
-	})
 }

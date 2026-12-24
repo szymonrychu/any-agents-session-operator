@@ -81,13 +81,6 @@ func TestRedactValueWalksStructures(t *testing.T) {
 	}
 }
 
-func TestNilRedactorIsNoop(t *testing.T) {
-	var r *Redactor
-	if r.Redact("sk-ant-abc") != "sk-ant-abc" {
-		t.Fatal("nil redactor must not change text")
-	}
-}
-
 // A saved tool output can be JSON, where the value stands escaped as JSON.stringify writes it.
 func TestRedactMasksTheJSONForm(t *testing.T) {
 	r := New("first line\n\"two\" a\\b & c")

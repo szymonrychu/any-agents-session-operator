@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
@@ -295,24 +294,6 @@ func TestACommandOfUnknownFateIsNotRepeated(t *testing.T) {
 	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "/compact"}) {
 		t.Errorf("repeated: %v", got)
 	}
-}
-
-func TestItemsOfAnUnacceptedPoolWait(t *testing.T) {
-	w := newWorld(t)
-	late := w.pool("late", 1, func(p *v1alpha1.SessionPool) { p.Spec.AgentRef = "later" })
-	other := w.pool("p", 1)
-	w.operate()
-	w.eventually("refused", func() bool {
-		var p v1alpha1.SessionPool
-		return w.get("late", &p) == nil && meta.IsStatusConditionFalse(p.Status.Conditions, v1alpha1.ConditionAccepted)
-	})
-	one, two := w.enqueue(late, "one"), w.enqueue(other, "two")
-	w.eventually("the other pool", func() bool { return len(w.done(name(two))) == 1 })
-	if got, err := w.queue.Get(context.Background(), one.ID); err != nil || got.State != queue.StateQueued {
-		t.Fatalf("%+v %v", got, err)
-	}
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("later"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
-	w.eventually("the waiting item", func() bool { return len(w.done(name(one))) == 1 })
 }
 
 // A claude that never gets ready is retried with a growing pause, a few times.

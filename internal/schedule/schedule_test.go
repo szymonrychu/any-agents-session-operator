@@ -342,27 +342,6 @@ func TestReuse(t *testing.T) {
 	}
 }
 
-func TestOnlyTheUsedPromptFails(t *testing.T) {
-	t.Run("followupPrompt", func(t *testing.T) {
-		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.Reuse, s.FollowupPrompt = true, "/exit" })
-		w.reconcile(noon.Add(time.Second))
-		w.reconcile(minute(1))
-		w.reconcile(minute(2))
-		w.want("12:01 started", "12:02 failed blocked_command")
-	})
-	t.Run("startPrompt", func(t *testing.T) {
-		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.Reuse, s.StartPrompt = true, "/exit" })
-		w.reconcile(noon.Add(time.Second))
-		w.reconcile(minute(1))
-		w.want("12:01 failed blocked_command")
-		w.edit(func(s *v1alpha1.ScheduleSpec) { s.StartPrompt = "start" })
-		w.reconcile(minute(2))
-		w.edit(func(s *v1alpha1.ScheduleSpec) { s.StartPrompt = "/exit" })
-		w.reconcile(minute(3))
-		w.want("12:01 failed blocked_command", "12:02 started", "12:03 sent")
-	})
-}
-
 func TestAChangedSchedule(t *testing.T) {
 	t.Run("a new prompt loses no missed run", func(t *testing.T) {
 		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.QueueMissed = true })

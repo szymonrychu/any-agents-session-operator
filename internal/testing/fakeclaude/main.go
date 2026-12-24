@@ -19,7 +19,7 @@
 // Scenario:
 //
 //	{"boot": {"dialogs": ["bypass","trust","auto"], "min_seconds": 0.3, "no_footer": false,
-//	          "hang": false, "no_session_start": false},
+//	          "no_session_start": false},
 //	 "turns": [{"match": "regex", "no_stop": false, "ignore_esc": 0, "drop_queue": false, "steps": [...]}]}
 //
 // "/clear" starts a new conversation (SessionStart hook, source clear) and runs no other hook.
@@ -31,7 +31,7 @@
 // Steps (first turn whose regex matches the prompt runs; default: reply "echo: <prompt>"):
 //
 //	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
-//	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
+//	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"exit": code}
 //	{"call": name, "input": {...}}  tools/call of the MCP server "session" of --mcp-config
 //	{"await_input": true}  holds the turn until a message was typed into it
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
@@ -92,7 +92,6 @@ type step struct {
 	AfterStop float64  `json:"after_stop"`
 	Thinking  *string  `json:"thinking"`
 	Sleep     *float64 `json:"sleep"`
-	Print     *string  `json:"print"`
 	Exit      *int     `json:"exit"`
 	APIError  *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
 	// Background makes a tool step a background task running for that many seconds. It is listed
@@ -149,12 +148,7 @@ type scenario struct {
 		Dialogs        []string `json:"dialogs"`
 		MinSeconds     *float64 `json:"min_seconds"`
 		NoFooter       bool     `json:"no_footer"`
-		Hang           bool     `json:"hang"`
 		NoSessionStart bool     `json:"no_session_start"`
-		// StartDelay is a silent wait before the first output (a slow process start).
-		StartDelay float64 `json:"start_delay_seconds"`
-		// StickyBox ignores that many clears, leaving stale text in the box.
-		StickyBox int `json:"sticky_box"`
 	} `json:"boot"`
 	Turns []turnSpec `json:"turns"`
 }
@@ -191,7 +185,6 @@ type fake struct {
 	tasks       map[string]bool
 	boxMu       sync.Mutex
 	box         strings.Builder
-	sticky      int
 	panel       atomic.Bool
 	wakeCh      chan struct{}
 	seq         int
@@ -340,7 +333,6 @@ func (f *fake) boot() error {
 		}
 	}()
 	start := time.Now()
-	time.Sleep(time.Duration(f.sc.Boot.StartDelay * float64(time.Second)))
 	f.emit("\x1b[1;38;5;208mClaude Code (fake)\x1b[0m\r\n")
 	for _, d := range f.sc.Boot.Dialogs {
 		f.emit(dialogText[d])
@@ -358,8 +350,6 @@ func (f *fake) boot() error {
 		minBoot = *f.sc.Boot.MinSeconds
 	}
 	ready := time.After(time.Until(start.Add(time.Duration(minBoot * float64(time.Second)))))
-	spin := time.NewTicker(40 * time.Millisecond)
-	defer spin.Stop()
 wait:
 	for {
 		select {
@@ -367,14 +357,7 @@ wait:
 			f.emit("input before ready\r\n")
 			os.Exit(1)
 		case <-ready:
-			if !f.sc.Boot.Hang {
-				break wait
-			}
-			ready = nil
-		case <-spin.C:
-			if f.sc.Boot.Hang {
-				f.emit("\x1b[2K\rLoading...")
-			}
+			break wait
 		}
 	}
 	if !f.sc.Boot.NoFooter {
@@ -446,12 +429,6 @@ func (f *fake) insert(text string) {
 	f.box.WriteString(text)
 }
 
-func (f *fake) filled() bool {
-	f.boxMu.Lock()
-	defer f.boxMu.Unlock()
-	return f.box.Len() > 0
-}
-
 // killLine deletes back to the start of the line, or the newline when already there.
 func (f *fake) killLine() {
 	f.boxMu.Lock()
@@ -467,7 +444,6 @@ func (f *fake) killLine() {
 
 // inputLoop reads key chunks forever.
 func (f *fake) inputLoop(in <-chan string) {
-	f.sticky = f.sc.Boot.StickyBox
 	inPaste := false
 	for chunk := range in {
 		sawPasteEnd := false
@@ -477,7 +453,6 @@ func (f *fake) inputLoop(in <-chan string) {
 			}
 			continue
 		}
-		cleared := false
 		for i := 0; i < len(chunk); {
 			rest := chunk[i:]
 			switch {
@@ -501,12 +476,6 @@ func (f *fake) inputLoop(in <-chan string) {
 				f.submit(true)
 				i += len(keyCtrlEnt)
 			case strings.HasPrefix(rest, keyCtrlU):
-				if !cleared && f.sticky > 0 && f.filled() {
-					f.sticky--
-					i = len(chunk)
-					continue
-				}
-				cleared = true
 				f.killLine()
 				i += len(keyCtrlU)
 			case strings.HasPrefix(rest, keyDown):
@@ -881,8 +850,6 @@ steps:
 			f.deaf.Store(true)
 		case s.Exit != nil:
 			os.Exit(*s.Exit)
-		case s.Print != nil:
-			f.emit(*s.Print)
 		case s.APIError != nil:
 			f.assistantLine(map[string]any{"type": "text", "text": *s.APIError})
 			f.hook("StopFailure", map[string]any{"error": "unknown", "last_assistant_message": *s.APIError})

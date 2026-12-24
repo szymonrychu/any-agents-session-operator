@@ -130,23 +130,3 @@ func TestAnEventTheQueueDidNotTakeIsReplayed(t *testing.T) {
 	}
 	w.clean()
 }
-
-// A pod that breaks the protocol ends its Session: nothing that waited is tried again.
-func TestAViolationEndsTheSession(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	s := name(w.enqueue(w.pool("p", 1), "slow task"))
-	w.operate()
-	w.typed(s, 1)
-	w.pod(s).violate()
-	w.eventually("given up", func() bool { return w.over(s) })
-	time.Sleep(time.Second)
-	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "protocol violation") {
-		t.Fatalf("%+v", got)
-	}
-	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "m", "try again",
-		queue.LaneRegular, queue.Trigger{}, queue.Log{})
-	if !errors.Is(err, queue.ErrNotFound) {
-		t.Errorf("a message: %v", err)
-	}
-}

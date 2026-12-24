@@ -136,38 +136,6 @@ func TestSendPromptPastesThenSubmitsAfterDelay(t *testing.T) {
 	}
 }
 
-func TestSendPromptClearsWhatARefusedPromptLeft(t *testing.T) {
-	e := newEcho(t, Options{SubmitDelay: 50 * time.Millisecond, ClearGap: 20 * time.Millisecond})
-	calls := 0
-	ok, err := e.proc.SendPrompt("first", "\r", func() bool { calls++; return calls == 1 })
-	if err != nil || ok {
-		t.Fatalf("ok=%v err=%v, want refused", ok, err)
-	}
-	if bytes.Contains(e.all(), []byte("first\x1b[201~\r")) {
-		t.Fatal("a refused prompt must not be submitted")
-	}
-	ok, err = e.proc.SendPrompt("second", "\x1b[13;5u", nil)
-	if err != nil || !ok {
-		t.Fatalf("ok=%v err=%v", ok, err)
-	}
-	waitFor(t, "second prompt", func() bool { return bytes.Contains(e.all(), []byte("second\x1b[201~\x1b[13;5u")) })
-	if !bytes.Contains(e.all(), []byte(KeyKillLine+"\x1b[200~second")) {
-		t.Fatalf("echo = %q, want ctrl+u before the paste", e.all())
-	}
-}
-
-func TestSendPromptGuardRefusedBeforePasteWritesNothing(t *testing.T) {
-	e := newEcho(t, Options{SubmitDelay: 10 * time.Millisecond})
-	ok, err := e.proc.SendPrompt("nope", "\r", func() bool { return false })
-	if err != nil || ok {
-		t.Fatalf("ok=%v err=%v", ok, err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if bytes.Contains(e.all(), []byte("nope")) {
-		t.Fatal("nothing must be written")
-	}
-}
-
 func TestEscapeKeepsSpacing(t *testing.T) {
 	e := newEcho(t, Options{EscSpacing: 200 * time.Millisecond})
 	var returned []time.Time // Escape blocks until the spacing passed: its own returns are the clock

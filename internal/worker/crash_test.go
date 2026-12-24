@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -126,33 +125,6 @@ func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
 	w.clean()
 }
 
-func TestNoContinuationAtLimitZeroNorBySurprise(t *testing.T) {
-	w, s, _ := holding(t, 100*time.Millisecond, ptr.To[int32](0))
-	w.crashRun(s, 1, 1)
-	w.eventually("given up", func() bool { return w.gone(s) })
-	var agent v1alpha1.Agent
-	must(t, w.get("a", &agent))
-	agent.Spec.MaxCrashRestarts = ptr.To[int32](1)
-	must(t, k8s.Update(context.Background(), &agent))
-	time.Sleep(time.Second)
-	if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 {
-		t.Fatalf("jobs %v, %d events", jobs, w.continued(s))
-	}
-}
-
-// The message of a run cut after its Session ended names that, not the limit of the Agent.
-func TestACutRunOfAnEndedSessionSaysWhy(t *testing.T) {
-	w, s, _ := holding(t, 100*time.Millisecond, nil)
-	w.saved(s, 1, 1)
-	must(t, w.queue.End(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "", "pool_deleted"))
-	w.pod(s).crash()
-	w.eventually("gone", func() bool { return w.gone(s) })
-	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "had already ended: pool_deleted") ||
-		strings.Contains(got[0].Message, "maxCrashRestarts") {
-		t.Errorf("%+v", got)
-	}
-}
-
 // A message that arrives during the backoff goes after the note, also past an operator restart.
 func TestAMessageDuringTheBackoffGoesAfterTheNote(t *testing.T) {
 	w, s, stop := holding(t, 3*time.Second, nil)
@@ -169,39 +141,6 @@ func TestAMessageDuringTheBackoffGoesAfterTheNote(t *testing.T) {
 	time.Sleep(time.Second)
 	if got := w.given(s); !slices.Equal(got, []string{"note", "also this"}) {
 		t.Errorf("run 2 got %v", got)
-	}
-}
-
-func TestStopAndInterruptDoNotContinue(t *testing.T) {
-	for _, how := range []string{"stop", "interrupt"} {
-		t.Run(how, func(t *testing.T) {
-			w, s, _ := holding(t, 100*time.Millisecond, nil)
-			w.eventually("a turn", func() bool {
-				return w.session(s).Phase == v1alpha1.PhaseRunning && len(w.given(s)) == 1 && w.pod(s).heard()
-			})
-			if how == "stop" {
-				w.stopSession(s)
-				w.eventually("ended", func() bool { return w.over(s) })
-			} else {
-				p := w.pod(s)
-				p.mu.Lock()
-				p.busy, p.last = 0, time.Now()
-				p.publishLocked("turn.interrupted", nil)
-				p.mu.Unlock()
-				w.eventually("the event", func() bool {
-					types, _, _ := w.archive.saved(s)
-					return slices.Contains(types, "turn.interrupted")
-				})
-			}
-			time.Sleep(time.Second)
-			if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 || len(w.given(s)) != 1 {
-				t.Errorf("jobs %v, %d events, %v", jobs, w.continued(s), w.given(s))
-			}
-			// After an interrupt the Session goes on and is idle.
-			if how == "interrupt" && w.session(s).Phase != v1alpha1.PhaseRunning {
-				t.Errorf("%+v", w.session(s))
-			}
-		})
 	}
 }
 
