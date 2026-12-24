@@ -447,6 +447,11 @@ Image:
 
     mise run image
 
+Cluster test against an installed operator, asks no model (parameters at the top of the script;
+`serviceNamespaces` must list the namespace, a closed API must admit its `history-reader` pods):
+
+    NAMESPACE=sessions test/cluster/run.sh
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
