@@ -71,16 +71,17 @@ How a prompt travels:
   those labels.
 - `serviceNamespaces` opens whole namespaces: MCP servers and egress rules may point at any
   Service in a listed namespace, or in one of `namespaces`.
-- The agent container is the only boundary around what the agent runs. There is no gVisor or
-  virtual machine underneath.
+- Without [`gVisor.enabled`](#gvisor) the agent container is the only boundary around what the
+  agent runs: there is no gVisor or virtual machine underneath.
 
 ## Install
 
 Needs: Kubernetes with Cilium, `helm`, `helmfile`, `kubectl`, `jq`, a PostgreSQL (the
 example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim).
 
-The images (`ghcr.io/szymonrychu/any-agents-session-operator` and
-`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.5.0`) and the chart
+The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
+`ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.5.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -151,6 +152,10 @@ Secret.
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+## Upgrading from 0.6.0
+
+Nothing has to be done. [gVisor](#gvisor) is off until an Agent turns it on.
 
 ## Upgrading from 0.5.0
 
@@ -341,7 +346,8 @@ spec:
 
 Also read as in a Pod: `securityContext`, `nodeSelector`, `tolerations`, `affinity`,
 `topologySpreadConstraints`, `imagePullSecrets`, `priorityClassName`, `serviceAccountName`,
-`schedulerName`, `runtimeClassName`, `labels` and `annotations`.
+`schedulerName`, `runtimeClassName`, `labels` and `annotations`. `gVisor` runs the agent
+container inside [gVisor](#gvisor).
 
 - **Proxy.** `proxy.image` wins over the operator's `--proxy-image`. Own `envs` and
   `volumeMounts` are added. Its user, group, capabilities and privilege escalation are the
@@ -358,12 +364,97 @@ Also read as in a Pod: `securityContext`, `nodeSelector`, `tolerations`, `affini
   pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
   180, at least 30). On a hard kill or the loss of the node, nothing runs.
 
-An Agent cannot change how its agent container is isolated. Its `annotations` must start with
+Of how its agent container is isolated, an Agent can change only `runtimeClassName` and
+[`gVisor`](#gvisor). Its `annotations` must start with
 `prometheus.io/`, `checksum/`, `cluster-autoscaler.kubernetes.io/` or `karpenter.sh/`
 (others select AppArmor and seccomp profiles, extra networks or injected sidecars), projected
 service account tokens are refused, and so are environment variables that override the proxy
 or the CA of the operator. An `AgentHttpEgress` rule injects a credential over `http` only
 towards a Service of the cluster.
+
+## gVisor
+
+One switch runs the agent container, so the wrapper, Claude and all their commands, inside
+[gVisor](https://gvisor.dev): a second, small kernel between them and the kernel of the node.
+Nothing is installed on the nodes. [examples/gvisor.yaml](examples/gvisor.yaml) has one Agent.
+
+```yaml
+kind: Agent
+spec:
+  gVisor:
+    enabled: true        # default false
+    # image: ...         # another gVisor version; default: the operator's
+```
+
+- The default image is the chart's `controller.gvisorImage`.
+- A changed value applies when the next pod of a session starts.
+- `gVisor.enabled` together with `runtimeClassName` is refused.
+- Only the agent container runs in gVisor. The proxy and your own init containers and sidecars
+  stay ordinary containers beside it. The files and processes of the proxy, with the
+  credentials, are not visible from inside.
+- The memory limit of each container counts as before.
+- gVisor uses the pod's own network (host mode): loopback and the Cilium policy work as before.
+  Network calls use the pod's Linux network code instead of gVisor's own, so the isolation is
+  somewhat weaker there.
+- The agent container starts `/usr/bin/tini -- /usr/local/bin/wrapper`. The entrypoint of an own
+  harness image is not used. No volume may be mounted at or below `/aaso`.
+
+gVisor makes it much harder to break out of the pod. It does not stop an agent from spending the
+credential through the allowed host, or from sending data out through allowed hosts.
+
+### What it needs
+
+Image volumes: Kubernetes 1.35 or newer, and containerd 2.1 or newer. And:
+
+| Applies to | What | Why | What it means |
+|---|---|---|---|
+| the agent container | seccomp `Unconfined` | gVisor sets up its own namespaces and mounts; without it: exit code 128 | someone who breaks out of gVisor finds more of the kernel open than in a session without gVisor |
+| the agent container | AppArmor `Unconfined`, on nodes that use AppArmor | the default profile forbids mounts | the same, for file rules |
+| the agent container | group = the pod's `fsGroup` | only one group exists inside; otherwise volumes cannot be written | nothing new |
+| the pod | no rights; one image volume and one small volume in memory | gVisor's files and state | nothing |
+| the namespace | must not enforce the Pod Security levels `baseline` or `restricted` | they refuse `Unconfined` | such namespaces cannot run gVisor sessions; levels that only warn or audit are fine |
+| the node | Linux 5.9 or newer, x86_64 or ARM64, user namespaces for ordinary users: `user.max_user_namespaces` above 0, `kernel.unprivileged_userns_clone` 1 where it exists, `kernel.apparmor_restrict_unprivileged_userns` 0 on Ubuntu | gVisor's own needs | checked by nobody in advance; a failure shows in the Session |
+
+The operator sets the first three, also over `harness.securityContext`. What stays as it is:
+non-root, no capabilities, no privilege escalation, not privileged, no device, nothing of the
+node mounted.
+
+A registry mirror that rewrites the images of containers leaves image volumes alone: name the
+mirror in `controller.gvisorImage.repository`. The pod's pull secrets are used.
+
+### When it cannot start
+
+There is no check in advance and no silent fallback. The container ends with exit code 128, and
+the Session's message shows gVisor's own line with a hint, for example that seccomp or user
+namespaces are blocked. The usual rule for runs that fail to start applies. An image that cannot
+be pulled shows in the message while the Session starts.
+
+### What differs inside
+
+`kubectl exec` and exec probes land beside the sandbox, not in it. A command goes into it with:
+
+```sh
+kubectl exec POD -c agent -- /aaso/gvisor/runsc --root=/aaso/run exec agent COMMAND
+```
+
+Volumes: RBD, CephFS, NFS, local-path, `emptyDir`, `subPath`, and read-only ConfigMap, Secret and
+`hostPath` work, with git, sqlite and continuing in a new pod. Four things differ from an
+ordinary container:
+
+- File locks do not reach out of the sandbox. Between processes of one session they work. Between
+  two sessions, or a session and an ordinary pod, that share a CephFS or NFS volume, neither sees
+  the lock of the other. No gVisor flag changes that. So no database and no cache that relies on
+  file locks may be shared by several gVisor sessions. The same is expected, not measured,
+  between Claude and an own sidecar on a shared volume.
+- inotify does not report changes made from outside. Looking again does show them.
+- Unix sockets and named pipes made inside do not appear on the volume, so an own sidecar cannot
+  be reached that way. Use a loopback port.
+- Only one group exists inside; files of other groups and users show as nobody.
+
+It is slower. Measured on a cluster: starting many processes about 2 to 3 times, many small
+files 2 to 4 times, a sync after thousands of new files on RBD about 10 times. In a local test
+with volumes in RAM up to 13 times, `git add` up to 100. Plain computing is about the same. A
+session takes about 30 MiB more memory.
 
 ## History
 
