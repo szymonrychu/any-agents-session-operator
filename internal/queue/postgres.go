@@ -331,6 +331,9 @@ func (q *Postgres) Remove(ctx context.Context, itemID uuid.UUID) error {
 		if i.State != StateQueued {
 			return ErrNotQueued
 		}
+		if err := lockSession(ctx, tx, itemID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE items SET state = 'removed' WHERE id = $1`, itemID); err != nil {
 			return err
 		}
