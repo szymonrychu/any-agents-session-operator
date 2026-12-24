@@ -80,7 +80,7 @@ Needs: Kubernetes with Cilium, `helm`, `helmfile`, `kubectl`, `jq`, a PostgreSQL
 example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim).
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator` and
-`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.5.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.6.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -220,7 +220,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.5.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.6.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -339,7 +339,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.5.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.6.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
