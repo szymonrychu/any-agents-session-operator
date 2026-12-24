@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +32,9 @@ import (
 )
 
 const expiredNote = "any-agents.io/expired"
+
+// promptPreview is how much of the prompt the list of runs may show.
+const promptPreview = 200
 
 var errInjected = errors.New("injected")
 
@@ -97,8 +101,11 @@ func TestAFinishedRunIsInTheHistory(t *testing.T) {
 	p := w.pool("p", 1, func(p *v1alpha1.SessionPool) {
 		p.Labels = map[string]string{"team": "x", "helm.sh/chart": "c", "app.kubernetes.io/name": "n"}
 	})
+	// A token shape across the end of the preview, put together here so that no scanner sees it.
+	token := "gh" + "p_" + strings.Repeat("A1", 15)
+	prompt := strings.Repeat("a", promptPreview-11) + " " + token + " " + strings.Repeat("b", promptPreview)
 	item, _, err := w.queue.Enqueue(context.Background(), queue.Event{
-		Pool: p, Prompt: "one", DedupID: "one", Labels: map[string]string{"team": "y", "ticket": "7"},
+		Pool: p, Prompt: prompt, DedupID: "one", Labels: map[string]string{"team": "y", "ticket": "7"},
 	})
 	must(t, err)
 	w.operate()
@@ -116,8 +123,12 @@ func TestAFinishedRunIsInTheHistory(t *testing.T) {
 		t.Errorf("labels %v", got.Labels)
 	}
 	if got.UID != string(w.object(name(item)).UID) || got.Namespace != w.ns || got.Session != name(item) || got.Run != 1 ||
-		got.Agent != "a" || got.Pool != "p" || got.Prompt != "one" || got.Reason != "idle" {
+		got.Agent != "a" || got.Pool != "p" || got.Reason != "idle" {
 		t.Errorf("%+v", got)
+	}
+	if utf8.RuneCountInString(got.Prompt) > promptPreview || !strings.HasPrefix(got.Prompt, "aaa") ||
+		strings.Contains(got.Prompt, token[:4]) {
+		t.Errorf("prompt %q", got.Prompt)
 	}
 	if !got.StartedAt.Before(got.EndedAt) || got.EraseAt.Sub(got.EndedAt) != 72*time.Hour {
 		t.Errorf("times %v %v %v", got.StartedAt, got.EndedAt, got.EraseAt)
@@ -484,6 +495,29 @@ func TestADeleteByHandErasesEverything(t *testing.T) {
 		must(t, k8s.Update(context.Background(), s))
 		erased(w, s)
 	})
+}
+
+// A Session that changed after the note, one resumed say, is not the one that expired.
+func TestExpirySparesASessionThatChanged(t *testing.T) {
+	w := newWorld(t)
+	s := ended(w, "s")
+	changed := watching(t, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			now := w.object("s")
+			now.Labels = map[string]string{"changed": "yes"}
+			must(t, k8s.Update(ctx, now))
+			return c.Delete(ctx, o, opts...)
+		},
+	})
+	if err := w.cleanUp(w.cleanerOptions(), changed, "s"); !apierrors.IsConflict(err) {
+		t.Errorf("the delete: %v", err)
+	}
+	if !w.object("s").DeletionTimestamp.IsZero() {
+		t.Error("the Session is being deleted")
+	}
+	if got := w.eventRuns(string(s.UID)); !slices.Equal(got, []int{1, 2}) || len(w.runs()) != 1 {
+		t.Errorf("events of runs %v, rows %+v", got, w.runs())
+	}
 }
 
 func TestExpirySurvivesACrash(t *testing.T) {

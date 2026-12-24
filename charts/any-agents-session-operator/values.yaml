@@ -93,10 +93,13 @@ api:
   replicas: 2
   port: 8080
   extraArgs: []
+  # GOMEMLIMIT of the API, empty for 90% of the memory limit. Far below the limit on purpose:
+  # streams and readers of the history make garbage faster than it is collected near the limit.
+  goMemLimit: 460MiB
   resources:
     requests: {cpu: 20m, memory: 48Mi}
     # Follows the open event streams, at most 32, each holding about a chunk of the archive.
-    limits: {memory: 512Mi}
+    limits: {memory: 1Gi}
 
 # The gateway between the sessions and the MCP servers.
 mcpGateway:

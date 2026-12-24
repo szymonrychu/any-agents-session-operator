@@ -233,6 +233,10 @@ spec:
           env:
             - name: MEMORY_LIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory}}
+            {{- if and $api $c.goMemLimit }}
+            - name: GOMEMLIMIT
+              value: {{ $c.goMemLimit | quote }}
+            {{- end }}
             {{- if $gateway }}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

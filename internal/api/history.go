@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -77,8 +78,21 @@ func runCursor(text string) (queue.RunCursor, error) {
 	return queue.RunCursor{EndedAt: time.UnixMicro(micros), UID: parts[1], Run: int32(run)}, nil
 }
 
+// queryOf reads the query and refuses what r.URL.Query would drop without a word: a filter
+// dropped that way lists unfiltered.
+func queryOf(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, errBadRequest
+	}
+	return q, nil
+}
+
 func (s *Server) runFilter(r *http.Request) (queue.RunFilter, error) {
-	q := r.URL.Query()
+	q, err := queryOf(r)
+	if err != nil {
+		return queue.RunFilter{}, err
+	}
 	f := queue.RunFilter{
 		Namespaces: s.Namespaces, Namespace: q.Get("namespace"), Agent: q.Get("agent"), Pool: q.Get("pool"),
 		Labels: map[string]string{}, Limit: runsPage,
@@ -167,7 +181,10 @@ func runKey(r queue.Run) archive.SessionKey {
 }
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request) error {
-	params := r.URL.Query()
+	params, err := queryOf(r)
+	if err != nil {
+		return err
+	}
 	q := history.Query{View: history.Short, Types: params["type"], After: -1, PageBytes: shortPage, ReadBytes: pageRead}
 	switch view := history.View(params.Get("view")); view {
 	case "", history.Short:
