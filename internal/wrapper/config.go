@@ -15,8 +15,7 @@ import (
 
 const (
 	envPrefix          = "WRAPPER_"
-	defaultListen      = ":8080"
-	defaultIdleTimeout = time.Hour
+	defaultListen = ":8080"
 
 	defaultStartTimeout   = 15 * time.Minute
 	defaultConfirmTimeout = 30 * time.Second
@@ -35,8 +34,6 @@ type Config struct {
 	Workdir   string
 	ConfigDir string // CLAUDE_CONFIG_DIR
 	ClaudeBin string
-	// IdleTimeout ends the process when no turn runs and nothing arrived for it; 0 never does.
-	IdleTimeout time.Duration
 	// StartTimeout ends the process when no start came; 0 never does.
 	StartTimeout time.Duration
 	// ConfirmTimeout is how long a message waits for claude to record it.
@@ -100,7 +97,6 @@ func FromEnv(environ []string) (Config, error) {
 		into     *time.Duration
 		fallback time.Duration
 	}{
-		"WRAPPER_IDLE_TIMEOUT":    {&cfg.IdleTimeout, defaultIdleTimeout},
 		"WRAPPER_STOP_GRACE":      {&cfg.StopGrace, defaultStopGrace},
 		"WRAPPER_START_TIMEOUT":   {&cfg.StartTimeout, defaultStartTimeout},
 		"WRAPPER_CONFIRM_TIMEOUT": {&cfg.ConfirmTimeout, defaultConfirmTimeout},

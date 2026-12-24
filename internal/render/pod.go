@@ -95,7 +95,6 @@ func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 	}
 	add(wrapperclient.Protocol, "WRAPPER_PROTOCOL")
 	add(wrapperclient.RunID(string(in.Session.UID), in.Run), "WRAPPER_RUN_ID")
-	add(spec.IdleTimeout.Duration.String(), "WRAPPER_IDLE_TIMEOUT")
 	add(spec.BackgroundMax.Duration.String(), "WRAPPER_BACKGROUND_MAX")
 	add(spec.TurnMax.Duration.String(), "WRAPPER_TURN_MAX")
 	add(dirAgent+"/"+fileMCP, "WRAPPER_MCP_CONFIG")
