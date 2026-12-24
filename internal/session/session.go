@@ -164,6 +164,8 @@ type Session struct {
 	usage            map[string]*agentUsage // by agent id, "" for the main one
 	calls            map[[2]string]string   // agent and tool use id -> tool name of an open call
 	callOrder        [][2]string
+	self             selfState
+	selfTyped        []string // names of the commands self typed whose record is still to come
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -598,6 +600,7 @@ func (s *Session) onExit(gen int, code int) {
 		s.endTurnLocked(t, outFailed, "", "claude_exited")
 	}
 	s.dropMessagesLocked("claude_exited")
+	s.self = selfState{}
 	proc := s.proc
 	if s.restarts >= s.cfg.MaxRestarts {
 		s.state = StateDead
@@ -682,6 +685,7 @@ func (s *Session) blockedLocked(ids []string) {
 			s.emit(Event{Type: events.MessageDropped, MessageID: id, TurnID: m.turn.id, Reason: "input_mismatch"})
 		}
 	}
+	s.selfLocked()
 	t := s.cur
 	switch {
 	case t == nil || !slices.Contains(ids, t.id):
@@ -873,8 +877,13 @@ func (s *Session) recordLocked(ev transcript.Event) {
 		if s.cur == nil && ev.Time.After(s.idleSince) {
 			s.startSelfTurnLocked()
 		}
-		if s.cur != nil {
+		// A late line of an earlier turn says nothing about this one.
+		if s.cur != nil && s.cur.covers(ev) {
 			s.answeredLocked(s.cur)
+		}
+	case transcript.CommandOutput:
+		if t := s.cur; t != nil && t.command != "" && t.covers(ev) {
+			s.endTurnLocked(t, outCompleted, "", "")
 		}
 	}
 	switch ev.Kind {
@@ -898,10 +907,15 @@ func (s *Session) recordLocked(ev transcript.Event) {
 	if ev.Kind == transcript.Interrupted {
 		s.dialogOpen = false
 		// A line written late belongs to a turn that already ended.
-		if s.cur == nil || ev.Time.IsZero() || !ev.Time.Before(s.cur.started.Truncate(time.Millisecond)) {
+		if s.cur == nil || s.cur.covers(ev) {
 			s.onInterruptLineLocked()
 		}
 	}
+}
+
+// covers reports whether the record was made since t started; one without a time counts.
+func (t *turn) covers(ev transcript.Event) bool {
+	return ev.Time.IsZero() || !ev.Time.Before(t.started.Truncate(time.Millisecond))
 }
 
 // markersReadLocked reports what a recorded prompt holds.
@@ -1011,6 +1025,11 @@ func (s *Session) endTurnLocked(t *turn, how outcome, final, reason string) {
 		end = Event{Type: events.TurnInterrupted, TurnID: t.id, DurationMS: &took}
 	}
 	s.emit(end)
+	if how == outInterrupted || reason == "claude_exited" || reason == "session_stopped" {
+		s.self = selfState{}
+		return
+	}
+	s.selfLocked()
 }
 
 // dropMessagesLocked gives up on every message not read yet and emits their events.
@@ -1060,12 +1079,24 @@ func (s *Session) awaitCommand(t *turn) {
 			return
 		}
 		proc := s.proc
-		s.endTurnLocked(t, outCompleted, "", "")
 		s.mu.Unlock()
-		// /cost, /model and the like open a panel that would swallow the next prompt. ESC at
-		// an idle prompt does nothing, but it would cancel a running /compact.
+		// /cost, /model and the like open a panel that would swallow the next prompt, so it is
+		// closed before the turn ends and the next one is typed. ESC at an idle prompt does
+		// nothing, but it would cancel a running /compact.
 		if t.command != "compact" {
-			_, _ = proc.Escape(nil)
+			waiting := func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.cur == t && !t.answered
+			}
+			if sent, _ := proc.Escape(waiting); sent {
+				time.Sleep(s.cfg.Timings.ClearGap)
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.cur == t && !t.answered {
+			s.endTurnLocked(t, outCompleted, "", "")
 		}
 	})
 }
@@ -1076,14 +1107,20 @@ func (s *Session) beginTurn(text, ref string) (*turn, error) {
 		return nil, ErrSlashCommand
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch {
+	case s.selfBusyLocked():
+		return nil, ErrSelfCommand
 	case s.state == StateBusy || s.cur != nil:
-		s.mu.Unlock()
 		return nil, ErrBusy
 	case s.state != StateReady:
-		s.mu.Unlock()
 		return nil, ErrNotReady
 	}
+	return s.beginLocked(text, ref, SourceUser), nil
+}
+
+// beginLocked takes the free slot for a turn typing text.
+func (s *Session) beginLocked(text, ref, source string) *turn {
 	t := s.startTurnLocked(text)
 	t.ref = ref
 	if name, _, ok := SlashCommand(text); ok {
@@ -1092,9 +1129,8 @@ func (s *Session) beginTurn(text, ref string) (*turn, error) {
 		s.lastMarker = t.id // no marker is typed: it would become the command's argument
 	}
 	// Claude may not record a slash command: only then does the turn carry the text.
-	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: SourceUser})
-	s.mu.Unlock()
-	return t, nil
+	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: source})
+	return t
 }
 
 func (t *turn) commandText() string {
@@ -1136,6 +1172,14 @@ func (s *Session) submit(prompt, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := s.typeTurn(t); err != nil {
+		return "", err
+	}
+	return t.id, nil
+}
+
+// typeTurn types the text of the turn that holds the slot.
+func (s *Session) typeTurn(t *turn) error {
 	s.mu.Lock()
 	proc, menu := s.proc, s.menuAhead
 	s.menuAhead = false
@@ -1149,12 +1193,17 @@ func (s *Session) submit(prompt, ref string) (string, error) {
 		s.mu.Lock()
 		s.endTurnLocked(t, outFailed, "", "claude_exited")
 		s.mu.Unlock()
-		return "", ErrDead
+		return ErrDead
 	}
+	s.mu.Lock()
+	if s.self.typing == t {
+		s.self.typing = nil
+	}
+	s.mu.Unlock()
 	if t.command != "" {
 		s.awaitCommand(t)
 	}
-	return t.id, nil
+	return nil
 }
 
 // Delivery says what Deliver did.
@@ -1202,6 +1251,10 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		s.mu.Unlock()
 		return Delivery{}, ErrNoTurn
 	}
+	if s.selfBusyLocked() {
+		s.mu.Unlock()
+		return Delivery{}, ErrSelfCommand
+	}
 	if s.state == StateReady && s.cur == nil {
 		s.mu.Unlock()
 		id, err := s.submit(text, ref)
@@ -1243,6 +1296,7 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		delete(s.queued, m.id)
 		s.retired[m.id] = true // it may still be in the box
 		still, dialog := s.cur == t, s.dialogOpen
+		s.selfLocked() // a command may have waited for this message
 		s.mu.Unlock()
 		switch {
 		case err != nil:

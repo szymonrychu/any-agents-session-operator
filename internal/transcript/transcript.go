@@ -35,6 +35,8 @@ const (
 	Interrupted   Kind = "interrupted"
 	TurnEnded     Kind = "turn_ended" // system/stop_hook_summary, written after the Stop hooks ran
 	Compacted     Kind = "compacted"  // the summary that replaced the conversation
+	// CommandOutput is system/local_command with the output of a slash command claude ran itself.
+	CommandOutput Kind = "command_output"
 	// SubagentStarted and SubagentFinished come from Subagents, not from a line.
 	SubagentStarted  Kind = "subagent_started"
 	SubagentFinished Kind = "subagent_finished"
@@ -122,8 +124,14 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 	var events []Event
 	switch str(obj["type"]) {
 	case "system":
-		if str(obj["subtype"]) == "stop_hook_summary" {
+		switch str(obj["subtype"]) {
+		case "stop_hook_summary":
 			events = []Event{{Kind: TurnEnded}}
+		case "local_command":
+			// An error output ends nothing: a refused compaction writes it next to StopFailure.
+			if strings.HasPrefix(str(obj["content"]), "<local-command-stdout>") {
+				events = []Event{{Kind: CommandOutput}}
+			}
 		}
 	case "attachment":
 		if att, ok := obj["attachment"].(map[string]any); ok && str(att["type"]) == "queued_command" {

@@ -23,12 +23,16 @@
 //	 "turns": [{"match": "regex", "no_stop": false, "ignore_esc": 0, "drop_queue": false, "steps": [...]}]}
 //
 // "/clear" starts a new conversation (SessionStart hook, source clear) and runs no other hook.
-// A turn with "local" only prints; one with "self" is followed by a turn nobody typed.
+// "/compact", unless a turn matches it, runs the SessionStart hook (source compact) and then
+// records the summary and the command.
+// A turn with "local" only prints, and without "panel" records the command and its output; one
+// with "self" is followed by a turn nobody typed.
 //
 // Steps (first turn whose regex matches the prompt runs; default: reply "echo: <prompt>"):
 //
 //	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
+//	{"call": name, "input": {...}}  tools/call of the MCP server "session" of --mcp-config
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
@@ -90,8 +94,10 @@ type step struct {
 	APIError  *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
 	// Background makes a tool step a background task running for that many seconds. It is listed
 	// in every Stop hook until then, and reports back with a task notification.
-	Background float64        `json:"background"`
-	Tool       string         `json:"tool"`
+	Background float64 `json:"background"`
+	Tool       string  `json:"tool"`
+	// Call runs that tool of the MCP server "session" of --mcp-config, with Input.
+	Call       string         `json:"call"`
 	Input      map[string]any `json:"input"`
 	Result     string         `json:"result"`
 	Fail       bool           `json:"fail"`
@@ -167,6 +173,7 @@ type fake struct {
 	settings    map[string]any
 	transcript  string
 	logPath     string
+	mcpPath     string
 	outMu       sync.Mutex
 	logMu       sync.Mutex
 	trMu        sync.Mutex
@@ -227,6 +234,8 @@ func (f *fake) run(args []string) error {
 		switch args[i] {
 		case "--settings":
 			settingsPath = next()
+		case "--mcp-config":
+			f.mcpPath = next()
 		case "--session-id":
 			f.sessionID = next()
 		case "--resume", "-r":
@@ -770,14 +779,38 @@ func (f *fake) clear() {
 	f.hook("SessionStart", map[string]any{"source": "clear"})
 }
 
+// compact replaces the conversation by a summary. The records come after the hook, as claude's do.
+func (f *fake) compact(prompt string, spec turnSpec) string {
+	f.hook("SessionStart", map[string]any{"source": "compact"})
+	time.Sleep(300 * time.Millisecond)
+	f.write(map[string]any{"type": "user", "isCompactSummary": true,
+		"message": map[string]any{"role": "user", "content": "summary of the conversation"}})
+	name, args, _ := strings.Cut(prompt, " ")
+	f.commandLine(name, args)
+	f.emit("\r\n" + footerText + "\r\n")
+	return f.next(spec)
+}
+
+func (f *fake) commandLine(name, args string) {
+	f.userLine("<command-name>" + name + "</command-name>\n<command-args>" + args + "</command-args>")
+}
+
 // runOne runs one turn and returns the next queued text ("" when none; the fake is idle then).
 func (f *fake) runOne(prompt string, spec turnSpec, submitHook bool) string {
 	if fields := strings.Fields(prompt); len(fields) > 0 && fields[0] == "/clear" {
 		f.clear()
 		return f.next(spec)
 	}
+	if strings.HasPrefix(prompt, "/compact") && spec.Match == "" {
+		return f.compact(prompt, spec)
+	}
 	if spec.Local {
 		f.panel.Store(spec.Panel)
+		if name, args, _ := strings.Cut(prompt, " "); !spec.Panel {
+			f.commandLine(name, args)
+			f.write(map[string]any{"type": "system", "subtype": "local_command",
+				"content": "<local-command-stdout>done</local-command-stdout>"})
+		}
 		f.emit("\r\nlocal command output\r\n" + footerText + "\r\n")
 		return f.next(spec)
 	}
@@ -824,6 +857,9 @@ steps:
 				break steps
 			}
 		default:
+		}
+		if s.Call != "" {
+			s.Tool = "mcp__session__" + s.Call
 		}
 		switch {
 		case s.Write != nil:
@@ -914,6 +950,9 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 	}
 	f.assistantLine(map[string]any{"type": "tool_use", "id": id, "name": s.Tool, "input": input})
 	result, failed := s.Result, s.Fail
+	if s.Call != "" {
+		result, failed = f.call(s.Call, input)
+	}
 	if s.Background > 0 {
 		f.background(n, s.Background)
 		return false
@@ -952,6 +991,55 @@ func (f *fake) tool(s step, n int, esc *escState) bool {
 	f.hook(event, map[string]any{"tool_name": s.Tool, "tool_input": input, "tool_use_id": id, key: result})
 	f.flushQueue(true)
 	return false
+}
+
+// call is tools/call to the MCP server "session".
+func (f *fake) call(name string, input map[string]any) (string, bool) {
+	var config struct {
+		Servers map[string]struct {
+			URL string `json:"url"`
+		} `json:"mcpServers"`
+	}
+	b, err := os.ReadFile(f.mcpPath)
+	if err == nil {
+		err = json.Unmarshal(b, &config)
+	}
+	if err != nil {
+		return err.Error(), true
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": input}})
+	req, err := http.NewRequest(http.MethodPost, config.Servers["session"].URL, bytes.NewReader(body))
+	if err != nil {
+		return err.Error(), true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := (&http.Client{Timeout: time.Minute}).Do(req)
+	if err != nil {
+		return err.Error(), true
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var answer struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	switch err := json.NewDecoder(resp.Body).Decode(&answer); {
+	case err != nil:
+		return resp.Status + ": " + err.Error(), true
+	case answer.Error != nil:
+		return answer.Error.Message, true
+	case len(answer.Result.Content) == 0:
+		return "", answer.Result.IsError
+	}
+	return answer.Result.Content[0].Text, answer.Result.IsError
 }
 
 func (f *fake) sessionDir() string { return strings.TrimSuffix(f.transcript, ".jsonl") }
