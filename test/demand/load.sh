@@ -33,7 +33,7 @@ check_data_load() {
       jq -r --arg s "$session" 'first(.runs[] | select(.session == $s)) | .uid')")
     check 'the run is smaller than meant' test "$(events | jq -s '[.[] | select(.type == "agent.tool_result" and .run == 1)] | length')" -ge "$LOAD_RECORDS"
   done
-  k create configmap aaso-test-load --from-file="$here/load.py" --dry-run=client -o json |
+  k create configmap aaso-test-load --from-file="$cluster/load.py" --dry-run=client -o json |
     jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'load.py was not applied'
   apply <<YAML || fail 'the load pod was not applied'
 apiVersion: v1

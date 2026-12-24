@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
-# model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
+# model is asked. Parameters by environment, see below and lib.sh. KEEP=1 keeps the objects.
 #
 #   test/cluster/run.sh             # message tool mcp resume stop self, and webhook if there is one
 #   test/cluster/run.sh case...     # those only, of the above and of
@@ -30,47 +30,21 @@
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 set -euo pipefail
 
-NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
-OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator}
-RELEASE=${RELEASE:-aaso}
-WRAPPER_IMAGE=${WRAPPER_IMAGE:-} # default: that of the running operator's version
 MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
-STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
-PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get the operator's
-KEEP=${KEEP:-}
-GVISOR=${GVISOR:-}
-READER_LABELS=${READER_LABELS:-any-agents.io/role=agent any-agents.io/history-reader=true}
-MCP_CLIENT_LABEL=${MCP_CLIENT_LABEL:-aaso-test-mcp-client=true}
 
 named=$#
 cases=(message tool mcp resume stop self)
 ((named == 0)) || cases=("$@")
 pool=aaso-test # a case with an Agent of its own changes it
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$here/lib.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
 
-k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
-op() { kubectl -n "$OPERATOR_NAMESPACE" --request-timeout=30s "$@"; }
-token_of() { k get secret "$pool-token" -o jsonpath='{.data.token}' | base64 --decode; }
-auth() { printf 'Authorization: Bearer %s\n' "$(token_of)"; }
 wants() { [[ " ${cases[*]} " == *" $1 "* ]]; }
-api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
 
-cleanup() {
-  # The pools first, so that no new Session comes; a Session needs its Agent to go.
-  local sessions failed=0 # every step is tried
-  k delete sessionpool,webhook -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
-  # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | startswith("aaso-test")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
-  # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
-  k delete agent,agentauth,agenthttpegress,agentmcpserver,pod,service,configmap,secret -l aaso-test=true \
-    --ignore-not-found --timeout=90s || failed=1
-  op delete pod -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
-  return "$failed"
-}
 finish() {
   local status=$?
   trap - EXIT INT TERM
@@ -91,8 +65,6 @@ setup_failed() {
   echo "total 0/${#cases[@]} ok"
   exit 1
 }
-
-apply() { k apply -f - >&2; }
 
 setup() {
   local operator file case_files=() webhook
@@ -244,50 +216,11 @@ YAML
 
 # --- what a case is made of; each runs in a subshell of its own, with case, session and n
 
-fail() {
-  echo "FAIL $case: $1" >"$tmp/$case"
-  exit 1
-}
-check() { # what is wrong otherwise, command...
-  "${@:2}" || fail "$1"
-  n=$((n + 1))
-}
-wait_for() { # seconds, what, command...
-  local end=$((SECONDS + $1))
-  until "${@:3}" 2>/dev/null; do
-    ((SECONDS < end)) || fail "no $2 within ${1}s"
-    sleep 1
-  done
-}
 message() { # id suffix, target field, target, text
   api_call /messages -d "$(jq -nc --arg id "$run-$case-$1" --arg ns "$NAMESPACE" --arg f "$2" --arg to "$3" --arg t "$4" \
     '{id: $id, namespace: $ns, text: $t} + {($f): $to}')"
 }
-claimed() { session=$(message "$2" pool "$pool" "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
-start() { wait_for 90 'Session' claimed "$1" "${2:-1}"; } # prompt [message id, for a case's next Session]
-send() { message "${2:-2}" session "$session" "$1" >/dev/null; } # text [message id]
 events() { api_call "/events?namespace=$NAMESPACE&session=$session&follow=false" | sed -n 's/^data: //p'; }
-has() { events | jq -es "any(.[]; $1)" >/dev/null; }
-turns() { events | jq -es "[.[] | select(.type == \"turn.completed\")] | length >= $1" >/dev/null; }
-turn() { wait_for "${2:-150}" "completed turn $1" turns "$1"; } # number, seconds
-answer() { events | jq -rs "[.[] | select(.type == \"turn.completed\")][$1 - 1].text"; }
-says() { # turn, pattern
-  local got
-  got=$(answer "$1")
-  # shellcheck disable=SC2053 # a pattern
-  [[ $got == $2 ]] || {
-    echo "$case: turn $1 answered: $got" >&2
-    return 1
-  }
-}
-session_is() { api_call "/sessions/$NAMESPACE/$session" | jq -e "$1" >/dev/null; }
-session_pod() { k get pod -l "any-agents.io/session=$session" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}'; }
-# What a script said with report in a run of the Session; its turn is held until a message.
-reported() { # [run]
-  local said=".type == \"agent.message\" and .run == ${1:-1} and (.text | startswith(\"report \"))"
-  wait_for 150 'report of the script' has "$said"
-  events | jq -rs "first(.[] | select($said)).text[7:]"
-}
 # An Agent and a SessionPool aaso-test-<name> of a case's own; stdin: more of the Agent's spec.
 own_agent() { # name auth
   pool=aaso-test-$1
@@ -319,7 +252,6 @@ YAML
   k wait --for=condition=Accepted "agent/$pool" --timeout=90s >&2 || fail "$pool is not accepted"
   k wait --for=condition=TokenReady "sessionpool/$pool" --timeout=90s >&2 || fail "$pool has no token"
 }
-lacks() { ! grep -aqiF -e "$1" "$2"; } # value file
 # The environments, command lines and files of the agent container hold none of the values. The
 # placeholder, which they do hold, shows that they were read.
 agent_holds_none() { # value...
@@ -332,29 +264,6 @@ agent_holds_none() { # value...
     check 'a secret is in the agent container' lacks "$v" "$tmp/$case.dump"
   done
 }
-# A pod of the test outside the Sessions, and what its curl gets: "<http code> <exit code>".
-outside_pod() { # name
-  apply <<YAML || fail "pod $1 was not applied"
-apiVersion: v1
-kind: Pod
-metadata: {name: $1, labels: {aaso-test: "true"}}
-spec:
-  automountServiceAccountToken: false
-  terminationGracePeriodSeconds: 1
-  imagePullSecrets: $pull
-  securityContext: {runAsNonRoot: true, runAsUser: 65532}
-  containers:
-    - name: curl
-      image: $WRAPPER_IMAGE
-      command: [sleep, "900"]
-      resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
-YAML
-  k wait --for=condition=Ready "pod/$1" --timeout=120s >&2 || fail "pod $1 is not ready"
-}
-outside() { # pod curl-arguments
-  k exec "$1" -- sh -c 'curl -s -o /dev/null --connect-timeout 8 -m 10 -w "%{http_code}" "$@"; echo " $?"' sh "${@:2}"
-}
-outside_gets() { [[ $(outside "$1" "${@:3}") == "$2" ]]; } # pod answer curl-arguments
 outside_blocked() { case $(outside "$@") in '000 7' | '000 28') ;; *) return 1 ;; esac; }
 
 # --- the cases
@@ -398,10 +307,7 @@ case_resume() {
   check 'the second run is in the same pod' test "${first##* on }" != "${second##* on }"
 }
 
-entry() { # reason
-  found=$(curl -fsS --max-time 15 "$API/history?namespace=$NAMESPACE&pool=$pool" |
-    jq -ce --arg s "$session" --arg r "$1" 'first(.runs[] | select(.session == $s and .reason == $r))')
-}
+# shellcheck disable=SC2154 # found is set by entry
 history_has() { # jq condition on an event, jq arguments
   curl -fsS --max-time 15 "$API/history/$(jq -r '"\(.uid)/\(.run)"' <<<"$found")?view=full" |
     jq -e "${@:2}" "any(.events[]; $1)" >/dev/null

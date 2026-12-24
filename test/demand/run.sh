@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks a person starts by hand against an installed operator. Those of the group claude use the
 # real Claude Code and cost tokens; storage, git and load run the stand-in of test/cluster and cost
-# none. Nothing in CI calls them. Parameters by environment, see below and test/cluster/run.sh.
+# none. Nothing in CI calls them. Parameters by environment, see below and test/cluster/lib.sh.
 #
 #   test/demand/run.sh claude  turn-subscription|model-subscription|handover-100k|subagents|big-output
 #                              |data-pages|data-dream|tr-model|tr-dream|interrupt-{sonnet,opus}-{think,bash}
@@ -13,20 +13,15 @@
 # are replaced and deleted, so one run at a time, and not beside test/cluster/run.sh.
 set -euo pipefail
 
-NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
-OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator}
-RELEASE=${RELEASE:-aaso}
-WRAPPER_IMAGE=${WRAPPER_IMAGE:-} # default: that of the running operator's version
+here=$(cd "$(dirname "$0")" && pwd)
+cluster=$here/../cluster
+# shellcheck source=/dev/null
+. "$cluster/lib.sh"
+
 TOOLS_IMAGE=${TOOLS_IMAGE:-docker.io/library/python:3.14-slim-bookworm}
 CLAUDE_SECRET=${CLAUDE_SECRET:-claude-login} # the subscription token, in NAMESPACE
 CLAUDE_SECRET_KEY=${CLAUDE_SECRET_KEY:-token}
-STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
 ACCESS_MODE=${ACCESS_MODE:-ReadWriteOnce}
-PULL_SECRET=${PULL_SECRET:-}
-KEEP=${KEEP:-}
-GVISOR=${GVISOR:-}
-READER_LABELS=${READER_LABELS:-any-agents.io/role=agent any-agents.io/history-reader=true}
-MCP_CLIENT_LABEL=${MCP_CLIENT_LABEL:-aaso-test-mcp-client=true}
 
 usage() { sed -n '6,10s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 group=${1:-} case=${2:-}
@@ -53,25 +48,17 @@ esac
 echo "$group $case needs: $needs" >&2
 [[ -n ${KUBECONFIG:-} && -f $KUBECONFIG ]] || { echo 'set KUBECONFIG to the file of the cluster to test' >&2; exit 2; }
 
-here=$(cd "$(dirname "$0")" && pwd)
-cluster=$here/../cluster
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 run=$(date +%s)-$$
 pool=aaso-test
 port_forward='' pull='[]'
 [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
-PLACEHOLDER=aaso-egress-placeholder # what the agent holds where Claude wants a credential
+# What the agent holds where Claude wants a credential.
 # shellcheck disable=SC2034 # for claude.sh
 PLACEHOLDER=aaso-egress-placeholder
 # Shapes of real tokens, long enough not to match the prefixes that ship inside tools.
 SHAPES='sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{40,}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|x-access-token:[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]{20,}|b2F1dGgyOmdscGF0[A-Za-z0-9+/]{10,}'
-
-# The helpers of the cluster test: its functions only, cut out of its script.
-eval "$(sed -n -e '/^k() {/,/^api_call()/p' -e '/^cleanup() {/,/^}/p' \
-  -e '/^# --- what a case is made of/,/^# --- the cases/p' -e '/^entry() {/,/^history_holds()/p' "$cluster/run.sh")"
-declare -F cleanup check wait_for message outside_blocked entry >/dev/null || { echo 'test/cluster/run.sh changed: helpers not found' >&2; exit 2; }
-apply() { k apply -f - >&2; }
 
 finish() {
   local status=$?
@@ -175,28 +162,6 @@ ended_idle() { # the Session ran once, ended idle and is in the history
   check 'the Session took more than one run' test "$(jq -r .run <<<"$found")" = 1
 }
 
-# The data MCP server of the release as aaso-test-data, with a copy of its static token.
-data_server() {
-  local service secret key
-  # shellcheck source=/dev/null
-  . "$cluster/case-data.sh"
-  service=$(mcp_service)
-  check 'no Service of the MCP server: is mcpServer enabled?' test -n "$service"
-  read -r secret key <<<"$(token_secret)"
-  check 'the release has no static MCP token' test -n "$key"
-  static=$(static_token "$secret" "$key")
-  printf %s "$static" | k create secret generic aaso-test-mcp-token --from-file=token=/dev/stdin --dry-run=client -o json |
-    jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'the token was not copied'
-  apply <<YAML || fail 'the AgentMcpServer was not applied'
-apiVersion: any-agents.io/v1alpha1
-kind: AgentMcpServer
-metadata: {name: aaso-test-data, labels: {aaso-test: "true"}}
-spec:
-  url: http://$service.$OPERATOR_NAMESPACE.svc.cluster.local:8090/mcp
-  auth: {token: {secretRef: {name: aaso-test-mcp-token, key: token}}}
-YAML
-  check 'the AgentMcpServer is not accepted' k wait --for=condition=Accepted agentmcpserver/aaso-test-data --timeout=90s
-}
 # tools.py in a pod, as AgentMcpServer aaso-test-tools.
 tools_server() {
   k create configmap aaso-test-tools --from-file="$here/tools.py" --dry-run=client -o json |

@@ -1,6 +1,6 @@
 """Loads one copy of the API: 8 readers of the full history and 32 event streams at once.
 
-Run in a pod by history-load: API, namespace, seconds, then uid and session of two runs as
+Run in a pod by history-load and data-load: API, namespace, seconds, then uid and session of two runs as
 arguments; the two pool tokens on stdin, one a line, in the order of the runs. It prints one
 JSON line of counts, never a token or an event. With an MCP address as an eighth argument, and the static
 MCP token as a third line, the readers read over MCP: history_get view=full to its end, and every

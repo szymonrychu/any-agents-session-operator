@@ -28,18 +28,6 @@ if [[ -n ${transcript:-} ]]; then
   write) report "$(delete | jq -r 'if .error == null and .result != null and .result.isError != true then "deleted" else tostring end')" ;;
   esac
 else
-  mcp_service() {
-    op get svc -l "app.kubernetes.io/instance=$RELEASE" -o json |
-    jq -r '.items[].metadata.name | select(endswith("-mcp-server"))'
-  }
-  # The Secret of the static token, which the API mounts: name and key.
-  token_secret() {
-    op get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" -o json |
-      jq -er '.items[0].spec.template.spec.volumes[] | select(.name == "mcp-token") | .secret | "\(.secretName) \(.items[0].key)"'
-  }
-  static_token() { # name key
-    op get secret "$1" -o json | jq -er --arg k "$2" '.data[$k] | @base64d'
-  }
   data_agent() { # name tools
     own_agent "$1" aaso-test <<<$'idleTimeout: 10m\nmcpServerRefs:\n  - {name: aaso-test-data, allowedTools: '"$2"'}'
   }
@@ -48,23 +36,7 @@ else
 
   case_data_read_static() {
     local service secret key static service_ip pod_ip victim got
-    service=$(mcp_service)
-    check 'no Service of the MCP server: is mcpServer enabled?' test -n "$service"
-    read -r secret key <<<"$(token_secret)"
-    check 'the release has no static MCP token' test -n "$key"
-    static=$(static_token "$secret" "$key")
-    # The AgentMcpServer reads its token in the namespace of the Sessions: a copy, over stdin.
-    printf %s "$static" | k create secret generic aaso-test-mcp-token --from-file=token=/dev/stdin --dry-run=client -o json |
-      jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'the token was not copied'
-    apply <<YAML || fail 'the AgentMcpServer was not applied'
-apiVersion: any-agents.io/v1alpha1
-kind: AgentMcpServer
-metadata: {name: aaso-test-data, labels: {aaso-test: "true"}}
-spec:
-  url: http://$service.$OPERATOR_NAMESPACE.svc.cluster.local:8090/mcp
-  auth: {token: {secretRef: {name: aaso-test-mcp-token, key: token}}}
-YAML
-    check 'the AgentMcpServer is not accepted' k wait --for=condition=Accepted agentmcpserver/aaso-test-data --timeout=90s
+    data_server
     past_run "$run-data"
     own_agent victim aaso-test <<<'idleTimeout: 1h'
     start 'pod hold' 3
