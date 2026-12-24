@@ -388,7 +388,10 @@ spec:
 
 - The default image is the chart's `controller.gvisorImage`.
 - A changed value applies when the next pod of a session starts.
-- `gVisor.enabled` together with `runtimeClassName` is refused.
+- `gVisor.enabled` together with `runtimeClassName` or `securityContext.supplementalGroups` is
+  refused.
+- `gVisor.image` is trusted code: its launcher runs outside the sandbox, in the agent container
+  without seccomp and AppArmor.
 - Only the agent container runs in gVisor. The proxy and your own init containers and sidecars
   stay ordinary containers beside it. The files and processes of the proxy, with the
   credentials, are not visible from inside.
@@ -398,6 +401,7 @@ spec:
   somewhat weaker there.
 - The agent container starts `/usr/bin/tini -- /usr/local/bin/wrapper`. The entrypoint of an own
   harness image is not used. No volume may be mounted at or below `/aaso`.
+- `/tmp` of the harness image has to be a real folder, not a link.
 
 gVisor makes it much harder to break out of the pod. It does not stop an agent from spending the
 credential through the allowed host, or from sending data out through allowed hosts.
@@ -429,6 +433,9 @@ the Session's message shows gVisor's own line with a hint, for example that secc
 namespaces are blocked. The usual rule for runs that fail to start applies. An image that cannot
 be pulled shows in the message while the Session starts.
 
+A volume whose root folder or single file the agent's user cannot open stops the start. Without
+gVisor only the access fails. This is likely with NFS, where `fsGroup` is not applied.
+
 ### What differs inside
 
 `kubectl exec` and exec probes land beside the sandbox, not in it. A command goes into it with:
@@ -437,9 +444,9 @@ be pulled shows in the message while the Session starts.
 kubectl exec POD -c agent -- /aaso/gvisor/runsc --root=/aaso/run exec agent COMMAND
 ```
 
-Volumes: RBD, CephFS, NFS, local-path, `emptyDir`, `subPath`, and read-only ConfigMap, Secret and
-`hostPath` work, with git, sqlite and continuing in a new pod. Four things differ from an
-ordinary container:
+Volumes: RBD, CephFS, NFS, local-path, `emptyDir`, `subPath`, and read-only ConfigMap and Secret
+work, with git, sqlite and continuing in a new pod. `hostPath` works only through a
+PersistentVolume, since `volumes` refuses it. Four things differ from an ordinary container:
 
 - File locks do not reach out of the sandbox. Between processes of one session they work. Between
   two sessions, or a session and an ordinary pod, that share a CephFS or NFS volume, neither sees
@@ -455,6 +462,8 @@ It is slower. Measured on a cluster: starting many processes about 2 to 3 times,
 files 2 to 4 times, a sync after thousands of new files on RBD about 10 times. In a local test
 with volumes in RAM up to 13 times, `git add` up to 100. Plain computing is about the same. A
 session takes about 30 MiB more memory.
+
+The memory limit is not in `/sys/fs/cgroup` inside, so programs that read it there do not find it.
 
 ## History
 
