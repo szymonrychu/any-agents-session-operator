@@ -128,8 +128,15 @@ type Session struct {
 	Trigger        *Trigger
 	Unread         int
 	Ended          bool
-	Reason         string // of the end: idle, stopped, removed, failed or that of Drop
+	Reason         string // of the end: idle, self_closed, stopped, removed, failed or that of Drop
+	Message        string // the explanation of a self_closed one
 }
+
+// The ends the operator agrees with the pod.
+const (
+	ReasonIdle       = "idle"
+	ReasonSelfClosed = "self_closed"
+)
 
 type TriggerEntry struct {
 	ID                                   uuid.UUID
@@ -217,8 +224,9 @@ type Queue interface {
 	Session(ctx context.Context, s SessionRef) (Session, error)
 	// End marks it ended for good. Repeated it does nothing; the first reason stays.
 	End(ctx context.Context, s SessionRef, uid, reason string) error
-	// EndIdle marks it ended unless a message waits, and reports whether it is ended now.
-	EndIdle(ctx context.Context, s SessionRef, uid string) (bool, error)
+	// EndIdle marks it ended with ReasonIdle or ReasonSelfClosed unless a message waits, and
+	// reports whether it is ended now.
+	EndIdle(ctx context.Context, s SessionRef, uid, reason, message string) (bool, error)
 	// Revive takes the mark of EndIdle back, and no other.
 	Revive(ctx context.Context, s SessionRef, uid string) error
 	// LogTrigger writes an entry for an event that started nothing. An id that is there stays

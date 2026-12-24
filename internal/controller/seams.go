@@ -24,8 +24,8 @@ type SessionRef struct {
 type Dispatcher interface {
 	// Enqueue queues a Session that has not run yet. It may be repeated.
 	Enqueue(ctx context.Context, s *v1alpha1.Session) error
-	// Ended tells whether the Session takes nothing more, and why.
-	Ended(ctx context.Context, ref SessionRef) (reason string, ended bool, err error)
+	// Ended tells whether the Session takes nothing more, why, and what the agent said of it.
+	Ended(ctx context.Context, ref SessionRef) (reason, message string, ended bool, err error)
 	// End marks the Session ended for good. It may be repeated; the first reason stays.
 	End(ctx context.Context, ref SessionRef, reason string) error
 	// Assigned reports whether run ref.Run may start. It is asked for the run after the last
