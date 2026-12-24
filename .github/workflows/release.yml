@@ -1,6 +1,6 @@
 name: release
 
-# Pushing a tag vX.Y.Z publishes both images and the chart to ghcr.io/szymonrychu and makes the
+# Pushing a tag vX.Y.Z publishes the images and the chart to ghcr.io/szymonrychu and makes the
 # GitHub release. The tag commit must be on main. A tag vX.Y.Z-rc.N publishes the same way, as a
 # prerelease that does not become the latest release.
 on:
@@ -31,7 +31,7 @@ jobs:
     needs: verify
     strategy:
       matrix:
-        image: [operator, wrapper]
+        image: [operator, wrapper, gvisor]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,12 +44,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # The Dockerfiles build linux/amd64 only.
+      # The operator and wrapper Dockerfiles build linux/amd64 only.
       - name: Build and push
         env:
           IMAGE: ${{ matrix.image }}
+          PLATFORMS: ${{ matrix.image == 'gvisor' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
         run: |
-          docker buildx build --platform linux/amd64 --push -f "images/$IMAGE/Dockerfile" \
+          docker buildx build --platform "$PLATFORMS" --push -f "images/$IMAGE/Dockerfile" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "ghcr.io/szymonrychu/any-agents-session-$IMAGE:${GITHUB_REF_NAME#v}" .

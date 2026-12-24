@@ -5,3 +5,6 @@ few files derived from kagent (https://github.com/kagent-dev/kagent, tag v1.0.2,
 kagent-dev authors, Apache License 2.0, http://www.apache.org/licenses/LICENSE-2.0): its
 adapter, executor, pending requests, private file helpers and main. None of them is part of
 this repository; the attribution is kept for the ported code around them.
+
+The gVisor image (images/gvisor) holds unmodified programs of gVisor (https://github.com/google/gvisor),
+Apache License 2.0.
