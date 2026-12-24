@@ -54,7 +54,8 @@ type Options struct {
 type Hooks struct {
 	Options
 	now      func() time.Time
-	bodies   *semaphore.Weighted
+	arriving *semaphore.Weighted // the bytes of the bodies held
+	bodies   *semaphore.Weighted // the bodies parsed and stored
 	bodyWait time.Duration
 
 	mu      sync.Mutex
@@ -79,7 +80,8 @@ type read struct {
 
 func New(o Options) *Hooks {
 	return &Hooks{
-		Options: o, now: time.Now, bodies: semaphore.NewWeighted(bodyBudget), bodyWait: bodyWait,
+		Options: o, now: time.Now, bodyWait: bodyWait,
+		arriving: semaphore.NewWeighted(arriveBudget), bodies: semaphore.NewWeighted(bodyBudget),
 		rules: map[types.UID]compiled{}, secrets: map[secretName]read{}, refused: map[types.UID]time.Time{},
 	}
 }

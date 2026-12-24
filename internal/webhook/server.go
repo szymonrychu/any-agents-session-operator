@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sync/semaphore"
 	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
@@ -22,7 +23,10 @@ import (
 const (
 	// maxBody is GitHub's own limit.
 	maxBody = 25 << 20
-	// bodyBudget is what the bodies in work of one copy may hold together.
+	// arriveBudget is what the bytes of the bodies one copy holds may take together.
+	arriveBudget = 128 << 20
+	// bodyBudget is what the bodies one copy parses and stores may hold together. A parsed body
+	// takes many times its size, its bytes about their own.
 	bodyBudget = 32 << 20
 	bodyWait   = 5 * time.Second
 	// storeTimeout answers a sender before it gives up.
@@ -78,7 +82,7 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := &metered{ctx: ctx, hooks: h, body: http.MaxBytesReader(w, r.Body, maxBody)}
-	defer func() { h.bodies.Release(in.taken) }()
+	defer func() { h.arriving.Release(in.taken) }()
 	raw, err := io.ReadAll(in)
 	if err != nil {
 		var large *http.MaxBytesError
@@ -96,6 +100,14 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		h.unauthorized(w, hook)
 		return
 	}
+	// In one piece, so that no body holds a part while it waits for the rest, and only for a
+	// sender that has logged in.
+	size := int64(len(raw))
+	if !h.acquire(ctx, h.bodies, size) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer h.bodies.Release(size)
 	body, err := ParseBody(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -116,10 +128,16 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"trigger": trigger})
 }
 
-var errBusy = errors.New("the bodies in work fill the budget")
+var errBusy = errors.New("the bodies that arrive fill their budget")
 
-// metered charges the budget for the bytes of a body as they arrive, so that a sender that
-// stalls holds next to nothing.
+func (h *Hooks) acquire(ctx context.Context, budget *semaphore.Weighted, n int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, h.bodyWait)
+	defer cancel()
+	return budget.Acquire(ctx, n) == nil
+}
+
+// metered charges the arriving budget for the bytes of a body as they arrive, so that a sender
+// that stalls holds next to nothing.
 type metered struct {
 	ctx   context.Context
 	hooks *Hooks
@@ -130,9 +148,7 @@ type metered struct {
 func (m *metered) Read(p []byte) (int, error) {
 	n, err := m.body.Read(p)
 	if n > 0 {
-		ctx, cancel := context.WithTimeout(m.ctx, m.hooks.bodyWait)
-		defer cancel()
-		if m.hooks.bodies.Acquire(ctx, int64(n)) != nil {
+		if !m.hooks.acquire(m.ctx, m.hooks.arriving, int64(n)) {
 			return 0, errBusy
 		}
 		m.taken += int64(n)

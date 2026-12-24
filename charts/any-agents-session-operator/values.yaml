@@ -143,8 +143,9 @@ webhook:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
-    # Parsing a 25 MB body of dense JSON takes over 1 GiB. See "Memory" in the README.
-    limits: {memory: 2Gi}
+    # Large events that arrive together took up to 2.4 GiB: with less a flood of them can get a
+    # copy killed. See "Memory" in the README.
+    limits: {memory: 3Gi}
 
 # The gateway between the sessions and the MCP servers.
 mcpGateway:
