@@ -67,6 +67,21 @@ func reservedEnv(name string) bool {
 		slices.Contains(noProxy, name) || slices.Contains(caEnv, name) || slices.Contains(otherEnv, name)
 }
 
+// routeEnv leads the agent through the sidecar, with plain values.
+func routeEnv() []corev1.EnvVar {
+	var out []corev1.EnvVar
+	add := func(value string, names []string) {
+		for _, n := range names {
+			out = append(out, corev1.EnvVar{Name: n, Value: value})
+		}
+	}
+	add("http://127.0.0.1:"+strconv.Itoa(tunnelPort), proxyEnv)
+	add("127.0.0.1,localhost", noProxy)
+	// Whatever uses the proxy sees certificates of this CA only.
+	add(dirCACert+"/ca.crt", caEnv)
+	return out
+}
+
 func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 	spec := in.Agent.Spec
 	var out []corev1.EnvVar
@@ -75,10 +90,9 @@ func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 			out = append(out, corev1.EnvVar{Name: n, Value: value})
 		}
 	}
-	add("http://127.0.0.1:"+strconv.Itoa(tunnelPort), proxyEnv...)
-	add("127.0.0.1,localhost", noProxy...)
-	// Whatever uses the proxy sees certificates of this CA only.
-	add(dirCACert+"/ca.crt", caEnv...)
+	for _, v := range routeEnv() {
+		add(literal(v.Value), v.Name)
+	}
 	add(wrapperclient.Protocol, "WRAPPER_PROTOCOL")
 	add(wrapperclient.RunID(string(in.Session.UID), in.Run), "WRAPPER_RUN_ID")
 	add(spec.IdleTimeout.Duration.String(), "WRAPPER_IDLE_TIMEOUT")

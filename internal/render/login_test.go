@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -124,6 +125,7 @@ func TestEachLoginGivesItsRuleAndVariables(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[string]string{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "0", "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1"}
+			maps.Copy(want, env(out.Job.Spec.Template.Spec.Containers[0], routeNames...))
 			for _, n := range loginNames {
 				want[n] = ""
 			}
@@ -157,6 +159,31 @@ func TestEachLoginGivesItsRuleAndVariables(t *testing.T) {
 			}
 			same(t, "injection rule", canon(secrets[0].Rules), canon([]map[string]any{match}))
 		})
+	}
+}
+
+// routeNames are the variables that lead the agent through the sidecar.
+var routeNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE"}
+
+// A project's settings overwrite the container's variables, the managed settings win over them.
+func TestTheManagedSettingsKeepTheWayThroughTheSidecar(t *testing.T) {
+	out := mustRender(t, goldenInput())
+	var managed struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(out.AgentConfig.Data["managed-settings.json"]), &managed); err != nil {
+		t.Fatal(err)
+	}
+	container := env(out.Job.Spec.Template.Spec.Containers[0], routeNames...)
+	if len(container) != len(routeNames) {
+		t.Fatalf("container: %v", container)
+	}
+	for name, value := range container {
+		// The kubelet reads $$ as $, Claude does not.
+		if got, want := managed.Env[name], strings.ReplaceAll(value, "$$", "$"); got != want {
+			t.Errorf("%s: %q in the managed settings, %q in the container", name, got, want)
+		}
 	}
 }
 
@@ -239,6 +266,9 @@ func TestReservedLogin(t *testing.T) {
 		{"claudeSettings.deniedModels", models(v1alpha1.AuthModels{Opus: "team/large"}, settings(`{"deniedModels":[]}`))},
 		{"claudeSettings.model", models(v1alpha1.AuthModels{Default: "team/large"}, settings(`{"model":"opus"}`))},
 		{"authRef", func(in *render.Input) { in.Agent.Spec.AuthRef = "" }},
+	}
+	for _, name := range routeNames {
+		cases = append(cases, refused{"claudeSettings.env." + name, settings(`{"env":{"` + name + `":"x"}}`)})
 	}
 	for _, name := range []string{"ANTHROPIC_MODEL", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_EXTRA_BODY",
 		"ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"} {

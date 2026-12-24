@@ -91,7 +91,7 @@ func managedSettings(user *apiextensionsv1.JSON, login []corev1.EnvVar) (string,
 	for _, name := range switchedOff {
 		env[name] = ""
 	}
-	for _, v := range login {
+	for _, v := range append(routeEnv(), login...) {
 		env[v.Name] = v.Value
 	}
 	fixed["apiKeyHelper"] = ""
@@ -108,6 +108,12 @@ func refuseSettings(doc map[string]any) error {
 	}
 	if err := refuseLoginSettings(doc); err != nil {
 		return err
+	}
+	env, _ := doc["env"].(map[string]any)
+	for _, v := range routeEnv() {
+		if _, ok := env[v.Name]; ok {
+			return fmt.Errorf("claudeSettings.env.%s: is set by the operator", v.Name)
+		}
 	}
 	raw, ok := doc["permissions"]
 	if !ok {
