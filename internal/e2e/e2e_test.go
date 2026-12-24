@@ -392,6 +392,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
 		Namespaces: []string{ns}, MaxSessions: 2, StartTimeout: 30 * time.Second, Workers: 1,
 		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
+		Gateway: render.Gateway{Service: "mcp-gateway", Port: 8080, Key: gatewayKey},
 	}))
 	stopped := make(chan error, 1)
 	go func() { stopped <- mgr.Start(ctx) }()
@@ -567,6 +568,17 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	if anonymous.StatusCode != http.StatusUnauthorized {
 		t.Errorf("events without a token: %d", anonymous.StatusCode)
 	}
+
+	dataOverMCP(t, k8s, &api.Server{
+		Client: mgr.GetClient(), Queue: store, Archive: history,
+		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns},
+	}, session, func(name string) (keys []string) {
+		for o := range s3.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix + ns + "/" + name + "/", Recursive: true}) {
+			check(t, o.Err)
+			keys = append(keys, o.Key)
+		}
+		return keys
+	})
 
 	// The interrupt lane goes out while claude has not recorded the message ahead of it.
 	send(`"id":"m2","text":"long job"`)

@@ -72,17 +72,26 @@ func or(d, def time.Duration) time.Duration {
 	return d
 }
 
+// Caller is who asks: the bearer token of a request, or a login that was checked before.
+type Caller struct {
+	token   string
+	trusted bool
+}
+
+// Trusted may do everything. Only a door that has checked the login itself may use it.
+var Trusted = Caller{trusted: true}
+
 // Handler of the API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	v1 := func(pattern string, h func(http.ResponseWriter, *http.Request, string) error) {
+	v1 := func(pattern string, h func(http.ResponseWriter, *http.Request, Caller) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if !ok || token == "" {
 				fail(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			if err := h(w, r, token); err != nil {
+			if err := h(w, r, Caller{token: token}); err != nil {
 				failWith(w, r, err)
 			}
 		})
@@ -163,7 +172,9 @@ var (
 	errBlocked    = apiError{http.StatusUnprocessableEntity, "blocked_command"}
 )
 
-func failWith(w http.ResponseWriter, r *http.Request, err error) {
+// Reason is the status and the code of a refusal, wrapped ones too; false for an error that is
+// none. failWith answers with it; 504 "timeout" is among them.
+func Reason(err error) (status int, code string, known bool) {
 	var e apiError
 	switch {
 	case errors.As(err, &e):
@@ -180,13 +191,21 @@ func failWith(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		e = apiError{http.StatusGatewayTimeout, "timeout"}
 	default:
+		return 0, "", false
+	}
+	return e.code, e.reason, true
+}
+
+func failWith(w http.ResponseWriter, r *http.Request, err error) {
+	status, code, known := Reason(err)
+	if !known {
 		// A client that hung up is no fault of the server, and anyone can do it.
 		if !errors.Is(err, context.Canceled) {
 			slog.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
 		}
-		e = apiError{http.StatusInternalServerError, "internal"}
+		status, code = http.StatusInternalServerError, "internal"
 	}
-	fail(w, e.code, e.reason)
+	fail(w, status, code)
 }
 
 // decode reads one JSON object with no unknown fields.
@@ -220,13 +239,16 @@ func opens(p *v1alpha1.SessionPool, token string) bool {
 	return hash != "" && subtle.ConstantTimeCompare([]byte(hash), []byte(v1alpha1.HashToken(token))) == 1
 }
 
-func (s *Server) admin(token string) bool {
+func (s *Server) admin(c Caller) bool {
+	if c.trusted {
+		return true
+	}
 	raw, err := os.ReadFile(s.AdminTokenFile)
 	if err != nil {
 		slog.Error("admin token not readable", "err", err)
 		return false
 	}
-	return equal(strings.TrimSpace(string(raw)), token)
+	return equal(strings.TrimSpace(string(raw)), c.token)
 }
 
 func (s *Server) served(namespace string) bool {
@@ -242,19 +264,19 @@ func (s *Server) pool(ctx context.Context, namespace, name string) (*v1alpha1.Se
 	return p, s.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, p)
 }
 
-// allow answers errNotFound unless the token is the admin's or the pool's.
-func (s *Server) allow(ctx context.Context, token, namespace, pool string) error {
+// allow answers errNotFound unless the caller is the admin or holds the pool's token.
+func (s *Server) allow(ctx context.Context, c Caller, namespace, pool string) error {
 	if !s.served(namespace) {
 		return errNotFound
 	}
-	if s.admin(token) {
+	if s.admin(c) {
 		return nil
 	}
 	p, err := s.pool(ctx, namespace, pool)
 	if err != nil {
 		return err
 	}
-	if !opens(p, token) {
+	if !opens(p, c.token) {
 		return errNotFound
 	}
 	return nil

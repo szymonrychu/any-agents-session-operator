@@ -10,8 +10,8 @@ elsewhere). See `values.yaml`.
 
 ## Secrets
 
-`adminToken`, `mcpGatewayKey`, `database.url`, `s3.accessKey`, `s3.secretKey`, `s3.ca` and `imagePullSecret`
-take one of two shapes, never both:
+`adminToken`, `mcpGatewayKey`, `database.url`, `s3.accessKey`, `s3.secretKey`, `s3.ca`,
+`mcpServer.auth.token` and `imagePullSecret` take one of two shapes, never both:
 
 ```yaml
 value: "..."                               # the chart makes the Secret and hands it to the pods
@@ -43,11 +43,40 @@ ranges of the cluster into `mcpGateway.deniedCIDRs`: without them a DNS name tha
 the cluster goes around `serviceNamespaces`. With the grant `ClientCredentials` each copy holds
 its own token, so a login server that cancels older tokens needs `mcpGateway.replicas: 1`.
 
-Upgrading from 0.4.0: see the README of the repository.
+Upgrading from 0.5.0: see the README of the repository.
 
 A network policy of an MCP server has to admit the gateway's pods: those of the release
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
 `app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`.
+
+## MCP server
+
+`mcpServer.enabled` makes the API serve sessions, history, messages and the queue as MCP tools at
+`/mcp`, on port `mcpServer.port` behind the Service `<fullname>-mcp-server`. It is off by
+default. A valid login opens every tool and every pool, deleting included: see `docs/mcp.md` in
+the repository.
+
+The login is a static token (`mcpServer.auth.token`, `value` or `secretFrom`, at least 32
+characters; a changed one works without a restart), OIDC (`mcpServer.auth.oidc.issuer` and
+`.audience`) or both.
+
+Sessions reach the server through the MCP gateway: put the release namespace into
+`serviceNamespaces` and name the Service in an `AgentMcpServer`. The gateway reads the login from
+a Secret in the namespace of that `AgentMcpServer`, so with a static token the same value is in two
+Secrets. Who may write an `AgentHttpEgress` there could send that Secret to the MCP port past the
+tool list: turn `networkPolicy.enabled` on, so that the port refuses session pods. It then admits
+the gateway's pods and `networkPolicy.mcpIngressFrom` only.
+
+From outside the cluster, all off by default, on the host of `mcpServer.publicURL`, for `/mcp` and
+the login metadata only:
+
+- `mcpServer.ingress`: an Ingress.
+- `mcpServer.httpRoute`: an HTTPRoute on an existing Gateway (`parentRefs`).
+- `mcpServer.gateway`: with the HTTPRoute and instead of `parentRefs`, a Gateway of the chart's
+  own, with the certificate of `tlsSecret`.
+
+Add the pods of the ingress controller or of the Gateway's proxies to
+`networkPolicy.mcpIngressFrom`.
 
 ## Metrics
 

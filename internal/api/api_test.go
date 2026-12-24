@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/api"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 )
 
@@ -101,7 +103,7 @@ func TestPoolTokenStaysInItsPool(t *testing.T) {
 			t.Fatalf("%s lists %q, want %q", token, got, want)
 		}
 	}
-	if got := h.want(200, "pool-b", "GET", "/v1/sessions?pool=a&ns=team", nil); len(got["sessions"].([]any)) != 0 {
+	if got := h.want(200, "pool-b", "GET", "/v1/sessions?pool=a&namespace=team", nil); len(got["sessions"].([]any)) != 0 {
 		t.Fatalf("filter opens another pool: %v", got)
 	}
 	h.want(401, "nobody", "GET", "/v1/sessions", nil)
@@ -235,6 +237,92 @@ func TestSessionControl(t *testing.T) {
 		t.Fatalf("not deleted: %v", err)
 	}
 	h.want(404, "pool-a", "POST", messagesURL, toSession("s-a", "m"))
+}
+
+func TestSessionListFilters(t *testing.T) {
+	h := newHarness(t)
+	h.status("s-a", v1alpha1.PhaseRunning, 1, "192.0.2.1")
+	for _, s := range []*v1alpha1.Session{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "lab", Name: "s-c", UID: "u-c"},
+			Spec:       v1alpha1.SessionSpec{AgentRef: "other", Labels: map[string]v1alpha1.LabelValue{"a": "b", "c": "d=e"}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "s-d"},
+			Spec:       v1alpha1.SessionSpec{AgentRef: "other", Labels: map[string]v1alpha1.LabelValue{"a": "b"}},
+		},
+	} {
+		check(t, h.kube.Create(t.Context(), s))
+	}
+	for query, want := range map[string]string{
+		"":                      "lab/s-c team/s-a team/s-b team/s-d",
+		"agent=other":           "lab/s-c team/s-d",
+		"agent=agent":           "team/s-a team/s-b",
+		"label=a=b":             "lab/s-c team/s-d",
+		"label=a=b&label=c=d=e": "lab/s-c",
+		"namespace=lab":         "lab/s-c",
+		"namespace=none":        "",
+		"pool=a":                "team/s-a",
+		"pool=":                 "lab/s-c team/s-d",
+		"phase=Running":         "team/s-a",
+		"phase=Queued":          "lab/s-c team/s-b team/s-d",
+	} {
+		var got []string
+		for _, v := range h.want(200, adminToken, "GET", "/v1/sessions?"+query, nil)["sessions"].([]any) {
+			m := v.(map[string]any)
+			got = append(got, m["namespace"].(string)+"/"+m["name"].(string))
+		}
+		if names := strings.Join(got, " "); names != want {
+			t.Errorf("%s: %q, want %q", query, names, want)
+		}
+	}
+	listed := h.want(200, adminToken, "GET", "/v1/sessions?namespace=lab", nil)["sessions"].([]any)[0].(map[string]any)
+	single := h.want(200, adminToken, "GET", "/v1/sessions/lab/s-c", nil)
+	for _, v := range []map[string]any{listed, single} {
+		if v["uid"] != "u-c" || v["agent"] != "other" || !reflect.DeepEqual(v["labels"], map[string]any{"a": "b", "c": "d=e"}) {
+			t.Errorf("uid, agent and labels: %v", v)
+		}
+	}
+	for _, query := range []string{"ns=team", "ns=team&namespace=team", "label=x", "label=a=b&label=a=c", "label=a=50%"} {
+		h.want(400, adminToken, "GET", "/v1/sessions?"+query, nil)
+	}
+	h.server.Namespaces = []string{"lab"}
+	if got := h.want(200, adminToken, "GET", "/v1/sessions?namespace=team", nil); len(got["sessions"].([]any)) != 0 {
+		t.Errorf("not served: %v", got)
+	}
+}
+
+func TestTrustedCaller(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	item := h.want(202, "pool-a", "POST", messagesURL, toPool("a", "1"))["item"].(string)
+	run := h.record(goneRun)
+	message := api.MessageRequest{ID: "m", Namespace: "team", Session: "s-a", Text: "hi"}
+
+	h.want(404, "made-up", "GET", "/v1/sessions/team/s-a", nil)
+	h.want(404, "made-up", "GET", "/v1/queue/"+item, nil)
+	h.want(403, "made-up", "DELETE", run, nil)
+	h.want(404, "made-up", "POST", messagesURL, message)
+
+	calls := func(uid string) map[string]error {
+		_, session := h.server.Session(ctx, api.Trusted, "team", "s-a")
+		_, queued := h.server.Item(ctx, api.Trusted, item)
+		deleted := h.server.DeleteRun(ctx, api.Trusted, uid, 1)
+		_, sent := h.server.Send(ctx, api.Trusted, message)
+		return map[string]error{"Session": session, "Item": queued, "DeleteRun": deleted, "Send": sent}
+	}
+	for name, err := range calls(goneRun.UID) {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	h.record(goneRun)
+	h.server.Namespaces = []string{"elsewhere"}
+	for name, err := range calls(goneRun.UID) {
+		if _, code, _ := api.Reason(err); code != "not_found" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
 
 // setTokenHash is what the operator does to a pool's token.
