@@ -109,7 +109,8 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 				e.Pool.Namespace, e.Pool.Name).Scan(&waiting, &claimed); err != nil {
 				return Stored{}, err
 			}
-			if waiting > 0 || claimed >= e.Slots {
+			// What waits takes a free slot before this one can.
+			if waiting+claimed >= e.Slots {
 				entry.Outcome, entry.Reason = OutcomeMissed, "no_slot"
 				log, err := writeEntry(ctx, tx, entry, e.Log)
 				if err != nil {
@@ -462,6 +463,11 @@ func endItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, reason string) er
 // forgetRows blanks what the Sessions of rows held. Their ids stay until Purge.
 func forgetRows(ctx context.Context, tx pgx.Tx, rows []uuid.UUID) error {
 	for _, sql := range []string{
+		// A delivery locks a message and then its log entry: the same order here.
+		`SELECT FROM messages WHERE session = ANY($1) FOR UPDATE`,
+		// One that ended before its first run did not run what started it.
+		`UPDATE triggers t SET outcome = 'failed', reason = coalesce(nullif(s.reason, ''), 'session_ended')
+			FROM sessions s WHERE s.id = ANY($1) AND t.id = s.log AND t.run = 0 AND t.outcome <> 'failed'`,
 		`UPDATE triggers SET outcome = 'failed', reason = 'session_ended' WHERE outcome <> 'failed'
 			AND id IN (SELECT log FROM messages WHERE session = ANY($1) AND state = 'pending')`,
 		`UPDATE items SET state = CASE state WHEN 'queued' THEN 'removed' WHEN 'claimed' THEN 'done' ELSE state END,

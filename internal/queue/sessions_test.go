@@ -235,6 +235,76 @@ func TestStoreNeedsASlot(t *testing.T) {
 	want("free again", "", OutcomeStarted)
 }
 
+// A Session stored a moment ago is not claimed yet, but the pool still has room beside it.
+func TestWaitingSessionsTakeTheFreeSlots(t *testing.T) {
+	q, _ := newQueue(t)
+	event := func(id string) Event {
+		e := keyed(poolA, id, id, id)
+		e.Slots = 3
+		return e
+	}
+	for n, want := range []Outcome{OutcomeStarted, OutcomeStarted, OutcomeStarted, OutcomeMissed} {
+		if got := store(t, q, event(fmt.Sprint(n))); got.Outcome != want {
+			t.Fatalf("event %d: %+v", n, got)
+		}
+	}
+	must(q.Claim(t.Context(), wide))(t)
+	if got := store(t, q, event("one claimed, two waiting")); got.Outcome != OutcomeMissed {
+		t.Fatalf("full pool: %+v", got)
+	}
+}
+
+func TestASessionThatEndedBeforeItsFirstRunFailed(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	s := SessionRef{"ns", "by-hand"}
+	must(q.EnqueueSession(ctx, s, "u", PoolRef{}, 0, Trigger{Kind: "resource"}, Log{Hours: 1}))(t)
+	stored := keyed(poolA, "1", "", "p")
+	stored.Log = Log{Hours: 1}
+	fromPool := store(t, q, stored)
+	for _, ref := range []SessionRef{s, fromPool.Session} {
+		check(t, q.End(ctx, ref, "", "stopped"))
+		check(t, q.Cancel(ctx, ref))
+		check(t, q.Forget(ctx, ref))
+	}
+	all := must(q.ListTriggers(ctx, TriggerFilter{}))(t)
+	if len(all) != 2 {
+		t.Fatalf("list %+v", all)
+	}
+	for _, e := range all {
+		if e.Outcome != OutcomeFailed || e.Reason != "stopped" {
+			t.Errorf("entry %+v", e)
+		}
+	}
+}
+
+// Reject, Sending and requeue lock a message and then its log entry; Forget must not do the
+// reverse.
+func TestForgetBesideADelivery(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	s := SessionRef{"ns", "s"}
+	object(t, q, s, PoolRef{})
+	m := must(q.AddMessage(ctx, s, "1", "text", LaneRegular, Trigger{Kind: "api"}, Log{Hours: 1}))(t)
+	tx := must(q.db.Begin(ctx))(t)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err := tx.Exec(ctx, `UPDATE messages SET sent_run = 1 WHERE id = $1`, m.Message.ID)
+	check(t, err)
+	forgot := make(chan error, 1)
+	go func() { forgot <- q.Forget(ctx, s) }()
+	for waiting := 0; waiting == 0; time.Sleep(10 * time.Millisecond) {
+		check(t, q.db.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`,
+			tx.Conn().PgConn().PID()).Scan(&waiting))
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE triggers SET run = 1 WHERE id = $1`, m.Log)
+	check(t, err)
+	check(t, tx.Commit(ctx))
+	check(t, <-forgot)
+}
+
 func TestTheTriggerLog(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()
@@ -341,7 +411,7 @@ func TestTheTriggerLog(t *testing.T) {
 		"name":        {TriggerFilter{Name: "s"}, 1},
 		"pool":        {TriggerFilter{Pool: "ran"}, 2},
 		"session run": {TriggerFilter{SessionUID: uid, Run: 2}, 1},
-		"outcome":     {TriggerFilter{Outcome: OutcomeFailed}, 4},
+		"outcome":     {TriggerFilter{Outcome: OutcomeFailed}, 5},
 		"since":       {TriggerFilter{Since: time.Now().Add(-time.Minute)}, 6},
 		"until":       {TriggerFilter{Until: time.Now().Add(-time.Minute)}, 1},
 	} {

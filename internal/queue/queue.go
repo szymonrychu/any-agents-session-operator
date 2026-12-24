@@ -95,8 +95,8 @@ type Event struct {
 	Labels   map[string]string
 	Trigger  Trigger
 	Log      Log
-	// Slots above 0 is the size of the pool: a new session is then stored only if one of them is
-	// free and nothing waits, else the outcome is missed.
+	// Slots above 0 is the size of the pool: a new session is then stored only if the waiting
+	// and the running ones leave one free, else the outcome is missed.
 	Slots int
 }
 
