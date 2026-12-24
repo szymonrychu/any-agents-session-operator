@@ -10,8 +10,8 @@ elsewhere). See `values.yaml`.
 
 ## Secrets
 
-`adminToken`, `mcpGatewayKey`, `database.url`, `s3.accessKey`, `s3.secretKey`, `s3.ca`, `imagePullSecret` and each
-`poolTokens[]` entry take one of two shapes, never both:
+`adminToken`, `mcpGatewayKey`, `database.url`, `s3.accessKey`, `s3.secretKey`, `s3.ca` and `imagePullSecret`
+take one of two shapes, never both:
 
 ```yaml
 value: "..."                               # the chart makes the Secret and hands it to the pods
@@ -64,9 +64,8 @@ Delete them by hand. `files/crds` is a link to `config/crd`.
 
 ## Access
 
-Roles and RoleBindings only in the listed namespaces. `poolTokens` must
-name every pool token Secret: a pool token caller of `GET /v1/sessions`
-makes the API read all of them.
+Roles and RoleBindings only in the listed namespaces. The controller makes the token of each
+SessionPool in the Secret `<pool>-token`; the API has no right on Secrets.
 
 What RBAC cannot express:
 
