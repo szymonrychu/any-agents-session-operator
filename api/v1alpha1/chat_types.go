@@ -8,6 +8,8 @@ type ChatRef struct {
 	Name ObjectName `json:"name"`
 	// AllowNewSessions lets the session start sessions in the pools of the room.
 	AllowNewSessions bool `json:"allowNewSessions,omitempty"`
+	// AllowRoomMessages lets the session send a message to the whole room at once.
+	AllowRoomMessages bool `json:"allowRoomMessages,omitempty"`
 }
 
 type AgentsChatSpec struct {
