@@ -339,9 +339,9 @@ func newHarness(t *testing.T) *harness {
 			continue
 		}
 		_, err := q.EnqueueSession(t.Context(), queue.SessionRef{Namespace: s.Namespace, Name: s.Name}, string(s.UID),
-			queue.PoolRef{}, 0, queue.Trigger{}, queue.Log{})
+			queue.PoolRef{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}, 0, queue.Trigger{}, queue.Log{})
 		check(t, err)
-		item, err := q.Claim(t.Context(), queue.Limits{})
+		item, err := q.Claim(t.Context(), queue.Limits{Default: 1})
 		check(t, err)
 		check(t, q.Release(t.Context(), item.ID, true))
 	}

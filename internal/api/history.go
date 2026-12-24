@@ -48,6 +48,8 @@ type RunView struct {
 	StartedAt time.Time         `json:"startedAt"`
 	EndedAt   time.Time         `json:"endedAt"`
 	EraseAt   time.Time         `json:"eraseAt"`
+	Trigger   *queue.Trigger    `json:"trigger,omitempty"` // of the Session
+	Message   string            `json:"message,omitempty"` // of the end
 }
 
 // Cursor names v as After of the following page.
@@ -181,6 +183,7 @@ func (s *Server) Runs(ctx context.Context, q RunQuery) (RunList, error) {
 			UID: run.UID, Namespace: run.Namespace, Session: run.Session, Run: run.Run, Agent: run.Agent, Pool: run.Pool,
 			Labels: run.Labels, Prompt: run.Prompt, Reason: run.Reason,
 			StartedAt: run.StartedAt.UTC(), EndedAt: run.EndedAt.UTC(), EraseAt: run.EraseAt.UTC(),
+			Trigger: utc(run.Trigger), Message: run.Message,
 		})
 	}
 	if more {

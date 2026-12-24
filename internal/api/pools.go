@@ -2,13 +2,20 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 )
@@ -46,7 +53,22 @@ type MessageRequest struct {
 	Priority  *int32            `json:"priority,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
 	Lane      queue.Lane        `json:"lane,omitempty"`
+	// For a pool only.
+	Key          string          `json:"key,omitempty" jsonschema:"messages with the same pool and key go to the same living Session"`
+	FollowupText string          `json:"followupText,omitempty" jsonschema:"sent in place of text to the living Session of key"`
+	Trigger      *MessageTrigger `json:"trigger,omitempty"`
 }
+
+// MessageTrigger is what a caller says caused a message.
+type MessageTrigger struct {
+	Kind string `json:"kind" jsonschema:"matrix"`
+	Name string `json:"name,omitempty"`
+	ID   string `json:"id,omitempty"`
+	From string `json:"from,omitempty"`
+}
+
+// The longest key and field of a trigger, in characters.
+const maxRef = 256
 
 type MessageAnswer struct {
 	ID        string    `json:"id"` // the caller's
@@ -56,6 +78,20 @@ type MessageAnswer struct {
 	Session   string    `json:"session"`
 	Item      uuid.UUID `json:"item,omitzero"` // pool target only: what /v1/queue takes
 	Reason    string    `json:"reason,omitempty"`
+	Trigger   string    `json:"trigger,omitempty"` // the entry in the trigger log
+}
+
+func entryID(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
+func validKey(key string) bool {
+	return utf8.ValidString(key) && utf8.RuneCountInString(key) <= maxRef &&
+		!strings.ContainsFunc(key, func(r rune) bool { return !unicode.IsPrint(r) }) &&
+		!strings.HasPrefix(key, "webhook/") && !strings.HasPrefix(key, "schedule/")
 }
 
 // check refuses a request by its own content: nothing it says depends on what exists.
@@ -81,7 +117,69 @@ func (m MessageRequest) check() error {
 			return errBadRequest
 		}
 	}
+	if m.Pool == "" && (m.Key != "" || m.FollowupText != "" || m.Trigger != nil) ||
+		m.Key == "" && m.FollowupText != "" || !validKey(m.Key) {
+		return errBadRequest
+	}
+	if t := m.Trigger; t != nil {
+		if t.Kind != "matrix" {
+			return errBadRequest
+		}
+		for _, v := range []string{t.Name, t.ID, t.From} {
+			if !isText(v) || utf8.RuneCountInString(v) > maxRef {
+				return errBadRequest
+			}
+		}
+	}
+	if m.FollowupText != "" {
+		if err := checkText(m.ID, m.FollowupText); err != nil {
+			return err
+		}
+	}
 	return checkText(m.ID, m.Text)
+}
+
+// historyHours is how long the trigger log keeps an event for pool.
+func (s *Server) historyHours(ctx context.Context, namespace, pool string) (int32, error) {
+	if pool == "" {
+		return s.DefaultHistoryHours, nil
+	}
+	p, err := s.pool(ctx, namespace, pool)
+	switch {
+	// Its 0 may have been what keeps the events from readers: deleting it must not undo that.
+	case apierrors.IsNotFound(err):
+		return 0, nil
+	case err != nil:
+		return 0, err
+	}
+	return ptr.Deref(p.Spec.HistoryHours, 0), nil
+}
+
+// position is where the Session waits in the queue of its pool, 0 if it does not.
+func (s *Server) position(ctx context.Context, sess *v1alpha1.Session, name string) (int, error) {
+	if sess != nil {
+		return int(sess.Status.QueuePosition), nil
+	}
+	// A Session that waits for a slot has no object; its name holds the id of its item.
+	id, err := uuid.Parse(strings.TrimPrefix(name, "session-"))
+	if err != nil {
+		return 0, nil
+	}
+	item, err := s.Queue.Get(ctx, id)
+	if errors.Is(err, queue.ErrNotFound) {
+		return 0, nil
+	}
+	return item.Position, err
+}
+
+// object is the Session object from the cache, nil if there is none.
+func (s *Server) object(ctx context.Context, ref queue.SessionRef) (*v1alpha1.Session, error) {
+	sess := &v1alpha1.Session{}
+	err := s.Client.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, sess)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return sess, err
 }
 
 // Send queues a message for a pool or a Session.
@@ -112,24 +210,82 @@ func (s *Server) toPool(ctx context.Context, c Caller, m MessageRequest) (Messag
 	if err := s.allow(ctx, c, m.Namespace, m.Pool); err != nil {
 		return MessageAnswer{}, err
 	}
-	if _, err := s.pool(ctx, m.Namespace, m.Pool); err != nil {
+	p, err := s.pool(ctx, m.Namespace, m.Pool)
+	if err != nil {
 		return MessageAnswer{}, err
 	}
 	var priority int32
 	if m.Priority != nil {
 		priority = *m.Priority
 	}
+	trigger := queue.Trigger{Kind: "api", ID: m.ID}
+	if t := m.Trigger; t != nil {
+		trigger = queue.Trigger{Kind: t.Kind, Name: t.Name, ID: t.ID, From: t.From}
+	}
 	out, err := s.Queue.Store(ctx, queue.Event{
-		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Prompt: m.Text,
-		Priority: int(priority), Labels: m.Labels, Trigger: queue.Trigger{Kind: "api", ID: m.ID},
+		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Key: m.Key, Prompt: m.Text,
+		Followup: m.FollowupText, Priority: int(priority), Labels: m.Labels, Trigger: trigger,
+		Log: queue.Log{Hours: ptr.Deref(p.Spec.HistoryHours, 0)},
 	})
+	if err != nil {
+		return MessageAnswer{}, err
+	}
+	// It joined a living Session.
+	if out.Outcome == queue.OutcomeSent {
+		return s.messageAnswer(ctx, m.ID, out)
+	}
 	item := out.Item
 	return MessageAnswer{ID: m.ID, Duplicate: out.Duplicate, State: string(item.State), Position: item.Position,
-		Session: item.Session.Name, Item: item.ID, Reason: item.Reason}, err
+		Session: item.Session.Name, Item: item.ID, Reason: item.Reason, Trigger: entryID(out.Log)}, nil
 }
 
+// messageAnswer answers for a message of a Session.
+func (s *Server) messageAnswer(ctx context.Context, id string, out queue.Stored) (MessageAnswer, error) {
+	answer := MessageAnswer{ID: id, Duplicate: out.Duplicate, State: string(out.Message.State),
+		Session: out.Session.Name, Reason: out.Message.Reason, Trigger: entryID(out.Log)}
+	// A Session that is forgotten has no name any more.
+	if answer.Session == "" {
+		return answer, nil
+	}
+	sess, err := s.object(ctx, out.Session)
+	if err != nil {
+		return MessageAnswer{}, err
+	}
+	answer.Position, err = s.position(ctx, sess, answer.Session)
+	return answer, err
+}
+
+// toSession asks the database, not the cache, whether the Session takes the message.
 func (s *Server) toSession(ctx context.Context, c Caller, m MessageRequest) (MessageAnswer, error) {
-	sess, err := s.sessionOf(ctx, c, m.Namespace, m.Session)
+	if !s.served(m.Namespace) {
+		return MessageAnswer{}, errNotFound
+	}
+	to := queue.SessionRef{Namespace: m.Namespace, Name: m.Session}
+	row, err := s.Queue.Session(ctx, to)
+	if err != nil {
+		return MessageAnswer{}, err
+	}
+	if err := s.allow(ctx, c, m.Namespace, row.Pool); err != nil {
+		return MessageAnswer{}, err
+	}
+	if !row.Ended {
+		sess, err := s.object(ctx, to)
+		if err != nil {
+			return MessageAnswer{}, err
+		}
+		// Stopped or deleted past this API: the row only says so once the controller saw it.
+		switch {
+		case sess == nil:
+		case !sess.DeletionTimestamp.IsZero():
+			err = s.Queue.End(ctx, to, string(sess.UID), "removed")
+		case sess.Spec.Stop:
+			err = s.Queue.End(ctx, to, string(sess.UID), "stopped")
+		}
+		if err != nil {
+			return MessageAnswer{}, err
+		}
+	}
+	hours, err := s.historyHours(ctx, m.Namespace, row.Pool)
 	if err != nil {
 		return MessageAnswer{}, err
 	}
@@ -137,10 +293,11 @@ func (s *Server) toSession(ctx context.Context, c Caller, m MessageRequest) (Mes
 	if lane == "" {
 		lane = queue.LaneRegular
 	}
-	out, err := s.Queue.AddMessage(ctx, ref(sess), m.ID, m.Text, lane, queue.Trigger{Kind: "api", ID: m.ID}, queue.Log{})
-	msg := out.Message
-	return MessageAnswer{ID: m.ID, Duplicate: out.Duplicate, State: string(msg.State),
-		Position: int(sess.Status.QueuePosition), Session: sess.Name, Reason: msg.Reason}, err
+	out, err := s.Queue.AddMessage(ctx, to, m.ID, m.Text, lane, queue.Trigger{Kind: "api", ID: m.ID}, queue.Log{Hours: hours})
+	if err != nil {
+		return MessageAnswer{}, err
+	}
+	return s.messageAnswer(ctx, m.ID, out)
 }
 
 type ItemView struct {

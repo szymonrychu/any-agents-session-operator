@@ -1,4 +1,5 @@
-// Package mcpserver serves the sessions, their history, messages and the queue as MCP tools.
+// Package mcpserver serves the sessions, their history, messages, the queue and the trigger log
+// as MCP tools.
 // Every tool calls the method of api.Server that the HTTP API calls too.
 package mcpserver
 
