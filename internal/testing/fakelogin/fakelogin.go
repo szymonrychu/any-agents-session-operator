@@ -58,7 +58,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.fetches++
 		if s.keys != "" {
 			_, _ = w.Write([]byte(s.keys))
 			return
@@ -84,6 +83,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
+		if r.URL.Path == "/keys" {
+			s.fetches++
+		}
 		down := s.down
 		s.mu.Unlock()
 		if down {
@@ -137,7 +139,7 @@ func (s *Server) Rotate() {
 	s.number++
 }
 
-// KeyFetches counts the answers with the key set.
+// KeyFetches counts the requests for the key set, refused ones too.
 func (s *Server) KeyFetches() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

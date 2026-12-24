@@ -298,6 +298,25 @@ func TestLoginServerDown(t *testing.T) {
 	expect(t, bearer(t, a, access), http.StatusOK)
 }
 
+// refetched sends the token until the key endpoint is asked again, and wants want then. go-oidc
+// releases a fetch after it answered, so a request right after one can still join it and get its
+// answer, which is stale.
+func refetched(t *testing.T, a *Auth, server *fakelogin.Server, token string, stale, want int) {
+	t.Helper()
+	fetches, deadline := server.KeyFetches(), time.Now().Add(time.Minute)
+	for {
+		w := bearer(t, a, token)
+		if server.KeyFetches() > fetches {
+			expect(t, w, want)
+			return
+		}
+		expect(t, w, stale)
+		if time.Now().After(deadline) {
+			t.Fatal("the keys were not fetched again")
+		}
+	}
+}
+
 func TestKeyRotation(t *testing.T) {
 	log := logs(t)
 	server := login(t)
@@ -310,7 +329,7 @@ func TestKeyRotation(t *testing.T) {
 	fresh := server.Token(nil)
 	expect(t, bearer(t, a, fresh), http.StatusUnauthorized)
 	now = now.Add(keyPause)
-	expect(t, bearer(t, a, fresh), http.StatusOK)
+	refetched(t, a, server, fresh, http.StatusUnauthorized, http.StatusOK)
 
 	// While the keys cannot be fetched, a token with an unknown key is not known to be forged.
 	server.Rotate()
@@ -322,8 +341,17 @@ func TestKeyRotation(t *testing.T) {
 	} {
 		fail()
 		now = now.Add(keyPause)
+		stale := http.StatusServiceUnavailable
+		if n == 0 {
+			stale = http.StatusUnauthorized // the fetch before worked
+		}
+		refetched(t, a, server, fresh, stale, http.StatusServiceUnavailable)
+		fetches := server.KeyFetches()
 		for range 3 {
 			expect(t, bearer(t, a, fresh), http.StatusServiceUnavailable)
+		}
+		if got := server.KeyFetches(); got != fetches {
+			t.Errorf("%d key fetches within the pause", got-fetches)
 		}
 		if got := strings.Count(log.String(), "mcp login keys not fetched"); got != n+1 {
 			t.Errorf("%d log lines after %d failed fetches: %s", got, n+1, log.String())
@@ -331,7 +359,7 @@ func TestKeyRotation(t *testing.T) {
 	}
 	server.SetKeys("")
 	now = now.Add(keyPause)
-	expect(t, bearer(t, a, fresh), http.StatusOK)
+	refetched(t, a, server, fresh, http.StatusServiceUnavailable, http.StatusOK)
 
 	now = now.Add(keyPause)
 	before := server.KeyFetches()
