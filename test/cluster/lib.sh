@@ -22,7 +22,7 @@ apply() { k apply -f - >&2; }
 cleanup() {
   # The pools first, so that no new Session comes; a Session needs its Agent to go.
   local sessions kinds failed=0 # every step is tried
-  k delete sessionpool,webhook -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
+  k delete sessionpool,webhook,schedule -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
   sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | test("^aaso-test(-|$)")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
   # shellcheck disable=SC2086 # a list of names
@@ -32,7 +32,7 @@ cleanup() {
   # A release before chat has no such kind.
   kinds=$(k api-resources --api-group=any-agents.io -o name) || failed=1
   [[ $kinds != *agentschats.* ]] || k delete agentschat -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
-  op delete pod -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
+  op delete pod,networkpolicy -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   return "$failed"
 }
 
