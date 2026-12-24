@@ -305,6 +305,11 @@ func TestHistoryHours(t *testing.T) {
 		if got := w.runs(); len(got) != 0 {
 			t.Errorf("%+v", got)
 		}
+		for _, s := range sessions {
+			if got := w.eventsOf(s); len(got) != 0 {
+				t.Errorf("%s: events %v", s, got)
+			}
+		}
 	})
 	t.Run("without a pool", func(t *testing.T) {
 		w := newWorld(t)
