@@ -752,6 +752,15 @@ an upgrade or a lost copy; it needs `webhook.enabled`:
 
     NAMESPACE=sessions test/cluster/steady.sh 600
 
+The nightly makes a kind cluster of its own, upgrades the last release to the tree under traffic,
+runs the cluster cases in phases and the Go tests with the tag `nightly`, and ends non-zero when a
+check failed or was skipped. It needs Docker, `kind`, `kubectl`, `helm`, `jq` and `openssl`, and
+takes close to two hours (phases and parameters at the top of `test/nightly/run.sh`):
+
+    CLUSTER_KUBECONFIG=$PWD/nightly.kubeconfig mise run nightly:all
+
+One phase alone: `nightly:functions`, `nightly:load`, `nightly:failures` or `nightly:gvisor`.
+
 Checks started by hand only, never by CI: `demand:claude` uses the real Claude Code and costs
 tokens; `demand:storage`, `demand:git` and `demand:load` use the stand-in. Each prints what it needs
 (checks and parameters at the top of `test/demand/run.sh`):

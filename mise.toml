@@ -52,6 +52,28 @@ run = [
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./internal/schedule/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
 ]
 
+# The phases of the nightly (test/nightly/run.sh); CLUSTER_KUBECONFIG names the kubeconfig of the
+# kind cluster that each makes and deletes.
+[tasks."nightly:functions"]
+description = "Nightly: the cluster cases of single functions"
+run = "test/nightly/run.sh functions"
+
+[tasks."nightly:load"]
+description = "Nightly: load and clocks"
+run = "test/nightly/run.sh load"
+
+[tasks."nightly:failures"]
+description = "Nightly: killed copies, an outage and an eviction under traffic"
+run = "test/nightly/run.sh failures"
+
+[tasks."nightly:gvisor"]
+description = "Nightly: the gVisor cases; gv-long takes an hour"
+run = "test/nightly/run.sh gvisor"
+
+[tasks."nightly:all"]
+description = "All of the nightly, as the CronJob runs it"
+run = "test/nightly/run.sh"
+
 # Checks a person starts by hand against an installed operator (test/demand/run.sh), check name
 # as argument. KUBECONFIG must name the cluster.
 [tasks."demand:claude"]
