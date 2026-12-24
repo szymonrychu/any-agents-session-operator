@@ -43,6 +43,15 @@ ranges of the cluster into `mcpGateway.deniedCIDRs`: without them a DNS name tha
 the cluster goes around `serviceNamespaces`. With the grant `ClientCredentials` each copy holds
 its own token, so a login server that cancels older tokens needs `mcpGateway.replicas: 1`.
 
+`mcpGateway.autoscaling.enabled` lets a HorizontalPodAutoscaler set the number of copies instead
+of `replicas`; the cluster needs a metrics API, for example metrics-server. The default metric is
+CPU: memory says little, as Go keeps it up to its limit. Connections, not requests, are spread over
+the copies, so a connection that stays open stays on its copy. A copy that goes away finishes its
+calls for up to 60s and ends its streams, which clients open again. With the grant
+`ClientCredentials` and a login server that cancels older tokens, leave it off and keep one copy.
+Switching it on in a running release can take the gateway to one copy for a moment, because
+`replicas` leaves the manifest.
+
 Upgrading from 0.5.0: see the README of the repository.
 
 In a rolling update a stopping copy of the API or the gateway accepts for 5s more and gives
