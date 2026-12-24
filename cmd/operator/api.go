@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -56,7 +55,8 @@ func runAPI(args []string) error {
 	var auth *mcpauth.Auth
 	if *mcpListen != "" {
 		var err error
-		if auth, err = mcpauth.New(ctx, login); err != nil {
+		// The keys of the login server are also fetched while the requests in flight finish.
+		if auth, err = mcpauth.New(context.WithoutCancel(ctx), login); err != nil {
 			return fmt.Errorf("MCP login (--mcp-token-file, --mcp-oidc-issuer, --mcp-oidc-audience, --mcp-public-url): %w", err)
 		}
 	}
@@ -95,8 +95,15 @@ func runAPI(args []string) error {
 			return err
 		}
 	}
+	// The cache is read by the requests that finish after the signal.
+	alive, end := context.WithCancel(context.WithoutCancel(ctx))
+	defer end()
 	failed := make(chan error, 3)
-	go func() { failed <- kube.Start(ctx) }()
+	go func() {
+		if err := kube.Start(alive); err != nil {
+			failed <- err
+		}
+	}()
 	if !kube.GetCache().WaitForCacheSync(ctx) {
 		return errors.New("the cache did not sync")
 	}
@@ -113,9 +120,8 @@ func runAPI(args []string) error {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: time.Minute,
 		IdleTimeout:  2 * time.Minute,
-		// A signal ends the streams, so Shutdown does not wait for them.
-		BaseContext: func(net.Listener) context.Context { return ctx },
 	}}
+	endStreams(servers[0])
 	if auth != nil {
 		servers = append(servers, &http.Server{
 			Addr:              *mcpListen,
@@ -133,24 +139,15 @@ func runAPI(args []string) error {
 			return err
 		}
 		s.Handler = drained(s.Handler)
-		go func() { failed <- s.Serve(listener) }()
-	}
-	select {
-	case err := <-failed:
-		if ctx.Err() == nil {
-			return err
-		}
-	case <-ctx.Done():
-	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	down := make(chan error, len(servers))
-	for _, s := range servers {
-		go func() { down <- s.Shutdown(shutdown) }()
+		go func() { failed <- serve(ctx, s, listener, drainTime) }()
 	}
 	var errs []error
 	for range servers {
-		errs = append(errs, <-down)
+		err := <-failed
+		if ctx.Err() == nil {
+			return err
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

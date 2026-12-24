@@ -137,7 +137,12 @@ func runController(args []string) error {
 			options.Cache.DefaultNamespaces[ns] = cache.Config{}
 		}
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
+	cfg := ctrl.GetConfigOrDie()
+	lock, err := elect(&options, cfg)
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, options)
 	if err != nil {
 		return err
 	}
@@ -158,7 +163,7 @@ func runController(args []string) error {
 	); err != nil {
 		return err
 	}
-	return mgr.Start(ctx)
+	return runManager(ctx, mgr, lock)
 }
 
 // mcpGateway is where runs reach the MCP servers; without a Service none can.

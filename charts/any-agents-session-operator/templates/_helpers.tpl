@@ -219,6 +219,10 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      {{- if or $api $gateway }}
+      # A stopping copy accepts for 5s more, then gives what is in flight up to 60s.
+      terminationGracePeriodSeconds: 75
+      {{- end }}
       {{- with $s.pull }}
       imagePullSecrets: [{name: {{ .name }}}]
       {{- end }}

@@ -45,6 +45,9 @@ its own token, so a login server that cancels older tokens needs `mcpGateway.rep
 
 Upgrading from 0.5.0: see the README of the repository.
 
+In a rolling update a stopping copy of the API or the gateway accepts for 5s more and gives
+the requests in flight 60s; a tool call that takes longer is cut off. Open event streams end.
+
 A network policy of an MCP server has to admit the gateway's pods: those of the release
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
 `app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`.
