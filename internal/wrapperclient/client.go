@@ -118,6 +118,13 @@ type State struct {
 	// IdleMS is for how long nothing has run: 0 while a turn, a delivery, the boot or
 	// background work does.
 	IdleMS int64 `json:"idle_ms"`
+	// SelfClose is set once claude asked for the end of the session.
+	SelfClose *SelfClose `json:"self_close"`
+}
+
+// SelfClose is the end claude asked for.
+type SelfClose struct {
+	Explanation string `json:"explanation"`
 }
 
 // Message for a session; Lane is next (default) or interrupt.

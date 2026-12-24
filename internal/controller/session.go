@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -56,8 +57,6 @@ const (
 	reasonRunCut  = "RunCut"
 	reasonIdleCut = "IdleCut"
 
-	// reasonIdle is the end a run is given in agreement with its pod.
-	reasonIdle = "idle"
 	// ConditionTranscript is False while the last history of a run is not in the archive.
 	ConditionTranscript = "TranscriptSaved"
 	notSaved            = "the last history was not saved: the next run resumes from older history"
@@ -319,7 +318,7 @@ func (r *SessionReconciler) queued(ctx context.Context, s *v1alpha1.Session) (ct
 		}
 	}
 	// What a waiting Session waited for may have been removed from the queue.
-	_, ended, err := r.Dispatcher.Ended(ctx, ref(s, s.Status.Run))
+	_, _, ended, err := r.Dispatcher.Ended(ctx, ref(s, s.Status.Run))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -422,14 +421,21 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	// A run is Running once claude was ready; the wrapper may still say that it never was.
 	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
 	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
-	endedBy, ended, err := r.Dispatcher.Ended(ctx, run)
+	endedBy, said, ended, err := r.Dispatcher.Ended(ctx, run)
 	if err != nil {
 		return err
 	}
-	// Only the mark says that a run ended idle: without it the run was cut, whatever its code.
-	marked := ended && endedBy == reasonIdle
+	// Only the mark says that a run ended as agreed: without it the run was cut, whatever its code.
+	mark := ""
+	if ended && (endedBy == queue.ReasonIdle || endedBy == queue.ReasonSelfClosed) {
+		mark = endedBy
+	}
+	marked := mark != ""
 	// Before the switch: it turns a run that never was ready into a failed one.
-	reason := endReason(s, report.Code, ready, marked)
+	reason := endReason(s, report.Code, ready, mark)
+	if reason == queue.ReasonSelfClosed {
+		message = said
+	}
 	lost := false
 	if ready {
 		s.Status.StartFailures = 0
@@ -529,8 +535,8 @@ func (r *SessionReconciler) cut(ctx context.Context, s *v1alpha1.Session, code i
 	return message, over, nil
 }
 
-// endReason is why a run ended, as the metrics count it.
-func endReason(s *v1alpha1.Session, code int, ready, marked bool) string {
+// endReason is why a run ended, as the metrics count it; mark is that of an agreed end.
+func endReason(s *v1alpha1.Session, code int, ready bool, mark string) string {
 	switch {
 	case s.Spec.Stop:
 		return "stopped"
@@ -542,8 +548,8 @@ func endReason(s *v1alpha1.Session, code int, ready, marked bool) string {
 		return "boot_failed"
 	case !ready:
 		return "never_started"
-	case marked:
-		return reasonIdle
+	case mark != "":
+		return mark
 	case code == wrapperclient.ExitClaudeDied:
 		return "claude_died"
 	case code == wrapperclient.ExitInterrupted:

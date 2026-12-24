@@ -213,7 +213,7 @@ func shorten(kind events.Type, data []byte) *short {
 		}
 	}
 	switch kind {
-	case events.UserMessage, events.AgentMessage, events.SessionCompacted:
+	case events.UserMessage, events.AgentMessage, events.SessionCompacted, events.SessionCloseRequested:
 		message()
 	case events.TurnStarted:
 		// Only a slash command has a text.

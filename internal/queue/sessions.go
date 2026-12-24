@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -274,10 +275,10 @@ func objectRow(ctx context.Context, tx pgx.Tx, s SessionRef, uid string, p PoolR
 
 func (q *Postgres) Session(ctx context.Context, s SessionRef) (Session, error) {
 	out := Session{Ref: s}
-	err := q.db.QueryRow(ctx, `SELECT uid, pool, key, trigger, ended_at IS NOT NULL, reason,
+	err := q.db.QueryRow(ctx, `SELECT uid, pool, key, trigger, ended_at IS NOT NULL, reason, message,
 		(SELECT count(*) FROM messages m WHERE m.session = s.id AND m.state = 'pending')
 		FROM sessions s WHERE ns = $1 AND name = $2`+lastFirst, s.Namespace, s.Name).
-		Scan(&out.UID, &out.Pool, &out.Key, &out.Trigger, &out.Ended, &out.Reason, &out.Unread)
+		Scan(&out.UID, &out.Pool, &out.Key, &out.Trigger, &out.Ended, &out.Reason, &out.Message, &out.Unread)
 	if err != nil {
 		return Session{}, typed(err)
 	}
@@ -292,7 +293,7 @@ func (q *Postgres) End(ctx context.Context, s SessionRef, uid, reason string) er
 	return err
 }
 
-func (q *Postgres) EndIdle(ctx context.Context, s SessionRef, uid string) (bool, error) {
+func (q *Postgres) EndIdle(ctx context.Context, s SessionRef, uid, reason, message string) (bool, error) {
 	var ended bool
 	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
 		var row uuid.UUID
@@ -302,10 +303,12 @@ func (q *Postgres) EndIdle(ctx context.Context, s SessionRef, uid string) (bool,
 			return err
 		}
 		// A statement of its own: it sees what was stored before the lock was ours.
-		tag, err := tx.Exec(ctx, `UPDATE sessions SET ended_at = now(), reason = 'idle',
+		// PostgreSQL refuses NUL, which would keep the Session open for ever.
+		tag, err := tx.Exec(ctx, `UPDATE sessions SET ended_at = now(), reason = $5, message = $6,
 			uid = CASE WHEN uid = '' THEN $4 ELSE uid END
 			WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM messages
-				WHERE session_ns = $2 AND session_name = $3 AND state = 'pending')`, row, s.Namespace, s.Name, uid)
+				WHERE session_ns = $2 AND session_name = $3 AND state = 'pending')`, row, s.Namespace, s.Name, uid,
+			reason, strings.ReplaceAll(message, "\x00", ""))
 		ended = tag.RowsAffected() > 0
 		return err
 	})
@@ -318,11 +321,11 @@ func (q *Postgres) EndIdle(ctx context.Context, s SessionRef, uid string) (bool,
 func (q *Postgres) Revive(ctx context.Context, s SessionRef, uid string) error {
 	for {
 		// With its key taken by another Session meanwhile, it goes on without one.
-		_, err := q.db.Exec(ctx, `UPDATE sessions s SET ended_at = NULL, reason = '',
+		_, err := q.db.Exec(ctx, `UPDATE sessions s SET ended_at = NULL, reason = '', message = '',
 			key = CASE WHEN EXISTS (SELECT 1 FROM sessions o WHERE o.ns = s.ns AND o.pool = s.pool AND o.key = s.key
 				AND o.ended_at IS NULL) THEN '' ELSE s.key END
-			WHERE s.ns = $1 AND s.name = $2 AND s.uid = $3 AND s.ended_at IS NOT NULL AND s.reason = 'idle' AND NOT s.forgotten`,
-			s.Namespace, s.Name, uid)
+			WHERE s.ns = $1 AND s.name = $2 AND s.uid = $3 AND s.ended_at IS NOT NULL AND s.reason IN ($4, $5) AND NOT s.forgotten`,
+			s.Namespace, s.Name, uid, ReasonIdle, ReasonSelfClosed)
 		var pe *pgconn.PgError
 		if ctx.Err() == nil && errors.As(err, &pe) && pe.ConstraintName == "sessions_key" {
 			continue // the key was taken just now
@@ -490,7 +493,7 @@ func forgetRows(ctx context.Context, tx pgx.Tx, rows []uuid.UUID) error {
 		`UPDATE messages SET session_ns = '', session_name = '', text = '', trigger = NULL,
 			state = CASE state WHEN 'pending' THEN 'delivered' ELSE state END,
 			reason = CASE state WHEN 'pending' THEN 'session_ended' ELSE reason END WHERE session = ANY($1)`,
-		`UPDATE sessions SET forgotten = true, ended_at = coalesce(ended_at, now()), key = '', trigger = NULL
+		`UPDATE sessions SET forgotten = true, ended_at = coalesce(ended_at, now()), key = '', trigger = NULL, message = ''
 			WHERE id = ANY($1)`,
 	} {
 		if _, err := tx.Exec(ctx, sql, rows); err != nil {

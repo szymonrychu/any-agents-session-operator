@@ -138,7 +138,7 @@ func TestAMessageAgainstTheIdleEnd(t *testing.T) {
 		wg.Go(func() {
 			_, addErr = q.AddMessage(ctx, s, "1", "hi", LaneRegular, Trigger{}, Log{})
 		})
-		wg.Go(func() { ended, err = q.EndIdle(ctx, s, "uid-"+s.Name) })
+		wg.Go(func() { ended, err = q.EndIdle(ctx, s, "uid-"+s.Name, ReasonIdle, "") })
 		wg.Wait()
 		check(t, err)
 		stored := addErr == nil
@@ -183,7 +183,7 @@ func TestRevive(t *testing.T) {
 		t.Helper()
 		return must(q.Session(ctx, idle))(t)
 	}
-	if !must(q.EndIdle(ctx, idle, "u"))(t) {
+	if !must(q.EndIdle(ctx, idle, "u", ReasonIdle, ""))(t) {
 		t.Fatal("not ended")
 	}
 	check(t, q.Revive(ctx, idle, "u"))
@@ -191,7 +191,7 @@ func TestRevive(t *testing.T) {
 		t.Fatalf("revived %+v", got)
 	}
 
-	must(q.EndIdle(ctx, idle, "u"))(t)
+	must(q.EndIdle(ctx, idle, "u", ReasonIdle, ""))(t)
 	other := store(t, q, keyed(poolA, "2", "k", "two"))
 	check(t, q.Revive(ctx, idle, "u"))
 	if got := alive(); got.Ended || got.Key != "" || other.Outcome != OutcomeStarted {
@@ -202,6 +202,37 @@ func TestRevive(t *testing.T) {
 	check(t, q.Revive(ctx, idle, "u"))
 	if got := alive(); !got.Ended {
 		t.Fatalf("the mark of End went: %+v", got)
+	}
+}
+
+func TestEndIdleKeepsItsReason(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	s := store(t, q, keyed(poolA, "1", "k", "one")).Session
+	end := func() bool {
+		t.Helper()
+		return must(q.EndIdle(ctx, s, "u", ReasonSelfClosed, "done\x00 here"))(t)
+	}
+	row := func() Session {
+		t.Helper()
+		return must(q.Session(ctx, s))(t)
+	}
+	m := send(t, q, s, "m", "hi").Message
+	if end() || row().Ended || row().Message != "" {
+		t.Fatalf("with a message waiting %+v", row())
+	}
+	check(t, q.MarkDelivered(ctx, m.ID, "t"))
+	if got := row(); !end() || row().Reason != ReasonSelfClosed || row().Message != "done here" {
+		t.Fatalf("%+v %+v", got, row())
+	}
+	check(t, q.Revive(ctx, s, "u"))
+	if got := row(); got.Ended || got.Reason != "" || got.Message != "" {
+		t.Fatalf("revived %+v", got)
+	}
+	end()
+	check(t, q.Forget(ctx, s))
+	if got := row(); got.Message != "" {
+		t.Fatalf("forgotten %+v", got)
 	}
 }
 
@@ -454,7 +485,7 @@ func TestUpgradeFrom07(t *testing.T) {
 	q, schema := newQueue(t)
 	ctx := t.Context()
 	// Back to the schema of 0.7.0, with what its operator leaves behind.
-	_, err := q.db.Exec(ctx, `DELETE FROM migrations WHERE name = '0007_sessions.sql';
+	_, err := q.db.Exec(ctx, `DELETE FROM migrations WHERE name IN ('0007_sessions.sql', '0008_self_close.sql');
 		ALTER TABLE items DROP COLUMN session;
 		ALTER TABLE messages DROP COLUMN session, DROP COLUMN trigger, DROP COLUMN log;
 		ALTER TABLE history DROP COLUMN trigger, DROP COLUMN message;

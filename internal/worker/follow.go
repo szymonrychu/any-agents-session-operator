@@ -346,8 +346,9 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 	watching, stopWatching := context.WithCancel(ctx)
 	defer watch.Wait()
 	defer stopWatching()
+	asked := make(chan struct{}, 1) // claude asked for the end
 	if !ended {
-		watch.Go(func() { f.watchIdle(watching, ref, to) })
+		watch.Go(func() { f.watchIdle(watching, ref, to, asked) })
 	}
 	saving, stopSaving := context.WithCancel(ctx)
 	saved := make(chan struct{})
@@ -412,6 +413,11 @@ func (f *follower) collect(ctx context.Context, ref controller.SessionRef, ip st
 			}
 		case events.TurnInterrupted:
 			err = f.interrupted(ctx, ref, to, data.TurnID)
+		case events.SessionCloseRequested:
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
 		}
 		if err != nil {
 			slog.Warn("handling an event failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "type", e.Type, "err", err)

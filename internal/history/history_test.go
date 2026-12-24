@@ -155,6 +155,8 @@ func TestShortForm(t *testing.T) {
 			`{"type":"agent.message","text":"` + above[:4095] + `","cut":true,"bytes":4097,"truncated":true}`},
 		{"compacted with bytes of its own", `{"type":"session.compacted","text":"` + above + `","bytes":9000}`,
 			`{"type":"session.compacted","text":"` + above[:4095] + `","cut":true,"bytes":9000}`},
+		{"close requested", `{"type":"session.close_requested","time":"T","text":"done"}`,
+			`{"type":"session.close_requested","time":"T","text":"done"}`},
 		{"slash command", `{"type":"turn.started","source":"user","text":"/clear"}`,
 			`{"type":"turn.started","source":"user","text":"/clear"}`},
 		{"turn started without text", `{"type":"turn.started","source":"user"}`, ""},

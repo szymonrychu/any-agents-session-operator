@@ -22,6 +22,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
@@ -140,6 +141,75 @@ func TestMessagesAgainstTheIdleEnd(t *testing.T) {
 	w.clean()
 }
 
+func TestSelfClosedSession(t *testing.T) {
+	for how, idle := range map[string]time.Duration{"with an idle timeout": time.Hour, "without one": 0} {
+		t.Run(how, func(t *testing.T) {
+			w := newWorld(t)
+			w.idle(idle)
+			p := w.pool("p", 1)
+			first, second := name(w.enqueue(p, "one")), name(w.enqueue(p, "two"))
+			w.operate()
+			uid := w.first(first)
+			w.pod(first).selfClose("nothing left")
+			w.eventually("the end", func() bool { return w.over(first) })
+			if got := w.runsOf(first); len(got) != 1 || got[0].Reason != "self_closed" || got[0].Message != "nothing left" {
+				t.Errorf("%+v", got)
+			}
+			w.nothingLeft(first, uid)
+			w.eventually("the second", func() bool { return len(w.done(second)) == 1 })
+			totals, err := w.queue.Totals(context.Background())
+			must(t, err)
+			if !slices.ContainsFunc(totals, func(x metrics.Sample) bool {
+				return x.Name == metrics.Runs && slices.Contains(x.Labels, "self_closed") && x.Value == 1
+			}) {
+				t.Errorf("%+v", totals)
+			}
+		})
+	}
+}
+
+func TestMessagesAgainstSelfClose(t *testing.T) {
+	w := newWorld(t)
+	w.idle(time.Hour)
+	const n = 30
+	p := w.pool("p", n)
+	var sessions []string
+	for i := range n {
+		sessions = append(sessions, name(w.enqueue(p, fmt.Sprintf("task %d", i))))
+	}
+	w.operate()
+	var (
+		wg     sync.WaitGroup
+		stored [n]bool
+	)
+	for i, s := range sessions {
+		wg.Go(func() {
+			for len(w.done(s)) == 0 {
+				time.Sleep(20 * time.Millisecond)
+			}
+			w.pod(s).selfClose("done")
+			// Around the end, which the event brings at once.
+			time.Sleep(time.Duration(i) * 5 * time.Millisecond)
+			err := w.add(s, "m", "more")
+			if stored[i] = err == nil; err != nil && !errors.Is(err, queue.ErrNotFound) {
+				t.Error(err)
+			}
+		})
+	}
+	w.eventually("all of them", func() bool { return !slices.ContainsFunc(sessions, func(s string) bool { return !w.over(s) }) })
+	wg.Wait()
+	for i, s := range sessions {
+		want := []string{fmt.Sprintf("task %d", i)}
+		if stored[i] {
+			want = append(want, "more")
+		}
+		if got := w.done(s); !slices.Equal(got, want) {
+			t.Errorf("%s: processed %v, stored %v", s, got, stored[i])
+		}
+	}
+	w.clean()
+}
+
 func TestAPodThatRefusesToClose(t *testing.T) {
 	w := newWorld(t)
 	w.idle(3 * time.Second)
@@ -172,9 +242,16 @@ func TestACrashAroundTheEnd(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		hours int32
+		// wish has the Session end because claude asked for it.
+		wish string
 		breaks
 	}{
 		{name: "the mark", hours: 72, breaks: breaks{pod: func(p *pod, fail func() error) { p.noClose = true; _ = fail() }}},
+		{name: "the mark self_closed", hours: 72, wish: "all done", breaks: breaks{pod: func(p *pod, fail func() error) {
+			p.noClose = true
+			p.selfCloseLocked("all done")
+			_ = fail()
+		}}},
 		{name: "the close", hours: 72, breaks: breaks{pod: func(p *pod, fail func() error) { p.closed = func() { _ = fail() } }}},
 		{name: "the record", hours: 72, breaks: breaks{queue: func(q worker.Queue, fail func() error) worker.Queue {
 			return brokenQueue{Queue: q, after: fail}
@@ -203,6 +280,11 @@ func TestACrashAroundTheEnd(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
+			want := "idle"
+			if c.wish != "" {
+				w.idle(time.Hour)
+				want = "self_closed"
+			}
 			s := name(w.enqueue(w.pool("p", 1, func(p *v1alpha1.SessionPool) { p.Spec.HistoryHours = ptr.To(c.hours) }), "one"))
 			var failed atomic.Int32
 			fail := func() error { failed.Add(1); return errInjected }
@@ -254,7 +336,7 @@ func TestACrashAroundTheEnd(t *testing.T) {
 				if len(runs) != 0 || len(w.eventsOf(s)) != 0 {
 					t.Errorf("left: %+v, %v", runs, w.eventsOf(s))
 				}
-			case len(runs) != 1 || runs[0].Reason != "idle":
+			case len(runs) != 1 || runs[0].Reason != want || runs[0].Message != c.wish:
 				t.Errorf("%+v", runs)
 			}
 		})

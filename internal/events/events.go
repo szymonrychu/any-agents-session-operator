@@ -33,6 +33,8 @@ const (
 	SessionTrimmed Type = "session.trimmed"
 	// SessionCompacted: claude compacted the conversation.
 	SessionCompacted Type = "session.compacted"
+	// SessionCloseRequested: claude asked for the end of the session; Text says why.
+	SessionCloseRequested Type = "session.close_requested"
 
 	// HookFinished: a hook ran (Phase, Hook, DurationMS).
 	HookFinished Type = "hook.finished"

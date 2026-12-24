@@ -15,7 +15,7 @@ import (
 // maxModels is how many models one agent has series for; the rest count as metrics.Other.
 const maxModels = 16
 
-var endReasons = []string{"idle", "stopped", "claude_died", "boot_failed", "never_started", "interrupted", "aborted", "lost"}
+var endReasons = []string{ReasonIdle, ReasonSelfClosed, "stopped", "claude_died", "boot_failed", "never_started", "interrupted", "aborted", "lost"}
 
 // RunState returns what was counted of a run, and up to which seq.
 func (q *Postgres) RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error) {

@@ -364,7 +364,9 @@ type pod struct {
 	// slow are the messages claude has not written down yet.
 	slow, dropped map[string]string
 	// texts are the messages claude got, streamed the events a follower has taken.
-	texts        []string
+	texts []string
+	// wish is the explanation of a self_close.
+	wish         string
 	streamed     int
 	transcript   string
 	claude       string
@@ -524,11 +526,23 @@ func (p *pod) idleMS() int64 {
 	return time.Since(p.last).Milliseconds()
 }
 
+// selfClose is what the wrapper does when claude calls self_close.
+func (p *pod) selfClose(explanation string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.selfCloseLocked(explanation)
+}
+
+func (p *pod) selfCloseLocked(explanation string) {
+	p.wish = explanation
+	p.publishLocked("session.close_requested", map[string]any{"text": explanation})
+}
+
 // exit plays the idle end as the operator agrees it: the mark, then the close. A Session with a
 // message waiting takes no mark, and its run is then cut.
 func (p *pod) exit() {
 	uid, _, _ := strings.Cut(p.run, "/")
-	if _, err := p.c.queue.EndIdle(context.Background(), queue.SessionRef{Namespace: p.c.ns, Name: p.session}, uid); err != nil {
+	if _, err := p.c.queue.EndIdle(context.Background(), queue.SessionRef{Namespace: p.c.ns, Name: p.session}, uid, queue.ReasonIdle, ""); err != nil {
 		p.c.t.Error(err)
 	}
 	p.mu.Lock()
@@ -630,7 +644,11 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	case "GET /v1/state":
-		reply(200, map[string]any{"idle_ms": p.idleMS(), "transcript_bytes": len(p.transcript), "state": p.state, "claude_session_id": p.claude, "ready_once": p.state != "waiting" && !p.bootFails})
+		state := map[string]any{"idle_ms": p.idleMS(), "transcript_bytes": len(p.transcript), "state": p.state, "claude_session_id": p.claude, "ready_once": p.state != "waiting" && !p.bootFails}
+		if p.wish != "" {
+			state["self_close"] = map[string]any{"explanation": p.wish}
+		}
+		reply(200, state)
 	case "POST /v1/close":
 		switch {
 		case p.noClose:
