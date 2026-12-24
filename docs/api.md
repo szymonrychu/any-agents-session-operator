@@ -75,6 +75,7 @@ with `aaso:` (400). `text` is at most 256 KiB (413);
 A token that opens nothing gets 404, whatever its body says. The requests with a body that one
 API copy works on may declare 16 MiB together; one that does not fit gets 503
 `too_many_requests`: send it again. A refusal is sent once the body, up to 2 MiB of it, was read.
+A read of the history that declares a body gets 400, after at most a second for that body.
 
 ## What a Session can reach
 

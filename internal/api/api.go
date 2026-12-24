@@ -123,6 +123,13 @@ func (s *Server) Handler() http.Handler {
 	// open serves without a token and reads none: for the reads of the history only.
 	open := func(pattern string, h func(http.ResponseWriter, *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			// A read has no body. One that says it has must not hold a place while its body is
+			// waited for; a body on the way still has a moment to arrive and be read.
+			if r.ContentLength != 0 {
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Second))
+				fail(w, http.StatusBadRequest, "bad_request")
+				return
+			}
 			select {
 			case places <- struct{}{}:
 				defer func() { <-places }()
