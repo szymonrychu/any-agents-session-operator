@@ -1,7 +1,7 @@
 # Example values; every option is in charts/any-agents-session-operator/values.yaml.
 image:
   repository: ghcr.io/szymonrychu/any-agents-session-operator
-  tag: "0.3.0"
+  tag: "0.4.0"
 # Where Sessions may run. The namespaces must exist.
 namespaces: [sessions]
 # Needs the CloudNativePG operator. Otherwise: database.url.

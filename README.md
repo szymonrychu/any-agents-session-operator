@@ -76,7 +76,7 @@ Needs: Kubernetes with Cilium, `helm`, `helmfile`, `kubectl`, `jq`, a PostgreSQL
 example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim).
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator` and
-`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.3.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-wrapper`, `0.4.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -209,7 +209,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.4.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -280,12 +280,12 @@ spec:
       subagent: team/medium
 ```
 
-The operator makes the egress rule of the login: `POST` to `/v1/messages` and
-`/v1/messages/*` of `api.anthropic.com`, or of the endpoint under the path of its URL. No other
-path of the login host can be reached through the sidecar, and so with the credential, and an own
-`AgentHttpEgress` rule for its host and port is refused. The agent sees a placeholder, and the sidecar puts the value of the Secret in. An agent
-can still spend the credential through the allowed host. `status.login` of the `Agent` shows the
-rule. A missing Secret shows on the `Session` when it starts.
+The operator makes the egress rule of the login: `POST` to `/v1/messages` and `/v1/messages/*` of
+`api.anthropic.com`, or of the endpoint under the path of its URL. No other path of the login host
+can be reached through the sidecar, and so with the credential, and an own `AgentHttpEgress` rule
+for its host and port is refused. The agent sees a placeholder, and the sidecar puts the value of
+the Secret in. An agent can still spend the credential through the allowed host. `status.login` of
+the `Agent` shows the rule. A missing Secret shows on the `Session` when it starts.
 
 An own endpoint:
 
@@ -328,7 +328,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.4.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
