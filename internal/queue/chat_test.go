@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -259,6 +260,56 @@ func TestListChat(t *testing.T) {
 	check(t, q.db.QueryRow(ctx, `SELECT count(*) FROM chat_messages`).Scan(&left))
 	if left != 2 {
 		t.Fatalf("%d messages left", left)
+	}
+}
+
+// The borders of a page by bytes and by limit; "é" is two bytes.
+func TestListChatPages(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	object(t, q, SessionRef{"ns", "one"}, PoolRef{})
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	big := strings.Repeat("x", 100<<10)
+	for n, text := range []string{"éé", big, "cc", "d"} {
+		send := chatSend(text, "one")
+		send.Message.At = at.Add(time.Duration(n) * time.Minute)
+		must(q.SendChat(ctx, send))(t)
+	}
+	// The newest first: d, cc, big, éé.
+	for _, c := range []struct {
+		limit, bytes int
+		want         []int
+	}{
+		{0, 0, []int{1, 2, len(big), 4}},
+		{0, 1, []int{1}},
+		{0, 2, []int{1}},
+		{0, 3, []int{1, 2}},
+		{0, len(big) + 2, []int{1, 2}},
+		{0, len(big) + 3, []int{1, 2, len(big)}},
+		{0, len(big) + 6, []int{1, 2, len(big)}},
+		{0, len(big) + 7, []int{1, 2, len(big), 4}},
+		{2, len(big) + 7, []int{1, 2}},
+		{3, 3, []int{1, 2}},
+		{4, 0, []int{1, 2, len(big), 4}},
+	} {
+		messages, more, err := q.ListChat(ctx, ChatFilter{Limit: c.limit, Bytes: c.bytes})
+		check(t, err)
+		var got []int
+		for _, m := range messages {
+			got = append(got, len(m.Text))
+		}
+		if !slices.Equal(got, c.want) || more != (len(c.want) < 4) {
+			t.Errorf("limit %d bytes %d: %v, more %v; want %v", c.limit, c.bytes, got, more, c.want)
+		}
+		if len(messages) == 2 {
+			// One over the limit of bytes is a page of its own.
+			after := TriggerCursor{messages[1].At, messages[1].ID}
+			rest, more, err := q.ListChat(ctx, ChatFilter{Limit: c.limit, Bytes: 3, After: after})
+			check(t, err)
+			if len(rest) != 1 || rest[0].Text != big || !more {
+				t.Errorf("limit %d, after two: %d messages, more %v", c.limit, len(rest), more)
+			}
+		}
 	}
 }
 

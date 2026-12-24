@@ -110,9 +110,11 @@ func (q *Postgres) SendChat(ctx context.Context, s ChatSend) ([]SessionRef, erro
 
 const chatColumns = `id, at, ns, chat, session, session_uid, run, pool, text`
 
-func scanChat(row pgx.Row) (ChatMessage, error) {
+// scanChat reads chatColumns and then more.
+func scanChat(row pgx.Row, more ...any) (ChatMessage, error) {
 	var m ChatMessage
-	err := row.Scan(&m.ID, &m.At, &m.Namespace, &m.Chat, &m.From.Session, &m.From.SessionUID, &m.From.Run, &m.From.Pool, &m.Text)
+	err := row.Scan(append([]any{&m.ID, &m.At, &m.Namespace, &m.Chat, &m.From.Session, &m.From.SessionUID, &m.From.Run,
+		&m.From.Pool, &m.Text}, more...)...)
 	return m, typed(err)
 }
 
@@ -130,36 +132,33 @@ func (q *Postgres) ListChat(ctx context.Context, f ChatFilter) (messages []ChatM
 	if f.Limit > 0 {
 		limit = f.Limit + 1 // one more says whether there is a next page
 	}
-	rows, err := q.db.Query(ctx, `SELECT `+chatColumns+` FROM chat_messages m WHERE erase_at > now()
-		AND ($1 = '' OR ns = $1) AND ($2 = '' OR chat = $2)
-		AND ($3 = '' OR session_uid = $3 OR EXISTS (SELECT 1 FROM triggers t
-			WHERE t.kind = 'chat' AND t.ref = m.id::text AND t.session_uid = $3))
-		AND ($4::timestamptz IS NULL OR at >= $4) AND ($5::timestamptz IS NULL OR at < $5)
-		AND ($7::uuid IS NULL OR (at, id) < ($6::timestamptz, $7))
-		ORDER BY at DESC, id DESC LIMIT nullif($8::integer, 0)`,
-		f.Namespace, f.Chat, f.SessionUID, since, until, f.After.At, orNull(f.After.ID), limit)
+	// The page ends here and not after the rows: a text beyond it is not read at all. p takes the
+	// size of each candidate, which needs not the text itself.
+	rows, err := q.db.Query(ctx, `SELECT `+chatColumns+`, p.candidates FROM (
+			SELECT id, row_number() OVER w AS n, sum(bytes) OVER w AS size, count(*) OVER () AS candidates FROM (
+				SELECT id, at, octet_length(text) AS bytes FROM chat_messages m WHERE erase_at > now()
+				AND ($1 = '' OR ns = $1) AND ($2 = '' OR chat = $2)
+				AND ($3 = '' OR session_uid = $3 OR EXISTS (SELECT 1 FROM triggers t
+					WHERE t.kind = 'chat' AND t.ref = m.id::text AND t.session_uid = $3))
+				AND ($4::timestamptz IS NULL OR at >= $4) AND ($5::timestamptz IS NULL OR at < $5)
+				AND ($7::uuid IS NULL OR (at, id) < ($6::timestamptz, $7))
+				ORDER BY at DESC, id DESC LIMIT nullif($8::integer, 0)) c
+			WINDOW w AS (ORDER BY at DESC, id DESC)) p
+		JOIN chat_messages m USING (id)
+		WHERE (p.n = 1 OR $9::bigint = 0 OR p.size <= $9) AND ($10::integer = 0 OR p.n <= $10)
+		ORDER BY at DESC, id DESC`,
+		f.Namespace, f.Chat, f.SessionUID, since, until, f.After.At, orNull(f.After.ID), limit, f.Bytes, f.Limit)
 	if err != nil {
 		return nil, false, err
 	}
-	defer rows.Close()
-	size := 0
-	for rows.Next() {
-		m, err := scanChat(rows)
-		if err != nil {
-			return nil, false, err
-		}
-		size += len(m.Text)
-		if len(messages) > 0 && (f.Limit > 0 && len(messages) == f.Limit || f.Bytes > 0 && size > f.Bytes) {
-			more = true
-			break
-		}
-		messages = append(messages, m)
+	candidates := 0
+	messages, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (ChatMessage, error) {
+		return scanChat(r, &candidates)
+	})
+	if err != nil {
+		return nil, false, typed(err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	return messages, more, q.receivers(ctx, messages)
+	return messages, candidates > len(messages), q.receivers(ctx, messages)
 }
 
 // GetChat returns ErrNotFound also for a message whose time is over.
