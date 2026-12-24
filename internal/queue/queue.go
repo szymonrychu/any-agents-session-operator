@@ -160,6 +160,10 @@ type Queue interface {
 	EndRun(ctx context.Context, run metrics.Run, reason string) error
 	Totals(ctx context.Context) ([]metrics.Sample, error)
 	Gauges(ctx context.Context) (metrics.Gauges, error)
+	// The finished runs; Forget leaves them.
+	ListRuns(ctx context.Context, f RunFilter) ([]Run, error)
+	GetRun(ctx context.Context, uid string, run int32) (Run, error)
+	EraseRun(ctx context.Context, uid string, run int32) error
 	// Wait signals when something may have become claimable and closes when ctx ends.
 	// Signals can be lost or spurious, so callers still poll slowly.
 	Wait(ctx context.Context) <-chan struct{}
