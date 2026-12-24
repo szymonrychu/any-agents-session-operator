@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"iter"
@@ -193,7 +194,7 @@ func (s *server) tools() {
 			}
 			return fit(v, room)
 		})
-	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. An id is taken once: the same id again sends nothing.", true,
+	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. lane is for a session only: next (default) or interrupt. An id is taken once: the same id again sends nothing.", true,
 		func(m api.MessageRequest) string { return m.Namespace + "/" + m.Pool + m.Session },
 		func(ctx context.Context, m api.MessageRequest) (any, error) { return a.Send(ctx, api.Trusted, m) })
 	add(s, "queue_move", "Move a waiting item to the front, or ahead of another one.", true,
@@ -231,6 +232,9 @@ func (s *server) tools() {
 // part is the event from offset on, as much as fits, cut between two characters; a second
 // block says where the rest starts.
 func part(event json.RawMessage, offset int) (blocks, error) {
+	// The bytes come from a pod and need not be UTF-8. JSON sends each that is not as three, so
+	// they are replaced before the size counts.
+	event = bytes.ToValidUTF8(event, []byte("\uFFFD"))
 	if offset < 0 || offset >= len(event) || !utf8.RuneStart(event[offset]) {
 		return nil, refusal{Code: "bad_request"}
 	}
@@ -238,11 +242,8 @@ func part(event json.RawMessage, offset int) (blocks, error) {
 	if end >= len(event) {
 		return blocks{string(event[offset:])}, nil
 	}
-	// The bytes come from a pod and need not be UTF-8: go back for one character only.
-	for range utf8.UTFMax - 1 {
-		if !utf8.RuneStart(event[end]) {
-			end--
-		}
+	for !utf8.RuneStart(event[end]) {
+		end--
 	}
 	more, err := history.Encode(map[string]int{"bytes": len(event), "next": end})
 	return blocks{string(event[offset:end]), string(more)}, err
