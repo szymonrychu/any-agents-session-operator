@@ -83,6 +83,9 @@ const (
 // StopMessageID starts the message ids of the closing.
 const StopMessageID = "aaso:stop:"
 
+// SelfMessageID starts the ids of the messages that follow a self-command.
+const SelfMessageID = "aaso:self:"
+
 // Event is the data of one server-sent event; only the fields of its Type are set.
 type Event struct {
 	Seq             uint64                 `json:"seq"`  // the SSE id

@@ -1396,7 +1396,7 @@ func TestAMessageClaudeNeverRecordedIsDropped(t *testing.T) {
 
 // Claude records a command it expands or reports, not one its screen handles alone.
 func TestSlashCommandConfirmation(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true}]}`)
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true, "panel": true}]}`)
 	g.start("")
 	if _, out := g.message("c1", "/clear"); out["confirmed"] != true {
 		t.Fatalf("/clear = %v", out)
