@@ -36,7 +36,7 @@ func TestPoolTokenStaysInItsPool(t *testing.T) {
 	h := newHarness(t)
 	h.status("s-a", v1alpha1.PhaseRunning, 1, "192.0.2.1")
 	h.archive.add(keyA, 1, 1, 1)
-	check(t, h.archive.PutTranscript(t.Context(), keyA, 1, "claude-id", strings.NewReader("line\n")))
+	check(t, h.archive.PutTranscript(t.Context(), keyA, 1, "claude-id", strings.NewReader("line\n"), 5))
 	item := h.want(202, "pool-a", "POST", messagesURL, toPool("a", "1"))["item"].(string)
 	own := h.want(202, "pool-b", "POST", messagesURL, toPool("b", "1"))["item"].(string)
 

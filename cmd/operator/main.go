@@ -72,7 +72,6 @@ func runController(args []string) error {
 		"labels of the operator's pods; only they may reach session pods")
 	gatewayService := flags.String("mcp-gateway", "", "<service>:<port> of the MCP gateway in the operator's namespace")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to manage; empty manages all")
-	maxSessions := flags.Int("max-sessions", 10, "running Sessions overall, 0 for no limit")
 	startTimeout := flags.Duration("start-timeout", 10*time.Minute, "a run not Running by then fails, 0 waits for ever")
 	workers := flags.Int("workers", 4, "Sessions cleaned up at once")
 	sessionWorkers := flags.Int("session-workers", 4, "Sessions reconciled at once")
@@ -138,7 +137,12 @@ func runController(args []string) error {
 			options.Cache.DefaultNamespaces[ns] = cache.Config{}
 		}
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
+	cfg := ctrl.GetConfigOrDie()
+	lock, err := elect(&options, cfg)
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, options)
 	if err != nil {
 		return err
 	}
@@ -147,7 +151,7 @@ func runController(args []string) error {
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{},
 			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
 			Gateway: gateway, GVisorImage: *gvisorImage,
-			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
+			Namespaces: namespaces, StartTimeout: *startTimeout,
 			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
 			SessionPullSecret:   *pullSecret,
@@ -159,7 +163,7 @@ func runController(args []string) error {
 	); err != nil {
 		return err
 	}
-	return mgr.Start(ctx)
+	return runManager(ctx, mgr, lock)
 }
 
 // mcpGateway is where runs reach the MCP servers; without a Service none can.

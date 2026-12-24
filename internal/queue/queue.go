@@ -10,8 +10,7 @@
 // priority than y's still go ahead of both. MoveFirst(x) and Release(x, false)
 // give x the top sort priority, so no later arrival passes it: only another
 // move, a release or (for new work) a resume goes ahead. Moves stay within one
-// pool and one kind. The order is global, so under Limits.Overall a moved item
-// also wins the next free slot over other pools.
+// pool and one kind.
 package queue
 
 import (
@@ -94,12 +93,10 @@ type Item struct {
 }
 
 // Limits caps claimed items. A pool missing from Pools uses Default; zero stops
-// the pool. Items without a pool are bound only by Overall, and Overall zero
-// means no overall limit.
+// the pool. Items without a pool are not capped.
 type Limits struct {
 	Pools   map[PoolRef]int
 	Default int
-	Overall int
 }
 
 type Message struct {

@@ -77,7 +77,7 @@ A JSON-RPC batch is refused with 400 `bad_request`: send one message per request
 |---|---|
 | Calls at once per API copy, all tools together | 8. A further one waits up to 10 s, then gets 503 `too_many_requests`. A client that leaves frees its place. |
 | Time of a tool | 30 s |
-| Request body | 2 MiB |
+| Request body | 2 MiB. A refusal is sent once it was read. |
 | Answer | 40,000 bytes |
 
 These 8 places are not those of the open `/v1/history`, so readers without a login cannot lock

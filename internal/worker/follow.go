@@ -520,6 +520,7 @@ type history struct {
 	ref    controller.SessionRef
 	to     wrapperclient.Target
 	copy   *os.File
+	size   int64 // of copy
 	claude string
 	// stale says the pod has more than what was fetched.
 	stale bool
@@ -585,9 +586,10 @@ func (h *history) fetch(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = body.Close() }()
+	var size int64
 	file, err := os.CreateTemp("", "aaso-transcript-*")
 	if err == nil {
-		if _, err = io.Copy(file, body); err != nil {
+		if size, err = io.Copy(file, body); err != nil {
 			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}
@@ -596,7 +598,7 @@ func (h *history) fetch(ctx context.Context) error {
 		return err
 	}
 	h.drop()
-	h.copy, h.claude, h.stale = file, claude, false
+	h.copy, h.size, h.claude, h.stale = file, size, claude, false
 	return nil
 }
 
@@ -606,10 +608,7 @@ func (h *history) store(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
 	defer cancel()
-	_, err := h.copy.Seek(0, io.SeekStart)
-	if err == nil {
-		err = h.f.Archive.PutTranscript(ctx, key(h.ref), int(h.ref.Run), h.claude, h.copy)
-	}
+	err := h.f.Archive.PutTranscript(ctx, key(h.ref), int(h.ref.Run), h.claude, h.copy, h.size)
 	if err == nil {
 		h.drop()
 	}

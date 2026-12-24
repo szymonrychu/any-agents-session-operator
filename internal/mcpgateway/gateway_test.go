@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -174,6 +175,21 @@ func TestStreamEndsWithTheClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-gone
+}
+
+func TestShutdownDoesNotCutADelete(t *testing.T) {
+	h := newHarness(t)
+	h.mcp = func(w http.ResponseWriter, r *http.Request) {
+		h.gateway.Close()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second): // what a cut would take to arrive
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}
+	if res := h.do(http.MethodDelete, Path+"notes", nil); res.status != http.StatusAccepted {
+		t.Errorf("%d %s", res.status, res.body)
+	}
 }
 
 func TestChangedListAppliesAtOnce(t *testing.T) {

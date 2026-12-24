@@ -71,11 +71,11 @@ s3:
 # Empty keeps the binary's default.
 controller:
   replicas: 1
-  # The emptyDir at /tmp, where transcripts (up to 256Mi each) are spooled while they are saved:
-  # room for 8 of the largest. It counts against the pod's ephemeral storage on the node, and a
-  # pod that exceeds it is evicted.
+  # The emptyDir at /tmp, where transcripts (up to 256Mi each) are spooled while they are saved.
+  # It has to fit the running sessions times the size of their transcripts: while object storage
+  # fails, each keeps one. 2Gi is room for 8 of the largest. It counts against the pod's ephemeral
+  # storage on the node, and a pod that exceeds it is evicted.
   tmpSizeLimit: 2Gi
-  maxSessions: ""
   workers: ""
   startTimeout: ""
   defaultTTL: ""
@@ -91,7 +91,8 @@ controller:
   extraArgs: []
   resources:
     requests: {cpu: 25m, memory: 64Mi}
-    # About 25 MiB per running session.
+    # 128Mi and 16Mi per running session, enough while object storage fails: 512Mi is 24
+    # sessions. GOMEMLIMIT follows it. See "Memory" in the README.
     limits: {memory: 512Mi}
 
 api:
@@ -128,6 +129,16 @@ mcpServer:
 # The gateway between the sessions and the MCP servers.
 mcpGateway:
   replicas: 2
+  # A HorizontalPodAutoscaler sets the number of copies instead of `replicas`. Needs a metrics API in the cluster, for example metrics-server.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    # autoscaling/v2 metrics, passed on as they are.
+    metrics:
+      - type: Resource
+        resource: {name: cpu, target: {type: AverageValue, averageValue: 500m}}
+    behavior: {}
   port: 8080
   # Ranges no MCP server or token endpoint may resolve to, unless its host is a Service
   # (<name>.<namespace>.svc). Put the pod and Service ranges of the cluster here.

@@ -99,8 +99,8 @@ type memory struct {
 	transcripts map[archive.SessionKey]string
 }
 
-func (m *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, _ string, r io.Reader) error {
-	b, err := io.ReadAll(r)
+func (m *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, _ string, r io.ReaderAt, size int64) error {
+	b, err := io.ReadAll(io.NewSectionReader(r, 0, size))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.transcripts == nil {
