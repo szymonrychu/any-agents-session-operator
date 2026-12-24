@@ -361,6 +361,13 @@ func TestKeyRotation(t *testing.T) {
 	now = now.Add(keyPause)
 	refetched(t, a, server, fresh, http.StatusServiceUnavailable, http.StatusOK)
 
+	// A key of a kind that is not supported does not make the set unusable.
+	server.Rotate()
+	fresh = server.Token(nil)
+	server.AddKey(`{"kty":"EC","crv":"secp256k1","alg":"ES256K","kid":"other","x":"AA","y":"AA"}`)
+	now = now.Add(keyPause)
+	refetched(t, a, server, fresh, http.StatusUnauthorized, http.StatusOK)
+
 	now = now.Add(keyPause)
 	before := server.KeyFetches()
 	_, key, err := ed25519.GenerateKey(nil)
