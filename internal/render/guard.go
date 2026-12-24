@@ -58,12 +58,19 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 	if spec.Harness.Image == "" {
 		return errors.New("harness.image: required")
 	}
+	// An Agent stored before authRef was required has none.
+	if spec.AuthRef == "" {
+		return errors.New("authRef: required")
+	}
 	for i, e := range spec.Envs {
 		if reservedEnv(e.Name) {
 			return fmt.Errorf("envs[%d].name: %s is set by the operator", i, e.Name)
 		}
+		if loginEnv(e.Name) {
+			return fmt.Errorf("envs[%d].name: %s comes from the AgentAuth", i, e.Name)
+		}
 	}
-	if _, err := managedSettings(spec.ClaudeSettings); err != nil {
+	if _, err := managedSettings(spec.ClaudeSettings, nil); err != nil {
 		return err
 	}
 	if err := checkSecurityContext(spec.Harness.SecurityContext); err != nil {
