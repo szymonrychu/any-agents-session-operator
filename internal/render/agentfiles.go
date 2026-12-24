@@ -65,8 +65,9 @@ func configVolume(spec v1alpha1.AgentSpec, run string) corev1.Volume {
 	}}
 }
 
-// managedSettings merges the user's settings under the fixed ones of the wrapper.
-func managedSettings(user *apiextensionsv1.JSON) (string, error) {
+// managedSettings merges the user's settings under the fixed ones of the wrapper and of the
+// login of the run.
+func managedSettings(user *apiextensionsv1.JSON, login []corev1.EnvVar) (string, error) {
 	doc := map[string]any{}
 	if user != nil && len(user.Raw) > 0 {
 		if err := json.Unmarshal(user.Raw, &doc); err != nil || doc == nil {
@@ -84,6 +85,16 @@ func managedSettings(user *apiextensionsv1.JSON) (string, error) {
 	if err := json.Unmarshal(raw, &fixed); err != nil {
 		return "", err
 	}
+	// Claude lets env of a project's settings overwrite the container's variables; managed
+	// settings win over the project.
+	env, _ := fixed["env"].(map[string]any)
+	for _, name := range switchedOff {
+		env[name] = ""
+	}
+	for _, v := range login {
+		env[v.Name] = v.Value
+	}
+	fixed["apiKeyHelper"] = ""
 	return toJSON(merge(doc, fixed))
 }
 
@@ -94,6 +105,9 @@ func refuseSettings(doc map[string]any) error {
 		if _, ok := doc[key]; ok {
 			return fmt.Errorf("claudeSettings.%s: the wrapper needs its hooks", key)
 		}
+	}
+	if err := refuseLoginSettings(doc); err != nil {
+		return err
 	}
 	raw, ok := doc["permissions"]
 	if !ok {
@@ -147,7 +161,7 @@ func merge(user, fixed map[string]any) map[string]any {
 }
 
 // placeholder stands for a header value the sidecar replaces.
-const placeholder = "placeholder"
+const placeholder = "aaso-egress-placeholder"
 
 // mcpConfig points claude at the gateway, one address per linked server.
 func (in Input) mcpConfig() (string, error) {

@@ -24,6 +24,9 @@ type rule struct {
 	methods []string
 	paths   []string
 	inject  *v1alpha1.Header
+	// anyHTTP lets the credential go over plain http to a host outside the cluster: a login
+	// endpoint often has no certificate.
+	anyHTTP bool
 }
 
 func (r rule) dest() string { return net.JoinHostPort(r.host, strconv.Itoa(int(r.port))) }
@@ -55,12 +58,13 @@ func toRule(origin string, r v1alpha1.EgressRule) rule {
 	return out
 }
 
-// mcpURL returns the destination and the path of an MCP server.
-func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
+// destination returns the rule that reaches raw, the URL in the field of origin. secret says
+// that a credential goes there, which over plain http only a Service of the cluster may get.
+func destination(origin, field, raw string, secret bool) (rule, error) {
 	fail := func(why string) (rule, error) {
-		return rule{}, fmt.Errorf("agentmcpserver %s: spec.url: %s", s.Name, why)
+		return rule{}, fmt.Errorf("%s: %s: %s", origin, field, why)
 	}
-	u, err := url.Parse(s.Spec.URL)
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fail("must be a plain http or https URL")
 	}
@@ -84,7 +88,13 @@ func mcpURL(s *v1alpha1.AgentMcpServer) (rule, error) {
 	if strings.ContainsAny(path, `*?[\%`) {
 		return fail("the path must not hold pattern or escaped characters")
 	}
-	return rule{origin: "agentmcpserver " + s.Name, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
+	if _, err := McpHost(host); err != nil {
+		return fail(err.Error())
+	}
+	if secret && u.Scheme == "http" && !inCluster(host) {
+		return rule{}, fmt.Errorf("%s: a credential goes over http only to a Service of the cluster, not to %s", origin, host)
+	}
+	return rule{origin: origin, host: host, port: int32(port), scheme: u.Scheme, paths: []string{path}}, nil
 }
 
 var mcpHostName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`)
@@ -111,22 +121,9 @@ func McpHost(host string) (string, error) {
 
 // ValidateMcpServer reports a server the gateway could not be asked to reach.
 func ValidateMcpServer(s *v1alpha1.AgentMcpServer) error {
-	r, err := mcpURL(s)
-	if err != nil {
-		return err
-	}
-	namespace, err := McpHost(r.host)
-	if err != nil {
-		return fmt.Errorf("%s: spec.url: %w", r.origin, err)
-	}
-	if namespace != "" {
-		return nil
-	}
 	secret := s.Spec.Auth != nil || slices.ContainsFunc(s.Spec.Headers, func(h v1alpha1.McpHeader) bool { return h.SecretRef != nil })
-	if r.scheme == "http" && secret {
-		return fmt.Errorf("%s: a credential goes over http only to a Service of the cluster, not to %s", r.origin, r.host)
-	}
-	return nil
+	_, err := destination("agentmcpserver "+s.Name, "spec.url", s.Spec.URL, secret)
+	return err
 }
 
 // DeniedCIDRs are addresses no destination of a session may resolve to, neither through the
@@ -142,7 +139,7 @@ func ValidateEgress(e *v1alpha1.AgentHttpEgress) error {
 
 // compileEgress merges every rule and takes the denied requests out of the allowed ones,
 // because the allowlist of iron-proxy can only allow.
-func compileEgress(egresses []*v1alpha1.AgentHttpEgress, gateway ...rule) (egressSet, error) {
+func compileEgress(egresses []*v1alpha1.AgentHttpEgress, operator ...rule) (egressSet, error) {
 	var allow, deny []rule
 	for _, e := range egresses {
 		for i, r := range e.Spec.Rules {
@@ -157,7 +154,7 @@ func compileEgress(egresses []*v1alpha1.AgentHttpEgress, gateway ...rule) (egres
 			}
 		}
 	}
-	allow = append(allow, gateway...)
+	allow = append(allow, operator...)
 
 	var set egressSet
 	for _, a := range allow {
@@ -183,7 +180,7 @@ func compileEgress(egresses []*v1alpha1.AgentHttpEgress, gateway ...rule) (egres
 		if a.inject == nil {
 			continue
 		}
-		if a.scheme == "http" && !inCluster(a.host) {
+		if a.scheme == "http" && !a.anyHTTP && !inCluster(a.host) {
 			return egressSet{}, fmt.Errorf("%s: a credential goes over http only to a Service of the cluster, not to %s", a.origin, a.host)
 		}
 		if !slices.Contains(set.creds, a.inject.SecretKeyRef) {
