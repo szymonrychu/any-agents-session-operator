@@ -19,6 +19,7 @@ func AddToScheme(s *runtime.Scheme) error {
 		&AgentMcpServer{}, &AgentMcpServerList{}, &AgentHttpEgress{}, &AgentHttpEgressList{},
 		&AgentMcpServerToolOverride{}, &AgentMcpServerToolOverrideList{},
 		&AgentAuth{}, &AgentAuthList{},
+		&Webhook{}, &WebhookList{}, &Schedule{}, &ScheduleList{},
 	)
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
