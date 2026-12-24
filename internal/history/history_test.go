@@ -112,7 +112,7 @@ func TestPagesReturnEveryEventOnce(t *testing.T) {
 				t.Fatalf("ids differ: %d and %d", len(got), len(want))
 			}
 			for _, p := range ps {
-				size := 0
+				size := len(p.Events) - 1 // the commas
 				for _, e := range p.Events {
 					size += len(e)
 				}
@@ -228,6 +228,17 @@ func TestTypesAndSingleEvents(t *testing.T) {
 		if strings.Contains(string(got), `\u003c`) {
 			t.Errorf("HTML escaped: %s", got)
 		}
+	}
+	// An event over EventBytes is named, not sent.
+	q := query(history.Full)
+	q.EventBytes = 50
+	page := read(t, l, q)
+	want := `{"id":"2.1","type":"agent.message","bytes":57,"cut":true}`
+	if got := object(t, page.Events[1]); !reflect.DeepEqual(got, object(t, []byte(want))) {
+		t.Errorf("large event: %s", page.Events[1])
+	}
+	if got := object(t, page.Events[0]); got["cut"] != nil {
+		t.Errorf("small event cut: %s", page.Events[0])
 	}
 	for _, seq := range []int64{2, 4} {
 		if _, err := history.Event(context.Background(), l, key, run, seq); !errors.Is(err, archive.ErrNotFound) {
