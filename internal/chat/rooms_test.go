@@ -110,6 +110,8 @@ func newWorld(t *testing.T) *world {
 	me := session("team", "me", "plan", v1alpha1.PhaseRunning, true, "dev", "ops", "gone", "broken")
 	me.Spec.ChatRefs[0].AllowNewSessions = true
 	me.Spec.ChatRefs[1].AllowNewSessions = true
+	me.Spec.ChatRefs[0].AllowRoomMessages = true // dev
+	me.Spec.ChatRefs[3].AllowRoomMessages = true // broken
 	session("team", "busy", "review", v1alpha1.PhaseRunning, true, "dev", "broken").Spec.Description = "tests"
 	session("team", "idle", "", v1alpha1.PhaseRunning, false, "dev", "ops")
 	session("team", "starting", "review", v1alpha1.PhaseStarting, false, "dev")
@@ -250,6 +252,7 @@ func TestSendRefusals(t *testing.T) {
 		"unknown session":      {session("nobody"), "not_found", gone},
 		"foreign pool":         {pool("dev", "closed"), "not_found", "no such pool in this chat"},
 		"pool without switch":  {pool("broken", "review"), "new_sessions_not_allowed", "your session may not start sessions in this chat"},
+		"room without switch":  {in("ops"), "room_messages_not_allowed", "your session may not message the whole chat"},
 		"room of others":       {in("other"), "not_found", "no such chat"},
 		"room deleted":         {in("gone"), "not_found", "no such chat"},
 		"no room":              {in("never"), "not_found", "no such chat"},
@@ -294,7 +297,7 @@ func TestSendTooLong(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "bare"},
 		Spec:       v1alpha1.AgentsChatSpec{StartPrompt: "ping", FollowupPrompt: "ping"},
 	}))
-	w.me.Spec.ChatRefs = append(w.me.Spec.ChatRefs, refs("bare")...)
+	w.me.Spec.ChatRefs = append(w.me.Spec.ChatRefs, v1alpha1.ChatRef{Name: "bare", AllowRoomMessages: true})
 	send := func(n int) error {
 		_, err := w.rooms.Send(t.Context(), w.me, chat.SendRequest{Chat: "bare", Text: strings.Repeat("a", n), Room: true})
 		return err

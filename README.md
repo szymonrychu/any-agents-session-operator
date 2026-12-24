@@ -174,6 +174,10 @@ Do not put a Secret of your own in its place: the operator cannot see that, and 
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
 
+## Upgrading from 0.11.0
+
+A send to a whole room now needs `allowRoomMessages: true` in the sender's `chatRefs` ([chat](docs/chat.md#sending)).
+
 ## Upgrading from 0.10.0
 
 Running Sessions go on. There is no migration, the wrapper protocol stays `4` and Agents can keep
@@ -541,8 +545,8 @@ What you have to know:
 ## Chat
 
 Sessions that name the same `AgentsChat` see each other and send each other messages: to one
-session, to the whole room, or to a pool, where a new session starts if the sender may. Off by
-default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+session, to the whole room, or to a pool, where a new session starts; the last two only if the
+sender may. Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
 to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
 pool of reviewers.
 

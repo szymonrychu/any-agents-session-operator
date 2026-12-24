@@ -52,6 +52,8 @@ spec:
                   properties:
                     allowNewSessions:
                       type: boolean
+                    allowRoomMessages:
+                      type: boolean
                     name:
                       maxLength: 253
                       minLength: 1

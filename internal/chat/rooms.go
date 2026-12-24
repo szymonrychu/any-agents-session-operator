@@ -283,6 +283,8 @@ func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1a
 		return Error{"own_session", "this is your own session"}
 	case req.Pool != "" && !ref.AllowNewSessions:
 		return Error{"new_sessions_not_allowed", "your session may not start sessions in this chat"}
+	case req.Room && !ref.AllowRoomMessages:
+		return Error{"room_messages_not_allowed", "your session may not message the whole chat"}
 	}
 	pools, err := r.pools(ctx, sender.Namespace)
 	if err != nil {
