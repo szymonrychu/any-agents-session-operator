@@ -26,9 +26,24 @@ description = "Run the internal tests with the race detector (needs cgo and gcc)
 env = { CGO_ENABLED = "1" }
 run = "go test -race ./internal/..."
 
+[tasks."test:nightly"]
+description = "Run the tests of the *_nightly_test.go files and no others, one package at a time (Linux)"
+env = { CGO_ENABLED = "1" }
+run = '''
+KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)"
+export KUBEBUILDER_ASSETS
+failed=
+for dir in $(find api cmd internal -name '*_nightly_test.go' -exec dirname {} \; | sort -u); do
+  # The name rule: what runs is what these files declare, so a new nightly test cannot be forgotten.
+  names=$(sed -n 's/^func \(Test[A-Za-z0-9_]*\)(t \*testing\.T).*/\1/p' "$dir"/*_nightly_test.go | paste -sd '|' -)
+  go test -race -count=1 -tags nightly -run "^($names)\$" "./$dir" || failed=1
+done
+[ -z "$failed" ]
+'''
+
 [tasks.lint]
-description = "Run golangci-lint"
-run = "golangci-lint run ./..."
+description = "Run golangci-lint, also over the nightly tests"
+run = ["golangci-lint run ./...", "golangci-lint run --build-tags nightly ./..."]
 
 [tasks.fmt]
 description = "Format Go sources"

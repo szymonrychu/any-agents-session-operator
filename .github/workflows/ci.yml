@@ -23,8 +23,8 @@ jobs:
 
   # The packages are split so that the parts run at the same time. "rest" is every package the
   # other parts do not name, so a new package is tested without a change here. The tests start
-  # PostgreSQL and the S3 server themselves with the Docker of the runner; controller, worker
-  # and e2e also need the envtest binaries, and controller needs helm.
+  # PostgreSQL and the S3 server themselves with the Docker of the runner; controller and worker
+  # also need the envtest binaries, and controller needs helm.
   test:
     strategy:
       fail-fast: false
@@ -43,10 +43,10 @@ jobs:
         run: |
           set -o pipefail
           case "$PART" in
-          controller) pkgs="./internal/controller/ ./internal/e2e/" ;;
+          controller) pkgs="./internal/controller/" ;;
           worker) pkgs="./internal/worker/" ;;
           services) pkgs="./internal/api/ ./internal/archive/ ./internal/queue/" ;;
-          rest) pkgs=$(go list ./... | grep -vE '/internal/(controller|e2e|worker|api|archive|queue)$') ;;
+          rest) pkgs=$(go list ./... | grep -vE '/internal/(controller|worker|api|archive|queue)$') ;;
           esac
           KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)"
           export KUBEBUILDER_ASSETS
