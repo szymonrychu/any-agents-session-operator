@@ -14,7 +14,8 @@ while (($#)); do
   shift
 done
 transcript=$CLAUDE_CONFIG_DIR/projects/$CLAUDE_CODE_PROJECT_DIR_NAME/$sid.jsonl
-[[ -z $resumed || -s $transcript ]] || exit 1 # as claude: nothing to resume
+# As claude: --resume needs a conversation, --session-id refuses one that is there.
+if [[ -n $resumed ]]; then [[ -s $transcript ]] || exit 1; else [[ ! -e $transcript ]] || exit 1; fi
 mkdir -p "${transcript%/*}"
 stty raw -echo
 echo '? for shortcuts'

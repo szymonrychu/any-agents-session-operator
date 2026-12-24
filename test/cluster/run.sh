@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
 # model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
+# The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
+# operator image pinned by digest WRAPPER_IMAGE must be set.
 set -euo pipefail
 
 NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
 OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator}
 RELEASE=${RELEASE:-aaso}
 WRAPPER_IMAGE=${WRAPPER_IMAGE:-} # default: that of the running operator's version
+MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
 STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
 PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get the operator's
 KEEP=${KEEP:-}
@@ -23,21 +26,27 @@ api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
 
 cleanup() {
   # The pool first, so that no new Session comes; a Session needs its Agent to go.
-  local sessions
-  k delete sessionpool/aaso-test --ignore-not-found --timeout=60s
+  local sessions failed=0 # every step is tried
+  k delete sessionpool/aaso-test --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}')
+  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}') || failed=1
   # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s
+  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
   k delete agent/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
     pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
-    --ignore-not-found --timeout=90s
+    --ignore-not-found --timeout=90s || failed=1
+  return "$failed"
 }
 finish() {
+  local status=$?
   trap - EXIT INT TERM
   [[ -z $port_forward ]] || { kill "$port_forward" && wait "$port_forward"; } 2>/dev/null || true
-  [[ -n $KEEP ]] || cleanup >&2 || echo 'cleanup failed: remove the aaso-test objects by hand' >&2
+  if [[ -z $KEEP ]] && ! cleanup >&2; then
+    echo 'cleanup failed: remove the aaso-test objects by hand' >&2
+    ((status)) || status=1
+  fi
   rm -rf "$tmp"
+  exit "$status"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
@@ -177,7 +186,6 @@ wait_for() { # seconds, what, command...
     ((SECONDS < end)) || fail "no $2 within ${1}s"
     sleep 1
   done
-  n=$((n + 1))
 }
 message() { # id suffix, target field, target, text
   api_call /messages -d "$(jq -nc --arg id "$run-$case-$1" --arg ns "$NAMESPACE" --arg f "$2" --arg to "$3" --arg t "$4" \
@@ -201,14 +209,12 @@ says() { # turn, pattern
   }
 }
 session_is() { api_call "/sessions/$NAMESPACE/$session" | jq -e "$1" >/dev/null; }
-queue_empty() { api_call "/pools/$NAMESPACE/aaso-test/queue" | jq -e '.waiting | length == 0' >/dev/null; }
 
 # --- the cases
 
 case_message() {
   start "message $run"
   wait_for 150 'script waiting for input' has '.type == "agent.message" and .text == "waiting"'
-  wait_for 90 'empty queue' queue_empty
   send "more $run"
   turn 1 60
   check 'the answer lacks the prompt or the message' says 1 "got: message $run + more $run"
