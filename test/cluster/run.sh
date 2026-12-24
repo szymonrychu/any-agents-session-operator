@@ -21,6 +21,8 @@ cases=(message tool mcp resume stop self)
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=case-webhook.sh
 . "$here/case-webhook.sh"
+# shellcheck source=case-self.sh
+. "$here/case-self.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
