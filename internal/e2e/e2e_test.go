@@ -167,6 +167,7 @@ type kubelet struct {
 	dir             string
 	running         map[string]*process // by Job
 	next            int
+	subnet          int // of the pod addresses: stacks run at the same time
 	// kill takes the name of a Session whose pod is lost: no signal reaches its wrapper.
 	kill chan string
 }
@@ -263,7 +264,7 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		}
 	}
 	k.next++
-	ip := fmt.Sprintf("127.0.7.%d", k.next)
+	ip := fmt.Sprintf("127.0.%d.%d", k.subnet, k.next)
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: ns, Labels: map[string]string{
 			"job-name": job.Name, render.LabelSession: job.Labels[render.LabelSession], render.LabelRun: job.Labels[render.LabelRun],
@@ -283,6 +284,9 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"WRAPPER_WORKDIR=" + filepath.Join(dir, "work"), "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "config"),
 		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"],
 		"WRAPPER_STOP_GRACE=20s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
+	}
+	if list := env["WRAPPER_SELF_COMMAND"]; list != "" {
+		cmd.Env = append(cmd.Env, "WRAPPER_SELF_COMMAND="+list)
 	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -366,13 +370,29 @@ func within(t *testing.T, d time.Duration, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestASessionFromItsPromptToItsEnd(t *testing.T) {
+// stack is one whole operator with an API server of its own.
+type stack struct {
+	k8s       client.Client
+	mgr       ctrl.Manager
+	queue     *queue.Postgres
+	history   *archive.S3
+	s3        *minio.Client
+	prefix    string
+	wrappers  *wrapperclient.Client
+	hooks     *webhook.Hooks
+	tokenFile string
+	url       string // of the API
+	kill      func(session string)
+}
+
+func operate(ctx context.Context, t *testing.T, subnet int) stack {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is not set")
 	}
 	ctrl.SetLogger(logr.Discard())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
 	tmp := t.TempDir()
 
 	wrapper := filepath.Join(tmp, "wrapper")
@@ -381,12 +401,12 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 	}
 	claude, remove, err := fakebin.Build()
 	check(t, err)
-	defer remove()
+	t.Cleanup(remove)
 
 	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../config/crd", "../controller/testdata"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	check(t, err)
-	defer func() { _ = env.Stop() }()
+	t.Cleanup(func() { _ = env.Stop() })
 	scheme := runtime.NewScheme()
 	check(t, errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)))
 	k8s, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -395,7 +415,7 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 
 	store, err := queue.Open(ctx, queue.Config{DSN: database(t), Schema: fmt.Sprintf("e2e%d", time.Now().UnixNano())})
 	check(t, err)
-	defer store.Close()
+	t.Cleanup(store.Close)
 	history, s3, prefix := bucketStore(t)
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -419,16 +439,17 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 	go func() { stopped <- mgr.Start(ctx) }()
 
 	pods := &kubelet{t: t, k8s: k8s, wrapper: wrapper, claude: claude, dir: tmp, running: map[string]*process{},
-		kill: make(chan string)}
+		subnet: subnet,
+		kill:   make(chan string)}
 	played := make(chan struct{})
 	go func() { pods.run(ctx); close(played) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		<-played
 		if err := <-stopped; err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	if !mgr.GetCache().WaitForCacheSync(ctx) {
 		t.Fatal("the cache did not sync")
 	}
@@ -440,8 +461,19 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 		Client: mgr.GetClient(), Queue: store, Archive: history,
 		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns}, Poll: 200 * time.Millisecond,
 	}).Handler())
-	defer server.Close()
-	sender := httptest.NewServer(hooks.Handler())
+	t.Cleanup(server.Close)
+
+	return stack{k8s: k8s, mgr: mgr, queue: store, history: history, s3: s3, prefix: prefix, wrappers: wrappers,
+		hooks: hooks, tokenFile: tokenFile, url: server.URL, kill: kill}
+}
+
+func TestASessionFromItsPromptToItsEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := operate(ctx, t, 7)
+	k8s, mgr, store, history, s3, prefix := st.k8s, st.mgr, st.queue, st.history, st.s3, st.prefix
+	wrappers, tokenFile, kill := st.wrappers, st.tokenFile, st.kill
+	sender := httptest.NewServer(st.hooks.Handler())
 	defer sender.Close()
 
 	check(t, k8s.Create(ctx, &v1alpha1.AgentAuth{ObjectMeta: metav1.ObjectMeta{Name: "auth", Namespace: ns},
@@ -475,7 +507,7 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 		return string(made.Data["token"])
 	}
 	call := func(bearer, method, path, body string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, st.url+path, strings.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -553,6 +585,7 @@ func TestASessionFromItsPromptToItsEnd(t *testing.T) {
 	session := first.Session
 	events := "/v1/events?namespace=" + ns + "&session=" + session
 	var res *http.Response
+	var err error
 	eventually(t, "the event stream", func() bool {
 		res, err = call(mine, http.MethodGet, events, "")
 		if err == nil && res.StatusCode != http.StatusOK {
