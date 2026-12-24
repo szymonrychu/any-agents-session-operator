@@ -3,6 +3,7 @@
 # model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
+# The chat case is left out when the release has no chat port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 set -euo pipefail
@@ -21,24 +22,26 @@ cases=(message tool mcp resume stop self)
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=case-webhook.sh
 . "$here/case-webhook.sh"
+# shellcheck source=case-chat.sh
+. "$here/case-chat.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
 
 k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
-auth() { printf 'Authorization: Bearer %s\n' "$(k get secret aaso-test-token -o jsonpath='{.data.token}' | base64 --decode)"; }
+auth() { printf 'Authorization: Bearer %s\n' "$(k get secret "${token_secret:-aaso-test-token}" -o jsonpath='{.data.token}' | base64 --decode)"; }
 api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
 
 cleanup() {
   # The pool first, so that no new Session comes; a Session needs its Agent to go.
   local sessions failed=0 # every step is tried
-  k delete sessionpool/aaso-test --ignore-not-found --timeout=60s || failed=1
+  k delete sessionpool/aaso-test sessionpool/aaso-test-chat --ignore-not-found --timeout=60s || failed=1
   k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}') || failed=1
+  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}{range .items[?(@.spec.poolRef=="aaso-test-chat")]}session/{.metadata.name} {end}') || failed=1
   # shellcheck disable=SC2086 # a list of names
   [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
-  k delete agent/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
+  k delete agent/aaso-test agent/aaso-test-chat agentschat/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
     pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
     --ignore-not-found --timeout=90s || failed=1
   return "$failed"
@@ -68,7 +71,7 @@ apply() { k apply -f - >&2; }
 
 setup() {
   local operator api_service pull='[]' storage='' gvisor=''
-  local c case_files=() webhook
+  local c case_files=() webhook chat api_address
   cleanup >&2 || return
   webhook=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=webhook" \
     -o jsonpath='{range .items[*]}http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local:{.spec.ports[0].port}{end}') || return
@@ -87,6 +90,14 @@ setup() {
   fi
   api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
     -o jsonpath='{.items[0].metadata.name}') || return
+  chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
+    -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+  api_address=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+  if [[ -n $chat ]]; then
+    cases+=(chat)
+  else
+    echo 'skip chat: the release has no chat port'
+  fi
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
@@ -160,6 +171,7 @@ spec:
   labels: {any-agents.io/history-reader: "true"} # for an operator whose API admits only those
   envs:
     - {name: AASO_TEST_API, value: "http://$api_service.$OPERATOR_NAMESPACE.svc.cluster.local:8080"}
+    - {name: AASO_TEST_CHAT, value: "$chat"}
   egressRefs: [aaso-test-api]
   mcpServerRefs: [{name: aaso-test-mcp}]
   volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
@@ -177,6 +189,7 @@ spec:
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
+  [[ -z $chat ]] || setup_chat || return
   if [[ -n $webhook ]]; then
     apply <<YAML || return
 apiVersion: v1
@@ -206,6 +219,47 @@ YAML
   API=http://127.0.0.1:$port/v1
 }
 
+# The room of the chat case, and an Agent and a pool in it. Reads the locals of setup.
+setup_chat() {
+  apply <<YAML || return
+apiVersion: any-agents.io/v1alpha1
+kind: AgentsChat
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  startPrompt: "chat peer {{ .from.session }} {{ .text }}"
+  followupPrompt: "{{ .from.session }}: {{ .text }}"
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
+spec:
+  authRef: aaso-test
+  $gvisor
+  harness:
+    image: $WRAPPER_IMAGE
+    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+  idleTimeout: 60s
+  terminationGracePeriodSeconds: 30
+  envs:
+    - {name: AASO_TEST_CHAT, value: "$chat"}
+    - {name: AASO_TEST_API_ADDR, value: "$api_address"}
+  volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
+  volumeMounts:
+    - {name: aaso-test, mountPath: /aaso-test, readOnly: true}
+    - {name: aaso-test, mountPath: /usr/local/bin/claude, subPath: claude.sh, readOnly: true}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
+spec:
+  agentRef: aaso-test-chat
+  maxSessions: 3
+  chatRefs: [{name: aaso-test, allowNewSessions: true}]
+YAML
+  k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
+  k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return
+}
+
 # --- what a case is made of; each runs in a subshell of its own, with case, session and n
 
 fail() {
@@ -227,7 +281,7 @@ message() { # id suffix, target field, target, text
   api_call /messages -d "$(jq -nc --arg id "$run-$case-$1" --arg ns "$NAMESPACE" --arg f "$2" --arg to "$3" --arg t "$4" \
     '{id: $id, namespace: $ns, text: $t} + {($f): $to}')"
 }
-claimed() { session=$(message 1 pool aaso-test "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
+claimed() { session=$(message 1 pool "${case_pool:-aaso-test}" "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
 start() { wait_for 90 'Session' claimed "$1"; } # prompt
 send() { message 2 session "$session" "$1" >/dev/null; }
 events() { api_call "/events?namespace=$NAMESPACE&session=$session&follow=false" | sed -n 's/^data: //p'; }
