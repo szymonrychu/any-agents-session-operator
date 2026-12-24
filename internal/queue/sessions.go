@@ -69,6 +69,15 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 			orNull(session), orNull(item), orNull(message), orNull(log))
 		return err
 	}
+	unfit := func(reason string) (Stored, error) {
+		entry := TriggerEntry{Trigger: e.Trigger, Namespace: e.Pool.Namespace, Pool: e.Pool.Name,
+			Outcome: OutcomeFailed, Reason: reason}
+		log, err := writeEntry(ctx, tx, entry, e.Log)
+		if err != nil {
+			return Stored{}, err
+		}
+		return Stored{Outcome: OutcomeFailed, Log: log}, taken(uuid.Nil, uuid.Nil, uuid.Nil, log)
+	}
 	for ctx.Err() == nil {
 		if e.Key != "" {
 			var (
@@ -80,9 +89,12 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 				e.Pool.Namespace, e.Pool.Name, e.Key).Scan(&row, &ref.Name, &entry.SessionUID)
 			switch {
 			case err == nil:
-				text := e.Followup
-				if text == "" {
-					text = e.Prompt
+				text, reason := e.Followup, e.FollowupReason
+				if text == "" && reason == "" {
+					text, reason = e.Prompt, e.PromptReason
+				}
+				if reason != "" {
+					return unfit(reason)
 				}
 				entry.Outcome, entry.Session = OutcomeSent, ref.Name
 				log, err := writeEntry(ctx, tx, entry, e.Log)
@@ -101,6 +113,9 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 			case !errors.Is(err, pgx.ErrNoRows):
 				return Stored{}, err
 			}
+		}
+		if e.PromptReason != "" {
+			return unfit(e.PromptReason)
 		}
 		if e.Slots > 0 {
 			var waiting, claimed int

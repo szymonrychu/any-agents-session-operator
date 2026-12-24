@@ -243,14 +243,16 @@ func TestMissedRuns(t *testing.T) {
 	t.Run("made up to one session", func(t *testing.T) {
 		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.QueueMissed, s.Reuse = true, true })
 		w.reconcile(noon.Add(time.Second))
-		w.reconcile(minute(3).Add(30 * time.Second))
-		w.want("12:01 started", "12:02 sent", "12:03 sent")
+		w.reconcile(minute(2).Add(30 * time.Second))
+		w.edit(func(s *v1alpha1.ScheduleSpec) { s.FollowupPrompt = "later" })
+		w.reconcile(minute(4).Add(30 * time.Second))
+		w.want("12:01 started", "12:02 sent", "12:03 sent", "12:04 sent")
 		items := w.queued()
 		if len(items) != 1 || items[0].Prompt != "start" {
 			t.Fatalf("queue: %+v", items)
 		}
 		_, all := w.entries()
-		if got := w.texts(all[0].Session); !slices.Equal(got, []string{"again", "again"}) {
+		if got := w.texts(all[0].Session); !slices.Equal(got, []string{"again", "later", "later"}) {
 			t.Fatalf("messages: %q", got)
 		}
 	})
@@ -338,6 +340,27 @@ func TestReuse(t *testing.T) {
 	if items := w.queued(); len(items) != 1 || items[0].Prompt != "start" {
 		t.Fatalf("queue: %+v", items)
 	}
+}
+
+func TestOnlyTheUsedPromptFails(t *testing.T) {
+	t.Run("followupPrompt", func(t *testing.T) {
+		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.Reuse, s.FollowupPrompt = true, "/exit" })
+		w.reconcile(noon.Add(time.Second))
+		w.reconcile(minute(1))
+		w.reconcile(minute(2))
+		w.want("12:01 started", "12:02 failed blocked_command")
+	})
+	t.Run("startPrompt", func(t *testing.T) {
+		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.Reuse, s.StartPrompt = true, "/exit" })
+		w.reconcile(noon.Add(time.Second))
+		w.reconcile(minute(1))
+		w.want("12:01 failed blocked_command")
+		w.edit(func(s *v1alpha1.ScheduleSpec) { s.StartPrompt = "start" })
+		w.reconcile(minute(2))
+		w.edit(func(s *v1alpha1.ScheduleSpec) { s.StartPrompt = "/exit" })
+		w.reconcile(minute(3))
+		w.want("12:01 failed blocked_command", "12:02 started", "12:03 sent")
+	})
 }
 
 func TestAChangedSchedule(t *testing.T) {

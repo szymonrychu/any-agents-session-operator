@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +22,7 @@ import (
 const (
 	// maxBody is GitHub's own limit.
 	maxBody = 25 << 20
-	// bodyBudget is what the bodies in work of one copy may declare together.
+	// bodyBudget is what the bodies in work of one copy may hold together.
 	bodyBudget = 32 << 20
 	bodyWait   = 5 * time.Second
 	// storeTimeout answers a sender before it gives up.
@@ -67,9 +66,10 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		unavailable(w, "a Webhook cannot be checked", append(about, "err", err)...)
 		return
 	}
-	// A token is checked before the body is read, a signature needs it.
+	// Before the body is read: a token is checked, and a signature, which needs the body, has to
+	// look like one.
 	signed := hook.Spec.Auth != nil && hook.Spec.Auth.HMAC != nil
-	if !signed && !Authorized(hook.Spec.Auth, secret, r.Header, nil) {
+	if signed && signature(hook.Spec.Auth, r.Header) == nil || !signed && !Authorized(hook.Spec.Auth, secret, r.Header, nil) {
 		h.unauthorized(w, hook)
 		return
 	}
@@ -77,25 +77,19 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is over 25 MB", http.StatusRequestEntityTooLarge)
 		return
 	}
-	declared := r.ContentLength
-	if declared < 0 {
-		declared = maxBody
-	}
-	waiting, cancel := context.WithTimeout(ctx, h.bodyWait)
-	defer cancel()
-	if h.bodies.Acquire(waiting, declared) != nil {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
-		return
-	}
-	defer h.bodies.Release(declared)
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	in := &metered{ctx: ctx, hooks: h, body: http.MaxBytesReader(w, r.Body, maxBody)}
+	defer func() { h.bodies.Release(in.taken) }()
+	raw, err := io.ReadAll(in)
 	if err != nil {
 		var large *http.MaxBytesError
-		if errors.As(err, &large) {
+		switch {
+		case errors.Is(err, errBusy):
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		case errors.As(err, &large):
 			http.Error(w, "the body is over 25 MB", http.StatusRequestEntityTooLarge)
-			return
+		default:
+			http.Error(w, "the body cannot be read", http.StatusBadRequest)
 		}
-		http.Error(w, "the body cannot be read", http.StatusBadRequest)
 		return
 	}
 	if signed && !Authorized(hook.Spec.Auth, secret, r.Header, raw) {
@@ -122,6 +116,30 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"trigger": trigger})
 }
 
+var errBusy = errors.New("the bodies in work fill the budget")
+
+// metered charges the budget for the bytes of a body as they arrive, so that a sender that
+// stalls holds next to nothing.
+type metered struct {
+	ctx   context.Context
+	hooks *Hooks
+	body  io.Reader
+	taken int64
+}
+
+func (m *metered) Read(p []byte) (int, error) {
+	n, err := m.body.Read(p)
+	if n > 0 {
+		ctx, cancel := context.WithTimeout(m.ctx, m.hooks.bodyWait)
+		defer cancel()
+		if m.hooks.bodies.Acquire(ctx, int64(n)) != nil {
+			return 0, errBusy
+		}
+		m.taken += int64(n)
+	}
+	return n, err
+}
+
 // take filters the event, makes its prompts and stores it. It returns the id of the log entry,
 // empty when none is kept.
 func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, header map[string]string, body any, raw []byte) (string, error) {
@@ -130,37 +148,24 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 	entry := queue.Log{ID: id, Hours: ptr.Deref(hook.Spec.HistoryHours, defaultHours), Headers: header, Body: raw}
 	pool := queue.PoolRef{Namespace: hook.Namespace, Name: string(hook.Spec.PoolRef)}
 
-	outcome, reason := queue.OutcomeFiltered, ""
-	var start, followup string
 	ok, why := rules.Match(ctx, body, header)
-	if ok {
-		var err error
-		start, followup, err = rules.Prompts(body, header)
-		outcome = queue.OutcomeFailed
-		switch {
-		case errors.Is(err, ErrTooLarge):
-			reason = "too_large"
-		case err != nil:
-			reason = "template"
-		default:
-			reason = cmp.Or(session.CheckText(start), session.CheckText(followup))
-		}
-	} else {
-		reason = why
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	if !ok || reason != "" {
+	if !ok {
 		err := h.Queue.LogTrigger(ctx, queue.TriggerEntry{
-			Trigger: trigger, Namespace: pool.Namespace, Pool: pool.Name, Outcome: outcome, Reason: reason,
+			Trigger: trigger, Namespace: pool.Namespace, Pool: pool.Name, Outcome: queue.OutcomeFiltered, Reason: why,
 		}, entry)
 		if entry.Hours <= 0 {
 			return "", err
 		}
 		return id.String(), err
 	}
-	event := queue.Event{Pool: pool, Prompt: start, Followup: followup, Trigger: trigger, Log: entry}
+	start, followup, startErr, followupErr := rules.Prompts(body, header)
+	event := queue.Event{
+		Pool: pool, Trigger: trigger, Log: entry,
+		Prompt: start, PromptReason: unfit(start, startErr),
+		Followup: followup, FollowupReason: unfit(followup, followupErr),
+	}
 	if hook.Spec.Reuse {
 		event.Key = "webhook/" + hook.Name
 	}
@@ -171,6 +176,17 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 	return stored.Log.String(), err
 }
 
+// unfit is why a prompt that was filled with this result cannot be used; empty: it can.
+func unfit(prompt string, err error) string {
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return "too_large"
+	case err != nil:
+		return "template"
+	}
+	return session.CheckText(prompt)
+}
+
 // headers is what the filter, the prompts and the log see: names in lower case, several values
 // joined, without the header that carries the login.
 func headers(h http.Header, auth *v1alpha1.WebhookAuth) map[string]string {
@@ -179,13 +195,7 @@ func headers(h http.Header, auth *v1alpha1.WebhookAuth) map[string]string {
 		// A header may hold bytes that the database takes in no text.
 		out[strings.ToLower(name)] = strings.ToValidUTF8(strings.Join(values, ", "), "\uFFFD")
 	}
-	if l := login(auth); l != nil {
-		fallback := "Authorization"
-		if auth.HMAC != nil {
-			fallback = "X-Hub-Signature-256"
-		}
-		delete(out, strings.ToLower(headerName(l, fallback)))
-	}
+	delete(out, strings.ToLower(loginHeader(auth)))
 	return out
 }
 

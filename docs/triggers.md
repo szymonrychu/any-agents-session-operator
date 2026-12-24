@@ -200,6 +200,7 @@ networkPolicy:
 - `reuse: true`: the first event starts a Session with `startPrompt`. Later ones go to it with
   `followupPrompt` while it is alive. Then a new one starts. It is one Session per Webhook. An
   event that comes while the first still waits for a slot joins it and runs after it.
+- Only the prompt that is used can fail an event.
 - A Webhook made again under the same name goes on with the Session that still lives.
 
 A full pool: the event waits in the queue, without a limit. A changed `poolRef` counts for the next
@@ -267,7 +268,8 @@ controller keeps the time.
 - `reuse: false`: every run starts its own Session, also while the one before still works.
 - `reuse: true`: the run goes to the Session of this Schedule with `followupPrompt` while it is
   alive, which needs no free slot. Else a new one starts with `startPrompt`. A Schedule made again
-  under the same name goes on with the Session that still lives.
+  under the same name goes on with the Session that still lives. Only the prompt that is used can
+  fail a run.
 - Each run happens once, also when the leader changes at that moment.
 - A new Schedule runs first at its next time. A changed `schedule` or `timeZone` counts from the
   change, and earlier times are not made up for. A changed prompt loses no run.
