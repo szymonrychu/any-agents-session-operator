@@ -33,6 +33,8 @@ How a prompt travels:
 
 - Reading [History](#history) needs no login: whoever reaches the API port reads the finished
   runs of all pools.
+- One login of the [MCP server for data](#mcp-server-for-data) reads and deletes the data of
+  all pools: there are no logins per pool there.
 - It needs Cilium: the network boundary of a session is a `CiliumNetworkPolicy`.
 - Tokens an egress rule or an `AgentAuth` injects are not renewed. A token that expires stays
   expired until someone updates its Secret. Only the logins of an `AgentMcpServer` with `oidc`
@@ -150,12 +152,12 @@ Do not put a Secret of your own in its place: the operator cannot see that, and 
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
 
-## Upgrading from 0.4.0
+## Upgrading from 0.5.0
 
-History is on as soon as 0.5.0 runs, with 72 hours for every pool, and reading it needs no
-login (see [History](#history)). Close the network before the upgrade, or set `historyHours: 0`
-on the pools right after it: 0.4.0 does not know the field. Runs that ended before the upgrade
-do not appear.
+The filter `ns` of `GET /v1/sessions` is now `namespace`, and a request with `ns` is 400. A
+query of that list that cannot be parsed is 400 too; it used to be ignored. The list is now
+ordered by namespace and name (see [docs/api.md](docs/api.md#sessions)). The
+[MCP server for data](#mcp-server-for-data) is off until you turn it on.
 
 ## MCP servers
 
@@ -392,6 +394,36 @@ Before you use it:
   tools and little egress. [examples/history.yaml](examples/history.yaml) shows the rule.
 - If the database is lost, events stay in the bucket for ever: put a deletion rule on it, longer
   than the longest history time and the longest life of a Session.
+
+## MCP server for data
+
+The API can serve sessions, history, messages and the queue as MCP tools, so that agents and
+people can use them. It runs on a port and Service of its own and is off by default:
+
+```yaml
+mcpServer:
+  enabled: true
+  port: 8090
+  auth:                     # at least one of the two; both may be set
+    # At least 32 characters, random: value, or secretFrom (a Secret of the release namespace).
+    token: {value: "", secretFrom: {name: data-mcp, value: token}}
+    # audience: a name of its own, not a client id.
+    oidc: {issuer: "", audience: ""}
+  # https://host, without a path. Needed for the ingress, the HTTPRoute and for people to log in.
+  publicURL: ""
+  ingress: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+  # Attaches to a Gateway that is already there: [{name, namespace, sectionName}].
+  httpRoute: {enabled: false, annotations: {}, parentRefs: []}
+  # A Gateway of its own for the HTTPRoute, instead of parentRefs.
+  gateway: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
+networkPolicy:
+  enabled: true
+  mcpIngressFrom: []        # your ingress controller or the proxies of your Gateway
+```
+
+A valid login opens every tool and every pool, deleting included. The tools, logins and risks
+are in [docs/mcp.md](docs/mcp.md); [examples/data-mcp.yaml](examples/data-mcp.yaml) and
+[examples/dream.yaml](examples/dream.yaml) show agents that use it.
 
 ## Metrics
 

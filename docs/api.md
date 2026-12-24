@@ -7,6 +7,8 @@ minute). A pool token sees its pool, items and Sessions only; everything else an
 There are no query tokens. The one exception: the three reads of `/v1/history` need no token
 and read none, see [History](#history).
 
+The same data and actions are MCP tools on a port of their own, see [mcp.md](mcp.md).
+
 ## Endpoints
 
 | Method and path | Does |
@@ -16,8 +18,8 @@ and read none, see [History](#history).
 | `GET /v1/queue/{item}` | One item with `state` and `reason`. |
 | `PATCH /v1/queue/{item}` | `{"before": "<item>"}` or `{"first": true}`. 409 once claimed. |
 | `DELETE /v1/queue/{item}` | 204; 409 once claimed. |
-| `GET /v1/sessions?ns=&pool=&phase=` | `sessions`. |
-| `GET /v1/sessions/{ns}/{name}` | `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
+| `GET /v1/sessions?namespace=&pool=&agent=&phase=&label=k=v` | `sessions`, see [Sessions](#sessions). |
+| `GET /v1/sessions/{ns}/{name}` | `agent`, `labels`, `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
 | `GET /v1/sessions/{ns}/{name}/messages` | `messages` with `state` (`pending`, `delivered`, `unconfirmed`), `turnId` and, when a message was closed without running, `reason`. |
 | `GET /v1/events?namespace=&session=` | Server-sent events of a Session, see below. |
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |
@@ -29,6 +31,17 @@ and read none, see [History](#history).
 | `GET /v1/history/{uid}/{run}/{seq}` | One event in full. No token. |
 | `DELETE /v1/history/{uid}/{run}` | 204, erases one run; admin token only; 409 while its Session exists. |
 | `GET /healthz`, `/readyz` | No token. |
+
+## Sessions
+
+Every entry of `GET /v1/sessions`, and the answer of `GET /v1/sessions/{ns}/{name}`, names the
+`agent` and, when there are any, the `labels` of the Session. The list is ordered by namespace
+and name.
+
+Every filter is optional. `label` can be repeated and all must match. `pool=` with an empty
+value selects the Sessions without a pool. A `namespace` that is not served gives an empty
+list. A query that cannot be parsed, a `label` without `=`, one key with two values and `ns`
+(now `namespace`) are 400 `bad_request`.
 
 ## Messages
 
@@ -198,7 +211,7 @@ An entry of `runs`:
 - `type` keeps only events of that type; repeat it for more. It filters what the view has: a type
   the short form leaves out gives nothing there.
 - A page holds up to 256 KiB of events in the short view and 4 MiB in the full one, and at
-  least one event if it has one to show. It also ends after 32 MiB of the log were read, so a
+  least one event if it has one to show. The commas between events count. It also ends after 32 MiB of the log were read, so a
   page can be empty and still have a `next`. Pass `next` as `after` until there is none.
 
 The short form:
