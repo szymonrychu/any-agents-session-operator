@@ -72,6 +72,7 @@ func objects() []client.Object {
 	return []client.Object{
 		session("one", "uid-one", "helper", v1alpha1.PhaseRunning),
 		&v1alpha1.Agent{ObjectMeta: objectMeta("helper"), Spec: v1alpha1.AgentSpec{
+			AuthRef:             "auth",
 			McpServerRefs:       []v1alpha1.McpServerRef{{Name: "notes", DeniedTools: []v1alpha1.ToolName{"delete_note"}}},
 			McpToolOverrideRefs: []v1alpha1.ObjectName{"items", "noteslist"},
 		}},

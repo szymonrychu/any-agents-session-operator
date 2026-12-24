@@ -957,7 +957,9 @@ func newWorld(t *testing.T) *world {
 			<-stopped
 		})
 	})
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
+	w.create(&v1alpha1.AgentAuth{ObjectMeta: w.meta("auth"), Spec: v1alpha1.AgentAuthSpec{
+		Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	return w
 }
 

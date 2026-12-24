@@ -308,7 +308,7 @@ func TestAttackKeys(t *testing.T) {
 	h := newHarness(t, append(objects(),
 		session("done", "uid-done", "helper", v1alpha1.PhaseFinished),
 		session("foreign", "uid-foreign", "stranger", v1alpha1.PhaseRunning),
-		&v1alpha1.Agent{ObjectMeta: objectMeta("stranger")},
+		&v1alpha1.Agent{ObjectMeta: objectMeta("stranger"), Spec: v1alpha1.AgentSpec{AuthRef: "auth"}},
 	)...)
 	watch(t, h, func(string) bool { return true })
 	claims := mcpkey.Claims{Namespace: "sessions", Session: "one", UID: "uid-one", Run: 2}
@@ -348,6 +348,7 @@ func TestAttackKeys(t *testing.T) {
 func TestAttackAmbiguousOverrides(t *testing.T) {
 	objs := append(objects(), override("clash", "delete_note", "list_notes", ""), override("again", "list_items", "goals", ""))
 	objs[1].(*v1alpha1.Agent).Spec = v1alpha1.AgentSpec{
+		AuthRef:             "auth",
 		McpServerRefs:       []v1alpha1.McpServerRef{{Name: "notes"}},
 		McpToolOverrideRefs: []v1alpha1.ObjectName{"items", "clash", "again", "missing"},
 	}
