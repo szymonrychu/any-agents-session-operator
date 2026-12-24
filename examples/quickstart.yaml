@@ -1,31 +1,24 @@
 # The least that answers a prompt. Set the wrapper image, then apply in a Session namespace.
 # The Claude token stays in the Secret claude-token of that namespace: only the sidecar reads it.
+# The operator makes the pool's access token in the Secret quickstart-token.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata:
+  name: claude
+spec:
+  subscription:
+    secretKeyRef: {name: claude-token, key: token}
+---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata:
   name: quickstart
 spec:
+  authRef: claude
   harness:
     image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0
-  envs:
-    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
-  egressRefs: [anthropic]
   # How often in a row a Session is continued after a crash before a turn completed.
   # maxCrashRestarts: 3
----
-apiVersion: any-agents.io/v1alpha1
-kind: AgentHttpEgress
-metadata:
-  name: anthropic
-spec:
-  rules:
-    - host: api.anthropic.com
-      methods: [POST]
-      paths: ["/v1/messages", "/v1/messages/*"]
-      inject:
-        name: Authorization
-        prefix: "Bearer "
-        secretKeyRef: {name: claude-token, key: CLAUDE_CODE_OAUTH_TOKEN}
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool
@@ -34,4 +27,3 @@ metadata:
 spec:
   agentRef: quickstart
   maxSessions: 1
-  accessTokenSecretRef: {name: quickstart-pool-token, key: token}
