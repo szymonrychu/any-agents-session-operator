@@ -215,13 +215,18 @@ limit, so check the [memory](#memory) of the controller.
 | controller | 128 MiB + 16 MiB per running session: 10 sessions `288Mi`, 25 `528Mi`, 50 `928Mi`, 100 `1728Mi` | `512Mi`, 24 sessions | `controller.resources.limits.memory` |
 | API, each copy | does not grow with running sessions: 20 MiB idle. Grows with Session objects (30 MiB with 2000), refused requests in a flood (60 MiB), open event streams (at most 32) and request bodies | `1Gi` | `api.resources.limits.memory` and `api.goMemLimit` |
 | MCP gateway, each copy | does not grow with running sessions: 25 MiB idle, 30 MiB with 2000 Session objects. Grows with the messages it works on, up to 352 MiB | `1Gi` | `mcpGateway.resources.limits.memory` |
-| webhook, each copy | grows with the events it works on, 32 MiB of bodies at once: parsed, dense JSON such as `[{},{}]` or `[0,0]` takes about 45 times its size, up to 1.35 GiB measured. With `1Gi` one request of 25 MB ran it out of memory | `2Gi` | `webhook.resources.limits.memory` |
+| webhook, each copy | grows with the events it works on: parsed, dense JSON such as `[{},{}]` or `[0,0]` takes about 45 times its size. Floods of large events, one after the other into one copy, took up to 2.4 GiB (2.6 GiB with the page cache). With `1Gi` one request of 25 MB ran it out of memory | `3Gi` | `webhook.resources.limits.memory` |
 | session pod, agent container | what Claude Code and its tools need | `4Gi` (request `1Gi`) | `spec.harness.resources` of the `Agent` |
 | session pod, proxy container | the sidecar with the tokens | `256Mi` (request `96Mi`) | `spec.proxy.resources` of the `Agent` |
 
 - The figure of the controller is for the time when object storage fails: every session then
   holds its unarchived events. While it works, 50 sessions took under 100 MiB. It was measured
   with up to 50 sessions; 100 is the same sum, not a measurement.
+- A webhook copy takes in up to 128 MiB of bodies at once and parses and stores 32 MiB of them at
+  a time. A body waits up to 5 s for room in each, then it is answered 503 and the sender has to
+  send it again: GitHub does not repeat a delivery by itself. A sender without a login that keeps
+  really sending more than a copy takes in can make real events fail with 503. With a limit below
+  `3Gi` a flood of large events can get a copy killed.
 - `GOMEMLIMIT` of the controller, the gateway and the webhook follows their limit by itself. That of the API
   does not: raise `api.goMemLimit` with its limit.
 - The controller spools transcripts in `controller.tmpSizeLimit`: it has to fit the running
