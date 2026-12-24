@@ -455,6 +455,13 @@ func (q *Postgres) Unread(ctx context.Context, s SessionRef) (n int, err error) 
 	return n, err
 }
 
+// lockSession locks the Session of an item. It comes before any change of the item: that is the
+// order of EnqueueSession and Forget.
+func lockSession(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT FROM sessions WHERE id = (SELECT session FROM items WHERE id = $1) FOR UPDATE`, itemID)
+	return err
+}
+
 // endItem ends the Session of a removed item. One whose object was never seen is forgotten
 // too, as nothing else would do it.
 func endItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, reason string) error {
