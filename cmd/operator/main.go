@@ -74,6 +74,7 @@ func runController(args []string) error {
 	selector := flags.String("operator-labels", "app.kubernetes.io/name=any-agents-session-operator",
 		"labels of the operator's pods; only they may reach session pods")
 	gatewayService := flags.String("mcp-gateway", "", "<service>:<port> of the MCP gateway in the operator's namespace")
+	chatService := flags.String("chat", "", "<service>:<port> of the chat port in the operator's namespace; empty: the chat is off")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to manage; empty manages all")
 	startTimeout := flags.Duration("start-timeout", 10*time.Minute, "a run not Running by then fails, 0 waits for ever")
 	workers := flags.Int("workers", 4, "Sessions cleaned up at once")
@@ -99,7 +100,11 @@ func runController(args []string) error {
 	if err != nil || len(operatorLabels) == 0 {
 		return fmt.Errorf("operator-labels: want key=value pairs, got %q", *selector)
 	}
-	gateway, err := mcpGateway(*gatewayService, os.Getenv("MCP_GATEWAY_KEY"))
+	gateway, err := mcpGateway("mcp-gateway", *gatewayService, os.Getenv("MCP_GATEWAY_KEY"))
+	if err != nil {
+		return err
+	}
+	chat, err := mcpGateway("chat", *chatService, os.Getenv("MCP_GATEWAY_KEY"))
 	if err != nil {
 		return err
 	}
@@ -152,7 +157,7 @@ func runController(args []string) error {
 		worker.Setup(mgr, worker.Options{
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{},
 			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
-			Gateway: gateway, GVisorImage: *gvisorImage,
+			Gateway: gateway, Chat: chat, GVisorImage: *gvisorImage,
 			Namespaces: namespaces, StartTimeout: *startTimeout,
 			Workers: *workers, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
@@ -168,15 +173,15 @@ func runController(args []string) error {
 	return runManager(ctx, mgr, lock)
 }
 
-// mcpGateway is where runs reach the MCP servers; without a Service none can.
-func mcpGateway(service, key string) (render.Gateway, error) {
+// mcpGateway is a Service that runs reach with their key, named by the flag; without one none can.
+func mcpGateway(flagName, service, key string) (render.Gateway, error) {
 	if service == "" {
 		return render.Gateway{}, nil
 	}
 	name, port, err := net.SplitHostPort(service)
 	number, perr := strconv.ParseUint(port, 10, 16)
 	if err != nil || perr != nil || name == "" || number == 0 {
-		return render.Gateway{}, fmt.Errorf("mcp-gateway: want <service>:<port>, got %q", service)
+		return render.Gateway{}, fmt.Errorf("%s: want <service>:<port>, got %q", flagName, service)
 	}
 	if len(key) < mcpkey.MinSecretLen {
 		return render.Gateway{}, fmt.Errorf("MCP_GATEWAY_KEY: want at least %d characters", mcpkey.MinSecretLen)

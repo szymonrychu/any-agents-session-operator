@@ -104,6 +104,8 @@ type SessionReconciler struct {
 	SessionPullSecret string
 	// Gateway serves the MCP servers of the Agents.
 	Gateway render.Gateway
+	// Chat is the chat port of the API; empty: the chat is off.
+	Chat render.Gateway
 	// Wake, when set, reconciles the Session of each event; a Dispatcher uses it after it
 	// assigned a slot to a waiting one or saw that its Session ended.
 	Wake <-chan event.GenericEvent
@@ -939,6 +941,7 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage, PullSecret: r.SessionPullSecret,
 		GVisorImage: r.GVisorImage,
 		Gateway:     r.Gateway,
+		Chat:        r.Chat,
 	}
 	get := func(name v1alpha1.ObjectName, o client.Object) error {
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(name)}, o)
@@ -963,6 +966,12 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 			return in, err
 		}
 		in.MCPServers = append(in.MCPServers, o)
+	}
+	// Only that they are there: the chat port reads them itself.
+	for _, ref := range s.Spec.ChatRefs {
+		if err := get(ref.Name, &v1alpha1.AgentsChat{}); err != nil {
+			return in, err
+		}
 	}
 	for _, name := range in.Agent.Spec.EgressRefs {
 		o := &v1alpha1.AgentHttpEgress{}

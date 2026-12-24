@@ -814,3 +814,63 @@ func TestTheNameSessionIsTaken(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestARunWithARoom(t *testing.T) {
+	const chatHost = "aaso-chat.aaso-system.svc.cluster.local"
+	chat := render.Gateway{Service: "aaso-chat", Port: 8070, Key: []byte(gatewayKey)}
+	rooms := []v1alpha1.ChatRef{{Name: "feature"}}
+	call := map[string]any{"host": chatHost, "methods": []string{"POST"}, "paths": []string{"/v1/chat/*"}, "ports": []int{8070}}
+	// opened are the rules of a host: what the sidecar lets through and where it puts the key.
+	opened := func(out render.Objects, host string) (allowed, keyed []string) {
+		t.Helper()
+		of := func(rules []map[string]any) []string {
+			return canon(slices.DeleteFunc(slices.Clone(rules), func(r map[string]any) bool { return r["host"] != host }))
+		}
+		iron := parseIron(t, out.ProxyConfig.Data["iron.yaml"])
+		var injected []map[string]any
+		for _, s := range iron.Transforms[1].Config.Secrets {
+			injected = append(injected, s.Rules...)
+		}
+		return of(iron.Transforms[0].Config.Rules), of(injected)
+	}
+
+	in := goldenInput()
+	in.MCPServers, in.Chat, in.Session.Spec.ChatRefs = nil, chat, rooms
+	out := mustRender(t, in)
+	spec := out.Job.Spec.Template.Spec
+	mounted := func(c corev1.Container) bool {
+		return strings.Contains(strings.Join(mounts(spec, c), ";"), "secret "+out.KeySecret.Name+" ")
+	}
+	if out.KeySecret == nil || !mounted(spec.InitContainers[0]) || mounted(spec.Containers[0]) {
+		t.Fatal("the key is not mounted into the sidecar alone")
+	}
+	allowed, keyed := opened(out, chatHost)
+	same(t, "allowed", allowed, canon([]map[string]any{{"host": chatHost, "methods": []string{"CONNECT"}, "ports": []int{8070}}, call}))
+	same(t, "keyed", keyed, canon([]map[string]any{call}))
+	policy, _ := json.Marshal(out.Policy.Object["spec"].(map[string]any)["egress"])
+	want := `{"toEndpoints":[{"matchLabels":{"app.kubernetes.io/component":"api","app.kubernetes.io/name":"any-agents-session-operator",` +
+		`"k8s:io.kubernetes.pod.namespace":"aaso-system"}}],"toPorts":[{"ports":[{"port":"8070","protocol":"TCP"}]}]}`
+	if !strings.Contains(string(policy), want) || strings.Contains(string(policy), "mcp-gateway") {
+		t.Errorf("egress: %s", policy)
+	}
+	same(t, "env", env(spec.Containers[0], "WRAPPER_CHAT_URL"),
+		map[string]string{"WRAPPER_CHAT_URL": "http://" + chatHost + ":8070/v1/chat/"})
+
+	in = goldenInput()
+	in.Chat, in.Session.Spec.ChatRefs = chat, rooms
+	out = mustRender(t, in)
+	_, keyed = opened(out, chatHost)
+	_, gatewayKeyed := opened(out, "aaso-mcp-gateway.aaso-system.svc.cluster.local")
+	secrets := parseIron(t, out.ProxyConfig.Data["iron.yaml"]).Transforms[1].Config.Secrets
+	got := injections(t, parseIron(t, out.ProxyConfig.Data["iron.yaml"]), out.Job.Spec.Template.Spec)
+	if len(keyed) != 1 || len(gatewayKeyed) != 1 || got[out.KeySecret.Name+"/key"] == nil || len(got) != len(secrets) {
+		t.Errorf("one key, both destinations: %v %v %v", keyed, gatewayKeyed, got)
+	}
+
+	// Without rooms the key of a run with MCP servers opens no way to the chat.
+	in = goldenInput()
+	in.Chat = chat
+	if all := whole(t, mustRender(t, in)); strings.Contains(all, "aaso-chat") || strings.Contains(all, "WRAPPER_CHAT_URL") {
+		t.Error(all)
+	}
+}
