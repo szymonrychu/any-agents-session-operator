@@ -71,9 +71,10 @@ s3:
 # Empty keeps the binary's default.
 controller:
   replicas: 1
-  # The emptyDir at /tmp, where transcripts (up to 256Mi each) are spooled while they are saved:
-  # room for 8 of the largest. It counts against the pod's ephemeral storage on the node, and a
-  # pod that exceeds it is evicted.
+  # The emptyDir at /tmp, where transcripts (up to 256Mi each) are spooled while they are saved.
+  # It has to fit the running sessions times the size of their transcripts: while object storage
+  # fails, each keeps one. 2Gi is room for 8 of the largest. It counts against the pod's ephemeral
+  # storage on the node, and a pod that exceeds it is evicted.
   tmpSizeLimit: 2Gi
   workers: ""
   startTimeout: ""
@@ -85,7 +86,8 @@ controller:
   extraArgs: []
   resources:
     requests: {cpu: 25m, memory: 64Mi}
-    # About 25 MiB per running session.
+    # 128Mi and 16Mi per running session, enough while object storage fails: 512Mi is 24
+    # sessions. GOMEMLIMIT follows it. See "Memory" in the README.
     limits: {memory: 512Mi}
 
 api:
