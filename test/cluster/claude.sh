@@ -52,6 +52,18 @@ answer() {
     curl -sS --noproxy '*' -H "Authorization: $auth" -H 'Content-Type: application/json' -d @- "$url" >/dev/null
 }
 
+# report says what a case found and holds the turn, so that the pod stays, until a message.
+report() {
+  say "report $1"
+  queued
+  answer "done"
+}
+# Whether a TCP connection opens; a refused one, a timeout and an unknown name are blocked.
+tcp() { # host port
+  timeout 6 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
+  case $? in 0) echo open ;; 1 | 124) echo blocked ;; *) echo broken ;; esac
+}
+
 prompt
 # shellcheck source=/dev/null
 . "/aaso-test/case-${line%% *}.sh"
