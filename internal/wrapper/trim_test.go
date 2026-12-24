@@ -33,7 +33,8 @@ func TestWholeLinesKeepsItsTime(t *testing.T) {
 	if got, err := wholeLines(huge); err == nil {
 		t.Fatalf("a huge one = %d", got)
 	}
-	if took := time.Since(at); took > 3*time.Second {
+	// A busy machine needs seconds for 256 MiB; reading all 200 GiB would take far more than a minute.
+	if took := time.Since(at); took > time.Minute {
 		t.Fatalf("took %v", took)
 	}
 }
