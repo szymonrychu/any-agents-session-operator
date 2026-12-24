@@ -158,6 +158,9 @@ type storedEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// runPrefix begins the names of the chunks of one run.
+func runPrefix(run int) string { return fmt.Sprintf("%s%010d-", eventsDir, run) }
+
 func chunkName(run int, first, last int64) string {
 	return fmt.Sprintf("%s%010d-%019d-%019d.jsonl", eventsDir, run, first, last)
 }
@@ -207,11 +210,10 @@ func (a *S3) LastSeq(ctx context.Context, k SessionKey, run int) (seq, size int6
 	if err := k.valid(); err != nil {
 		return 0, 0, err
 	}
-	chunks, err := a.list(ctx, a.dir(k)+eventsDir+fmt.Sprintf("%010d-", run), "")
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, c := range chunks {
+	for c, err := range a.objects(ctx, a.dir(k)+runPrefix(run), "") {
+		if err != nil {
+			return 0, 0, err
+		}
 		_, _, last, err := parseChunk(c.Key)
 		if err != nil {
 			return 0, 0, err
@@ -239,23 +241,33 @@ func (a *S3) PutSubagents(ctx context.Context, k SessionKey, run int, r io.Reade
 	return nil
 }
 
-// list returns the objects under prefix whose key sorts after after.
-func (a *S3) list(ctx context.Context, prefix, after string) ([]minio.ObjectInfo, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var out []minio.ObjectInfo
-	for o := range a.s3.ListObjects(ctx, a.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, StartAfter: after}) {
-		if o.Err != nil {
-			return nil, fmt.Errorf("archive: list: %w", o.Err)
+// objects yields the objects under prefix whose key sorts after after. It asks for the next
+// page of the listing only when it is read.
+func (a *S3) objects(ctx context.Context, prefix, after string) iter.Seq2[minio.ObjectInfo, error] {
+	return func(yield func(minio.ObjectInfo, error) bool) {
+		for o := range a.s3.ListObjectsIter(ctx, a.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, StartAfter: after}) {
+			if o.Err != nil {
+				yield(minio.ObjectInfo{}, fmt.Errorf("archive: list: %w", o.Err))
+				return
+			}
+			if !yield(o, nil) {
+				return
+			}
 		}
-		out = append(out, o)
+		// A canceled listing just ends.
+		if err := ctx.Err(); err != nil {
+			yield(minio.ObjectInfo{}, err)
+		}
 	}
-	return out, ctx.Err()
 }
 
 func (a *S3) readChunk(ctx context.Context, key string, run int, after Cursor, into []Event) ([]Event, error) {
 	body, _, _, err := a.core().GetObject(ctx, a.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
+		// Erased since it was listed.
+		if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("archive: get events: %w", err)
 	}
 	defer func() { _ = body.Close() }()
@@ -273,6 +285,15 @@ func (a *S3) readChunk(ctx context.Context, key string, run int, after Cursor, i
 }
 
 func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[Event, error] {
+	return a.read(ctx, k, eventsDir, after)
+}
+
+func (a *S3) RunEvents(ctx context.Context, k SessionKey, run int, after int64) iter.Seq2[Event, error] {
+	return a.read(ctx, k, runPrefix(run), Cursor{Run: run, Seq: after})
+}
+
+// read yields the events after the cursor of the chunks under prefix.
+func (a *S3) read(ctx context.Context, k SessionKey, prefix string, after Cursor) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if err := k.valid(); err != nil {
 			yield(Event{}, err)
@@ -280,11 +301,6 @@ func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[E
 		}
 		// A chunk with events past the cursor begins less than MaxChunkEvents before it.
 		from := fmt.Sprintf("%s%s%010d-%019d", a.dir(k), eventsDir, after.Run, max(0, after.Seq-MaxChunkEvents))
-		chunks, err := a.list(ctx, a.dir(k)+eventsDir, from)
-		if err != nil {
-			yield(Event{}, err)
-			return
-		}
 		// held are events of one run that a later chunk may still precede.
 		var held []Event
 		current := 0
@@ -299,7 +315,11 @@ func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[E
 		}
 		all := func(Event) bool { return true }
 		// The listing is sorted, so chunks come by run, then first seq.
-		for _, c := range chunks {
+		for c, err := range a.objects(ctx, a.dir(k)+prefix, from) {
+			if err != nil {
+				yield(Event{}, err)
+				return
+			}
 			run, first, last, err := parseChunk(c.Key)
 			if err != nil {
 				yield(Event{}, err)
@@ -327,7 +347,7 @@ func (a *S3) Events(ctx context.Context, k SessionKey, after Cursor) iter.Seq2[E
 	}
 }
 
-func (a *S3) Delete(ctx context.Context, k SessionKey) error {
+func (a *S3) Delete(ctx context.Context, k SessionKey, keep ...int) error {
 	if err := k.valid(); err != nil {
 		return err
 	}
@@ -340,9 +360,32 @@ func (a *S3) Delete(ctx context.Context, k SessionKey) error {
 			return fmt.Errorf("archive: delete upload: %w", err)
 		}
 	}
-	found, err := a.list(ctx, a.dir(k), "")
-	if err != nil {
+	return a.remove(ctx, a.dir(k), func(key string) bool {
+		if !strings.HasPrefix(key, a.dir(k)+eventsDir) {
+			return false
+		}
+		run, _, _, err := parseChunk(key)
+		return err == nil && slices.Contains(keep, run)
+	})
+}
+
+func (a *S3) DeleteRun(ctx context.Context, k SessionKey, run int) error {
+	if err := k.valid(); err != nil {
 		return err
+	}
+	return a.remove(ctx, a.dir(k)+runPrefix(run), func(string) bool { return false })
+}
+
+// remove deletes the objects under prefix that keep does not name.
+func (a *S3) remove(ctx context.Context, prefix string, keep func(key string) bool) error {
+	var found []minio.ObjectInfo
+	for o, err := range a.objects(ctx, prefix, "") {
+		if err != nil {
+			return err
+		}
+		if !keep(o.Key) {
+			found = append(found, o)
+		}
 	}
 	objects := make(chan minio.ObjectInfo, len(found))
 	for _, o := range found {

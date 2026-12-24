@@ -10,6 +10,7 @@ import (
 	"io"
 	"iter"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -158,7 +159,30 @@ func (m *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 	}
 }
 
-func (m *memory) Delete(context.Context, archive.SessionKey) error { return nil }
+func (m *memory) RunEvents(ctx context.Context, k archive.SessionKey, run int, after int64) iter.Seq2[archive.Event, error] {
+	return func(yield func(archive.Event, error) bool) {
+		for e, err := range m.Events(ctx, k, archive.Cursor{Run: run, Seq: after}) {
+			if e.Run != run || !yield(e, err) {
+				return
+			}
+		}
+	}
+}
+
+func (m *memory) Delete(_ context.Context, k archive.SessionKey, keep ...int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.transcripts, k)
+	maps.DeleteFunc(m.events[k], func(c archive.Cursor, _ json.RawMessage) bool { return !slices.Contains(keep, c.Run) })
+	return nil
+}
+
+func (m *memory) DeleteRun(_ context.Context, k archive.SessionKey, run int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	maps.DeleteFunc(m.events[k], func(c archive.Cursor, _ json.RawMessage) bool { return c.Run == run })
+	return nil
+}
 
 func data(n int64) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"agent.message"}`, n))

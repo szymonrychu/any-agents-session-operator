@@ -209,6 +209,16 @@ func (a *memory) Events(_ context.Context, k archive.SessionKey, after archive.C
 	}
 }
 
+func (a *memory) RunEvents(ctx context.Context, k archive.SessionKey, run int, after int64) iter.Seq2[archive.Event, error] {
+	return func(yield func(archive.Event, error) bool) {
+		for e, err := range a.Events(ctx, k, archive.Cursor{Run: run, Seq: after}) {
+			if e.Run != run || !yield(e, err) {
+				return
+			}
+		}
+	}
+}
+
 func (a *memory) LastSeq(_ context.Context, k archive.SessionKey, run int) (seq, size int64, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -232,11 +242,25 @@ func (a *memory) PutSubagents(_ context.Context, k archive.SessionKey, _ int, r 
 	return nil
 }
 
-func (a *memory) Delete(_ context.Context, k archive.SessionKey) error {
+func (a *memory) Delete(_ context.Context, k archive.SessionKey, keep ...int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.transcripts, k)
-	delete(a.events, k)
+	delete(a.subagents, k.Name)
+	a.events[k] = slices.DeleteFunc(slices.Clone(a.events[k]), func(e archive.Event) bool { return !slices.Contains(keep, e.Run) })
+	if len(a.events[k]) == 0 {
+		delete(a.events, k)
+	}
+	return nil
+}
+
+func (a *memory) DeleteRun(_ context.Context, k archive.SessionKey, run int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.events[k] = slices.DeleteFunc(slices.Clone(a.events[k]), func(e archive.Event) bool { return e.Run == run })
+	if len(a.events[k]) == 0 {
+		delete(a.events, k)
+	}
 	return nil
 }
 
