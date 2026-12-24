@@ -42,6 +42,12 @@ rules:
     resources: [sessions/status]
     verbs: [patch, update]
   - apiGroups: [any-agents.io]
+    resources: [schedules]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [schedules/status]
+    verbs: [update]
+  - apiGroups: [any-agents.io]
     resources: [sessions]
     verbs: [create, delete, get, list, update, watch]
   - apiGroups: [batch]
@@ -86,8 +92,31 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]
+{{- if $.Values.webhook.enabled }}
+---
+# It reads the Secrets a Webhook names, so it can read every one of the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-webhook
+  namespace: {{ . }}
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [any-agents.io]
+    resources: [sessionpools, webhooks]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [webhooks/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+{{- end }}
 {{- $ns := . }}
-{{- range list "controller" "api" "mcp-gateway" }}
+{{- $bound := list "controller" "api" "mcp-gateway" }}
+{{- if $.Values.webhook.enabled }}{{ $bound = append $bound "webhook" }}{{ end }}
+{{- range $bound }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -162,3 +191,6 @@ roleRef:
 subjects:
   - {kind: ServiceAccount, name: {{ $full }}-controller, namespace: {{ .Release.Namespace }}}
   - {kind: ServiceAccount, name: {{ $full }}-mcp-gateway, namespace: {{ .Release.Namespace }}}
+  {{- if .Values.webhook.enabled }}
+  - {kind: ServiceAccount, name: {{ $full }}-webhook, namespace: {{ .Release.Namespace }}}
+  {{- end }}
