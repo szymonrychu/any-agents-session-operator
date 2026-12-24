@@ -27,12 +27,6 @@ namespaces: []
 # in-cluster servers there, and the controller may get Services there for egress rules.
 serviceNamespaces: []
 
-# SessionPool access tokens; the API may get exactly these Secrets. Either
-#   - {namespace: team-a, name: pool-token, value: "..."}      made with the key "token"
-#   - {namespace: team-a, secretFrom: {name: s, value: k}}     existing
-# The pool's accessTokenSecretRef names the same Secret and key.
-poolTokens: []
-
 # The admin token (secretFrom: a Secret of the release namespace). Required.
 adminToken:
   value: ""

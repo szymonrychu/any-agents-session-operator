@@ -8,8 +8,7 @@ umask 077
 die() { echo "make-secrets: $*" >&2; exit 1; }
 usage() {
   cat >&2 <<'USAGE'
-usage: make-secrets.sh [--pool NAMESPACE/SECRET]... [--pull-secret-from NAMESPACE/SECRET] [--force]
-  --pool              a new access token for the SessionPool token Secret (repeatable)
+usage: make-secrets.sh [--pull-secret-from NAMESPACE/SECRET] [--force]
   --pull-secret-from  copy the .dockerconfigjson of an existing Secret
   --force             replace an existing secrets.yaml (all tokens in it are new)
 USAGE
@@ -18,12 +17,10 @@ USAGE
 ref() { [[ "$1" =~ ^[a-z0-9.-]+/[a-z0-9.-]+$ ]] || die "want NAMESPACE/SECRET, got '$1'"; }
 token() { openssl rand -hex 32 | tr -d '\n'; }
 
-pools=()
 pull=""
 force=0
 while [ $# -gt 0 ]; do
   case "$1" in
-  --pool) [ $# -ge 2 ] || usage; ref "$2"; pools+=("$2"); shift 2 ;;
   --pull-secret-from) [ $# -ge 2 ] || usage; ref "$2"; pull="$2"; shift 2 ;;
   --force) force=1; shift ;;
   *) usage ;;
@@ -43,14 +40,6 @@ trap 'rm -f "$tmp"' EXIT
   printf '"\nmcpGatewayKey:\n  value: "'
   token
   printf '"\n'
-  if [ ${#pools[@]} -gt 0 ]; then
-    printf 'poolTokens:\n'
-    for p in "${pools[@]}"; do
-      printf '  - namespace: %s\n    name: %s\n    value: "' "${p%/*}" "${p#*/}"
-      token
-      printf '"\n'
-    done
-  fi
   if [ -n "$pull" ]; then
     printf 'imagePullSecret:\n  value: |\n'
     kubectl -n "${pull%/*}" get secret "${pull#*/}" -o 'go-template={{index .data ".dockerconfigjson" | base64decode}}' |

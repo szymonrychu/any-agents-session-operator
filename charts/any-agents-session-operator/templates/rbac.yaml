@@ -5,6 +5,7 @@
 # express "only those it created": delete covers every Secret of the namespace and answers with
 # the deleted object, and whoever may create Jobs can mount any Secret of the namespace into
 # one. Do not put the operator into a namespace whose Secrets it must not destroy or mount.
+# The API has no right on Secrets.
 {{- $full := include "aaso.fullname" . }}
 {{- range .Values.namespaces }}
 ---
@@ -32,10 +33,10 @@ rules:
     resources: [services]
     verbs: [get]
   - apiGroups: [any-agents.io]
-    resources: [agenthttpegresses, agentmcpservers, agentmcpservertooloverrides, agents, sessionpools]
+    resources: [agentauths, agenthttpegresses, agentmcpservers, agentmcpservertooloverrides, agents, sessionpools]
     verbs: [get, list, watch]
   - apiGroups: [any-agents.io]
-    resources: [agenthttpegresses/status, agentmcpservers/status, agents/status, sessionpools/status, sessions/finalizers]
+    resources: [agentauths/status, agenthttpegresses/status, agentmcpservers/status, agents/status, sessionpools/status, sessions/finalizers]
     verbs: [update]
   - apiGroups: [any-agents.io]
     resources: [sessions/status]
@@ -64,14 +65,6 @@ rules:
   - apiGroups: [any-agents.io]
     resources: [sessions]
     verbs: [get, list, watch, patch, delete]
-  {{- with index (include "aaso.poolTokens" $ | fromJson) . }}
-  {{- $names := list }}
-  {{- range . }}{{ $names = append $names .name }}{{ end }}
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: {{ toJson $names }}
-    verbs: [get]
-  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
