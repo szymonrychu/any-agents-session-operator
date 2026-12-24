@@ -412,33 +412,149 @@ func TestClearChangesTheSessionID(t *testing.T) {
 	}
 }
 
-func TestIdleExitNeverLosesARacingMessage(t *testing.T) {
-	const idle = 700 * time.Millisecond
-	g := newRig(t, "", func(c *Config) { c.IdleTimeout, c.StopGrace = idle, 3*time.Second })
-	ev := g.events("")
-	g.start("")
-	ev.wait(t, "ready", typed("session.started"))
-	accepted := 0
-	for i := 0; ; i++ {
-		time.Sleep(idle - 60*time.Millisecond + time.Duration(i%3)*60*time.Millisecond)
-		code, out := g.message(fmt.Sprint("m", i), fmt.Sprint("ping ", i))
-		if code == 409 {
-			if out["error"] != "exiting" {
-				t.Fatalf("409 = %v", out)
+func (g *rig) idleMS() float64 {
+	g.t.Helper()
+	_, out := g.do("GET", "/v1/state", "")
+	n, ok := out["idle_ms"].(float64)
+	if !ok {
+		g.t.Fatalf("no idle_ms in %v", out)
+	}
+	return n
+}
+
+// waitIdle waits until nothing has run for a moment.
+func (g *rig) waitIdle() {
+	g.t.Helper()
+	for deadline := time.Now().Add(time.Minute); g.idleMS() < 100; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			g.t.Fatal("never idle")
+		}
+	}
+}
+
+func (g *rig) closeRun() (int, any) {
+	g.t.Helper()
+	code, out := g.do("POST", "/v1/close", "")
+	return code, out["error"]
+}
+
+// closeWhenIdle closes as the operator does: it asks again while something runs.
+func (g *rig) closeWhenIdle() {
+	g.t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		code, why := g.closeRun()
+		if code == 202 {
+			return
+		}
+		if why != "busy" || time.Now().After(deadline) {
+			g.t.Fatalf("close = %d %v", code, why)
+		}
+	}
+}
+
+func TestCloseAgainstAMessage(t *testing.T) {
+	var g *rig
+	var ev *stream
+	for i := range 50 {
+		if g == nil {
+			g = newRig(t, "")
+			ev = g.events("")
+			g.start("")
+		}
+		g.waitIdle()
+		id, text := fmt.Sprint("m", i), fmt.Sprint("ping ", i)
+		// Each side gets a head start in a third of the rounds.
+		head := time.Duration(i%3-1) * 5 * time.Millisecond
+		var code int
+		var out map[string]any
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			time.Sleep(head)
+			code, out = g.message(id, text)
+		}()
+		time.Sleep(-head)
+		closeCode, why := g.closeRun()
+		<-done
+		switch {
+		case code == 202 && closeCode == 409 && why == "busy":
+			ev.wait(t, "reply", textIs("echo: "+text))
+		case code == 409 && out["error"] == "exiting" && closeCode == 202:
+			if slices.ContainsFunc(g.turns(), func(p string) bool { return strings.Contains(p, text) }) {
+				t.Fatalf("round %d: the refused message ran", i)
 			}
-			break
+			g = nil
+		default:
+			t.Fatalf("round %d: message %d %v, close %d %v", i, code, out, closeCode, why)
 		}
-		if code != 202 || i > 40 {
-			t.Fatalf("message %d = %d %v", i, code, out)
+	}
+}
+
+func TestCloseIsRefused(t *testing.T) {
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]},
+		{"match": "^bg", "steps": [{"tool": "Bash", "background": 1.5}, {"text": "launched"}]}]}`)
+	ev := g.events("")
+	refused := func(when, want string) {
+		t.Helper()
+		if code, why := g.closeRun(); code != 409 || why != want {
+			t.Fatalf("close %s = %d %v", when, code, why)
 		}
-		accepted++
-		ev.wait(t, "reply", textIs(fmt.Sprint("echo: ping ", i)))
 	}
-	if code := g.exitCode(); code != 0 {
-		t.Fatalf("exit code = %d", code)
+	refused("before the start", "not_started")
+	g.do("POST", "/v1/start", `{}`)
+	refused("while claude boots", "busy")
+	g.ready()
+	g.waitIdle()
+	g.message("m1", "slow one")
+	refused("in a turn", "busy")
+	ev.wait(t, "the reply", textIs("slow done"))
+	g.waitIdle()
+	g.message("m2", "bg please")
+	ev.wait(t, "launched", textIs("launched"))
+	time.Sleep(500 * time.Millisecond)
+	refused("with background work", "busy")
+	g.closeWhenIdle()
+	if code, why := g.closeRun(); code != 202 {
+		t.Fatalf("closed twice = %d %v", code, why)
 	}
-	if n := len(g.fakeLog("turn")); n != accepted {
-		t.Fatalf("claude ran %d turns, %d accepted", n, accepted)
+	ended(t, g, ev, "idle_timeout", 0)
+}
+
+func TestIdleTime(t *testing.T) {
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]},
+		{"match": "^bg", "steps": [{"tool": "Bash", "background": 1.5}, {"text": "launched"}]}]}`)
+	ev := g.events("")
+	g.start("slow one")
+	if n := g.idleMS(); n != 0 {
+		t.Fatalf("idle_ms in a turn = %v", n)
+	}
+	ev.wait(t, "the reply", textIs("slow done"))
+	g.waitIdle()
+	g.message("m1", "bg please")
+	ev.wait(t, "launched", textIs("launched"))
+	time.Sleep(500 * time.Millisecond)
+	if n := g.idleMS(); n != 0 {
+		t.Fatalf("idle_ms with background work = %v", n)
+	}
+	ev.wait(t, "the task reported back", func(e sse) bool { return e.Type == "turn.started" && e.Data["source"] == "self" })
+	g.waitIdle()
+	time.Sleep(time.Second)
+	before := g.idleMS()
+	if before < 1000 {
+		t.Fatalf("idle_ms a second later = %v", before)
+	}
+	_, state := g.do("GET", "/v1/state", "")
+	dir := filepath.Join(g.config, "projects", projectDir, state["claude_session_id"].(string), "subagents")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := json.Marshal(says("s1", "from a subagent"))
+	if err := os.WriteFile(filepath.Join(dir, "agent-a.jsonl"), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev.wait(t, "the subagent's event", textIs("from a subagent"))
+	if n := g.idleMS(); n < before {
+		t.Fatalf("idle_ms after a subagent's event = %v, before %v", n, before)
 	}
 }
 
@@ -459,21 +575,22 @@ func ended(t *testing.T, g *rig, ev *stream, reason string, code int) {
 
 func TestAStartThatNeverComes(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
-		c.IdleTimeout, c.StartTimeout = 50*time.Millisecond, 700*time.Millisecond
+		c.StartTimeout = 700 * time.Millisecond
 	})
 	at, ev := time.Now(), g.events("")
 	ended(t, g, ev, "start_timeout", ExitNeverStarted)
 	if time.Since(at) < 700*time.Millisecond {
-		t.Error("the idle timeout ended the wait for the start")
+		t.Error("the wait for the start was cut short")
 	}
 }
 
-func TestIdleExitAfterATurn(t *testing.T) {
-	g := newRig(t, slowTurn, func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
+func TestCloseAfterATurn(t *testing.T) {
+	g := newRig(t, slowTurn)
 	ev := g.events("")
 	g.start("slow one")
+	ev.wait(t, "completed", typed("turn.completed"))
+	g.closeWhenIdle()
 	ended(t, g, ev, "idle_timeout", 0)
-	ev.wait(t, "the turn outlived the timeout", typed("turn.completed"))
 }
 
 func TestExitTellsWhatWasCutShort(t *testing.T) {
@@ -710,8 +827,7 @@ func TestPromptHoldingStaleTextIsBlockedAndTypedAgain(t *testing.T) {
 }
 
 func TestAPIErrorFailsTheTurnAndLeavesTheSessionIdle(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "boom", "steps": [{"api_error": "API Error: 400 nope"}]}]}`,
-		func(c *Config) { c.IdleTimeout = 2 * time.Second })
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "boom", "steps": [{"api_error": "API Error: 400 nope"}]}]}`)
 	ev := g.events("")
 	g.start("boom")
 	failed := ev.wait(t, "failed", typed("turn.failed"))
@@ -721,6 +837,7 @@ func TestAPIErrorFailsTheTurnAndLeavesTheSessionIdle(t *testing.T) {
 	if _, out := g.do("GET", "/v1/state", ""); out["state"] != "idle" {
 		t.Fatalf("state = %v", out)
 	}
+	g.closeWhenIdle()
 	if code := g.exitCode(); code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
@@ -744,7 +861,7 @@ func TestExclamationMarkIsNotAShellCommand(t *testing.T) {
 
 func TestTurnMaxIsOffUnlessSet(t *testing.T) {
 	for value, want := range map[string]time.Duration{"": 0, "3h": 3 * time.Hour} {
-		cfg, err := FromEnv([]string{"WRAPPER_PROTOCOL=3", "WRAPPER_TURN_MAX=" + value})
+		cfg, err := FromEnv([]string{"WRAPPER_PROTOCOL=4", "WRAPPER_TURN_MAX=" + value})
 		if err != nil || cfg.Timings.TurnMax != want {
 			t.Errorf("WRAPPER_TURN_MAX=%q: %v, %v", value, cfg.Timings.TurnMax, err)
 		}
@@ -761,22 +878,23 @@ func (g *rig) background() float64 {
 }
 
 func TestBackgroundWorkDefersTheIdleExit(t *testing.T) {
-	g := newRig(t, fmt.Sprintf(backgroundTurn, 2.5), func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
+	g := newRig(t, fmt.Sprintf(backgroundTurn, 2.5))
 	ev := g.events("")
 	g.start("bg please")
 	ev.wait(t, "completed", typed("turn.completed"))
-	time.Sleep(time.Second) // longer than the idle timeout
-	if n := g.background(); n != 1 {
-		t.Fatalf("background = %v", n)
+	time.Sleep(time.Second)
+	if n, idle := g.background(), g.idleMS(); n != 1 || idle != 0 {
+		t.Fatalf("background = %v, idle_ms = %v", n, idle)
 	}
 	ev.wait(t, "the task reported back", func(e sse) bool { return e.Type == "turn.started" && e.Data["source"] == "self" })
+	g.closeWhenIdle()
 	if code := g.exitCode(); code != 0 {
 		t.Fatalf("exit code = %d", code)
 	}
 }
 
 func TestBackgroundWorkOfAnInterruptedTurnCounts(t *testing.T) {
-	g := newRig(t, fmt.Sprintf(backgroundTurn, 1), func(c *Config) { c.IdleTimeout = 500 * time.Millisecond })
+	g := newRig(t, fmt.Sprintf(backgroundTurn, 1))
 	ev := g.events("")
 	g.start("stuck")
 	ev.wait(t, "tool", typed("agent.tool_result"))
@@ -784,21 +902,23 @@ func TestBackgroundWorkOfAnInterruptedTurnCounts(t *testing.T) {
 	g.do("POST", "/v1/interrupt", "")
 	ev.wait(t, "interrupted", typed("turn.interrupted"))
 	time.Sleep(time.Second)
-	if n := g.background(); n != 1 {
-		t.Fatalf("background = %v", n)
+	if n, idle := g.background(), g.idleMS(); n != 1 || idle != 0 {
+		t.Fatalf("background = %v, idle_ms = %v", n, idle)
 	}
 }
 
 func TestBackgroundWorkStopsCountingAtItsLimit(t *testing.T) {
-	g := newRig(t, fmt.Sprintf(backgroundTurn, 60), func(c *Config) {
-		c.IdleTimeout, c.BackgroundMax = 300*time.Millisecond, 1500*time.Millisecond
-	})
+	g := newRig(t, fmt.Sprintf(backgroundTurn, 60), func(c *Config) { c.BackgroundMax = 1500 * time.Millisecond })
 	ev := g.events("")
 	at := time.Now()
 	g.start("bg forever")
 	ev.wait(t, "completed", typed("turn.completed"))
-	if code := g.exitCode(); code != 0 || time.Since(at) < 1500*time.Millisecond {
-		t.Fatalf("exit code %d after %v", code, time.Since(at))
+	if idle := g.idleMS(); idle != 0 {
+		t.Fatalf("idle_ms = %v", idle)
+	}
+	g.waitIdle()
+	if time.Since(at) < 1500*time.Millisecond {
+		t.Fatalf("idle after %v", time.Since(at))
 	}
 }
 
@@ -1029,15 +1149,12 @@ func TestEveryStopHookRunsBesideAHangingOne(t *testing.T) {
 func TestStopHooksLearnTheReason(t *testing.T) {
 	for reason, end := range map[string]func(*rig){
 		"signal":       func(g *rig) { g.cancel() },
-		"idle_timeout": func(*rig) {},
+		"idle_timeout": func(g *rig) { g.closeWhenIdle() },
 		"failed":       func(g *rig) { g.message("m1", "die") },
 	} {
 		t.Run(reason, func(t *testing.T) {
 			g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"exit": 3}]}]}`, func(c *Config) {
 				writeHooks(t, c, map[string]string{"stop-00-a": "echo $AASO_STOP_REASON"})
-				if reason == "idle_timeout" {
-					c.IdleTimeout = 500 * time.Millisecond
-				}
 			})
 			ev := g.events("")
 			g.start("")
@@ -1055,10 +1172,11 @@ func TestResumeRunsTheResumeHooksAndIdleExitTheStopHooks(t *testing.T) {
 	var log string
 	g := newRig(t, "", func(c *Config) {
 		log = allHooks(t, c)
-		c.IdleTimeout = 500 * time.Millisecond
 	})
 	g.do("PUT", "/v1/transcript?claude_session_id="+id, "{}\n")
 	g.do("POST", "/v1/start", `{"resume":"`+id+`"}`)
+	g.ready()
+	g.closeWhenIdle()
 	if code := g.exitCode(); code != 0 || !slices.Equal(ran(log), []string{"resume-00-a", "stop-00-a"}) {
 		t.Fatalf("exit %d, ran %v", code, ran(log))
 	}
@@ -1147,13 +1265,13 @@ func TestRunIdentity(t *testing.T) {
 
 func TestRunIDStaysInTheWrapper(t *testing.T) {
 	env := []string{"WRAPPER_RUN_ID=uid/1", "CLAUDE_CONFIG_DIR=/x", "KEEP=1"}
-	for _, other := range [][]string{nil, {"WRAPPER_PROTOCOL=2"}} {
+	for _, other := range [][]string{nil, {"WRAPPER_PROTOCOL=3"}} {
 		if _, err := FromEnv(append(other, env...)); err == nil ||
-			!strings.Contains(err.Error(), "WRAPPER_PROTOCOL") || !strings.Contains(err.Error(), `"3"`) {
+			!strings.Contains(err.Error(), "WRAPPER_PROTOCOL") || !strings.Contains(err.Error(), `"4"`) {
 			t.Errorf("%v: %v", other, err)
 		}
 	}
-	cfg, err := FromEnv(append(env, "WRAPPER_PROTOCOL=3"))
+	cfg, err := FromEnv(append(env, "WRAPPER_PROTOCOL=4"))
 	if err != nil || cfg.RunID != "uid/1" || slices.ContainsFunc(cfg.Env, func(kv string) bool { return strings.HasPrefix(kv, "WRAPPER_") }) {
 		t.Fatalf("%+v %v", cfg, err)
 	}
@@ -1517,10 +1635,11 @@ func TestClosingWaitsForTheHandoverRecord(t *testing.T) {
 func TestIdleEndSkipsTheMessage(t *testing.T) {
 	g := newRig(t, "", func(c *Config) {
 		writeHooks(t, c, map[string]string{"stop-00-a": ""})
-		c.StopMessage, c.IdleTimeout = stopMessage, 500*time.Millisecond
+		c.StopMessage = stopMessage
 	})
 	ev := g.events("")
 	g.start("hi")
+	g.closeWhenIdle()
 	ended(t, g, ev, "idle_timeout", 0)
 	ev.wait(t, "stop hook", hookDone("stop", "a"))
 	wantPrompts(t, g.turns(), "hi")

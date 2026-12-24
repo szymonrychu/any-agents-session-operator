@@ -62,7 +62,7 @@ func TestAnotherRunIsRefused(t *testing.T) {
 
 // An image of another release answers: nothing of it is used.
 func TestAnotherProtocolIsAViolation(t *testing.T) {
-	for _, header := range []string{"", "2", wrapperclient.Protocol} {
+	for _, header := range []string{"", "3", wrapperclient.Protocol} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
 			if header != "" {

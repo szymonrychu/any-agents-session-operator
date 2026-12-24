@@ -11,12 +11,13 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `POST /v1/messages` `{"id","text","lane"}` | start a turn or type into the running one; `lane` is `next` or `interrupt` |
 | `GET /v1/messages/{id}` | the state of a message |
 | `POST /v1/interrupt` | stop the running turn |
+| `POST /v1/close` | end an idle run: 202, also repeated; 409 `busy` while `idle_ms` is 0 for work that runs, 409 `not_started` before the start |
 | `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `run.ended` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
 | `GET /v1/subagents` | the subagent files of this run, `application/gzip`: a tar of `<claude session id>/agent-<id>.jsonl` and `.meta.json`; 404 `no_subagents` |
-| `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once` and `transcript_bytes` |
+| `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once`, `transcript_bytes` and `idle_ms`: 0 while a turn, a delivery, the boot or background work runs, else the time since the last of them ended |
 
-`WRAPPER_PROTOCOL` must be `3`, the protocol of this wrapper, or the process does not start. Every
+`WRAPPER_PROTOCOL` must be `4`, the protocol of this wrapper, or the process does not start. Every
 answer names it as `X-Aaso-Protocol`, and the operator gives up a run whose wrapper names another.
 
 `WRAPPER_RUN_ID` names the run of the pod. It is returned as `X-Aaso-Run` on every answer, and a
@@ -114,10 +115,10 @@ the time it had to end.
 
 | Code | `reason` of `run.ended` | When |
 |---|---|---|
-| 0 | `idle_timeout`, `signal` | idle for `WRAPPER_IDLE_TIMEOUT` (1h, `0` disables), or SIGTERM while no turn ran |
+| 0 | `idle_timeout`, `signal` | `POST /v1/close` while idle, or SIGTERM while no turn ran |
 | 1 | `claude_died` | claude died after it was ready; also when the wrapper itself cannot start (no events) |
 | 3 | `boot_failed` | claude never became ready, a failing start or resume hook included |
-| 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever); the idle timeout does not run before the start |
+| 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever) |
 | 5 | `interrupted` | SIGTERM cut a running turn or a message short |
 
 With [gVisor](../README.md#gvisor), 128 is the launcher's: gVisor did not start (no events).
@@ -151,8 +152,9 @@ a size or seq rule is `ErrViolation`, which is final for the run.
 
 ## Background work
 
-The idle timer does not start while work claude started is unfinished: background shells,
-subagents, monitors and scheduled wakeups. A task counts for at most `WRAPPER_BACKGROUND_MAX`
+The wrapper is not idle, and `/v1/close` is refused, while work claude started is unfinished:
+background shells, subagents, monitors and scheduled wakeups. The wrapper has no idle timer of
+its own: the operator asks for `idle_ms` and decides. A task counts for at most `WRAPPER_BACKGROUND_MAX`
 (`4h`, `0` no limit). The list comes from the `Stop` hook; the starts and task notifications
 seen between stops cover interrupted and failed turns. Not seen: processes a command detaches
 by itself (`nohup cmd &`, `setsid`).
