@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -148,13 +149,11 @@ func (c *cleaner) remove(ctx context.Context, s *v1alpha1.Session) (ctrl.Result,
 		return out, err
 	}
 	line := []any{"namespace", s.Namespace, "session", s.Name, "runs", s.Status.Run, "reason", row.Reason}
-	hours, err := historyHours(ctx, c.reader, c.DefaultHistoryHours, s)
-	if err != nil {
-		return out, err
-	}
-	// Without a history nothing else keeps why it ended.
-	if hours == 0 {
-		line = append(line, "message", s.Status.Message)
+	// Never a message: it can quote the pod, and so what the agent wrote.
+	for _, kind := range []string{controller.ConditionAborted, controller.ConditionStartFailed, controller.ConditionInterrupted} {
+		if condition := meta.FindStatusCondition(s.Status.Conditions, kind); condition != nil {
+			line = append(line, kind, condition.Reason)
+		}
 	}
 	if err := c.Queue.Forget(ctx, ref); err != nil {
 		return out, err

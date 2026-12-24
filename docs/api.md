@@ -101,7 +101,9 @@ For the target `pool`:
 - For a message that joins a living Session `priority` and `labels` have no effect.
 
 Removing what a Session waits for ends the Session: its object is deleted, and the
-[trigger log](#triggers) shows `failed`, `removed`.
+[trigger log](#triggers) shows `failed`, `removed`. A removed continuation of a cut run is the
+exception: the entry stays `started` with its `run`, as that run did happen, and the history of that
+run says how it was cut. Messages that still wait show `failed`, `session_ended`.
 
 Refusals are `{"error": "<code>"}`. Unknown body fields are 400: a sender cannot choose
 MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
@@ -156,7 +158,8 @@ a token.
 Each event has the id `<run>.<seq>`, its type as `event:` and one JSON object as `data:`. The
 stream starts with the history and follows the Session, also into later runs. When the Session ends, an
 open stream still gets everything up to `run.complete` and then ends; once the Session is deleted a
-new one gets 404. The
+new one gets 404. A Session deleted during a run (`DELETE` or `kubectl`) is the exception: the
+stream ends at once with what was saved by then, without `run.complete`. The
 token is
 checked when the stream opens only: an open one goes on after the token changed. Resume with
 `Last-Event-ID` or `after`; the header wins. `follow=false` ends after what exists now.
