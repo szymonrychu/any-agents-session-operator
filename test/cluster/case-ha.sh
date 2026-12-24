@@ -54,16 +54,16 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
       '{k: "msg", t: $k, n: $n, code: $c, tries: $tries, at: $at, id: $id}'
   }
   # Sent once, as GitHub does: only an accepted one is owed.
-  hook() { # number
+  hook() { # number, url, more of curl; above 200000 the event is always large
     local out at
     at=$(date +%s)
     out=$({
       printf '{"n":%s,"pad":"' "$1"
-      [[ ! -e large ]] || cat pad
+      [[ ! -e large ]] && (($1 <= 200000)) || cat pad
       printf '"}'
-    } | curl -sS --max-time 30 -H "Authorization: Bearer $HOOK_TOKEN" --data-binary @- -w '\n%{http_code}' "$HOOK_URL") || out=$'\n000'
-    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" \
-      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, id: $id}'
+    } | curl -sS --max-time 30 "${@:3}" -H "Authorization: Bearer $HOOK_TOKEN" --data-binary @- -w '\n%{http_code}' "$2") || out=$'\n000'
+    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" --argjson end "$(date +%s)" \
+      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, end: $end, id: $id}'
   }
   probe() { # the data MCP server
     local ok=false
@@ -96,11 +96,17 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
   follow &
   follower=$!
   jobs_=()
-  n=0
+  n=0 direct=0
   while [[ ! -e stop ]]; do
     n=$((n + 1))
-    if ((n % 2)); then hook "$n" & else msg s "$n" & fi
+    if ((n % 2)); then hook "$n" "$HOOK_URL" & else msg s "$n" & fi
     jobs_+=($!)
+    # The file direct names one copy of the webhook: it gets events that take 14 s to arrive.
+    if url=$(cat direct 2>/dev/null) && [[ -n $url ]]; then
+      direct=$((direct + 1))
+      hook $((200000 + direct)) "$url" --limit-rate 300k &
+      jobs_+=($!)
+    fi
     probe &
     jobs_+=($!)
     ((n % 15 != 1)) || { msg p "$n" & jobs_+=($!); }
@@ -154,6 +160,12 @@ else
            | (select($s[0].gaps > 0) | "the stream has \($s[0].gaps) gaps"),
              ($ms[] | select($c[.n | tostring] != 1) | "the stream has s-\(.n) \($c[.n | tostring] // 0) times")
          end)' "$4"
+  }
+
+  # One event sent to the copy itself was taken, and one was on its way when its container ended.
+  ha_under_way() { # the time it ended, records
+    jq -es --argjson t "$1" 'map(select(.k == "hook" and .n > 200000))
+      | any(.[]; .code == "202") and any(.[]; .at < $t and .end >= $t)' "$2" >/dev/null
   }
 
   # The accepted webhook events are in the trigger log and went to one Session.

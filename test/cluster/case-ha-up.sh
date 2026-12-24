@@ -48,7 +48,8 @@ YAML
   ha_now() { k exec "$HA_POD" -- date +%s; }
   ha_records_get() { k logs "$HA_POD" | grep '^{"k"' >"$tmp/$case.records"; }
   ha_seen() { ha_records_get && jq -es "$1" "$tmp/$case.records" >/dev/null; } # jq condition
-  ha_pods() { op get pods -l "app.kubernetes.io/instance=$RELEASE" -o json; }
+  # The probe pods of the case wrapper-port carry the labels of the release.
+  ha_pods() { op get pods -l "app.kubernetes.io/instance=$RELEASE,aaso-test!=true" -o json; }
   ha_leases() { op get lease any-agents-session-operator any-agents-mcp-gateway any-agents-webhook -o json; }
   ha_holder() { # lease: the pod that holds it
     local h
@@ -74,7 +75,8 @@ YAML
     local webhook_url=$WEBHOOK service static
     check 'the release has no webhook' test -n "$webhook_url"
     trap ha_down EXIT
-    hooks=aaso-test-$case churn=aaso-test-$case-churn
+    # The trigger log keeps entries by name over runs: each run has names of its own.
+    hooks=aaso-test-$case-$run churn=aaso-test-$case-churn
     data_server
     own_agent "$case-churn" aaso-test <<<'idleTimeout: 10s'
     ha_pool "$churn" 3
@@ -157,7 +159,13 @@ YAML
   }
 
   ha_gateway_log() { k exec "$(session=$main session_pod)" -c agent -- cat /tmp/aaso-gw.log; }
-  ha_churned() { curl -fsS --max-time 15 "$API/history?namespace=$NAMESPACE&pool=$churn&limit=1" | jq -e '.runs | length > 0' >/dev/null; }
+  ha_churned() { # a pool message of this run has its history
+    local id uid
+    ha_records_get || return 1
+    id=$(jq -rs 'first(.[] | select(.k == "msg" and .t == "p" and .code == "202")).id' "$tmp/$case.records") &&
+      uid=$(pool=$churn api_call "/triggers/$id" | jq -er '.sessionUid | select(. != "")') &&
+      history_runs "pool=$churn" | jq -es --arg u "$uid" 'any(.[]; .uid == $u)' >/dev/null
+  }
   ha_working() {
     ha_seen '([.[] | select(.k == "msg" and .code == "202")] | length >= 5) and
       ([.[] | select(.k == "hook" and .code == "202")] | length >= 5) and ([.[] | select(.k == "mcp" and .ok)] | length >= 5)' &&
@@ -180,8 +188,8 @@ YAML
   }
 
   # Stops the traffic and judges all of it. strict 1: not one request may have failed.
-  ha_finish() { # strict, from, to
-    local strict=$1 bad=$tmp/$case.bad end hooked scheduled id uid
+  ha_finish() { # strict, from, to, strict for the Schedule
+    local strict=$1 strict_schedule=${4:-$1} bad=$tmp/$case.bad end hooked scheduled id uid
     ha_forward
     sleep 30
     check 'the traffic was not told to stop' k exec "$HA_POD" -- touch /tmp/stop
@@ -226,7 +234,7 @@ YAML
       ha_once s turn.completed "$tmp/$case.want-s" "$tmp/$case.events-s" | grep -v '^lost' || true
       ha_once h user.message "$tmp/$case.want-h" "$tmp/$case.events-h"
       ha_hooks "$tmp/$case.records" "$tmp/$case.hooks"
-      ha_schedule "$strict" "$end" "$tmp/$case.schedule" "$tmp/$case.events-c"
+      ha_schedule "$strict_schedule" "$end" "$tmp/$case.schedule" "$tmp/$case.events-c"
       ha_gateway "$strict" "$tmp/$case.gateway"
       ha_once p user.message "$tmp/$case.want-p" "$tmp/$case.events-p"
       ha_once p turn.completed "$tmp/$case.want-p" "$tmp/$case.events-p"
