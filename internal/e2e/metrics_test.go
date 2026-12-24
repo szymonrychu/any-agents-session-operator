@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -242,7 +243,9 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 	_, err = store.AddMessage(ctx, queue.SessionRef{Namespace: ns, Name: name}, "m1", "again", queue.LaneRegular,
 		queue.Trigger{}, queue.Log{})
 	check(t, err)
-	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
+	eventually(t, "the idle end", func() bool {
+		return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &v1alpha1.Session{}))
+	})
 
 	pool, agent := "pool="+ns+"/p", "agent="+ns+"/a"
 	of := func(name string, labels ...string) string {
@@ -251,7 +254,6 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 	}
 	want := map[string]float64{
 		of("aaso_queue_wait_seconds_count", pool, "kind=new"):           1,
-		of("aaso_sessions", pool, "phase=Finished"):                     1,
 		of("aaso_runs_total", pool, agent, "reason=idle"):               1,
 		of("aaso_turns_total", pool, agent, "result=completed"):         2,
 		of("aaso_turn_duration_seconds_count", agent):                   2,
