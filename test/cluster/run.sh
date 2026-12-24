@@ -90,8 +90,9 @@ setup() {
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
     WRAPPER_IMAGE=${operator/session-operator:/session-wrapper:}
   fi
+  # By name: other Services of the API's pods carry its labels too.
   api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
-    -o jsonpath='{.items[0].metadata.name}') || return
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -- '-api$') || return
   chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
     -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
   api_address=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
@@ -102,10 +103,12 @@ setup() {
   fi
   local lock
   lock=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
-  if [[ -n $lock && -n $chat ]]; then
-    cases+=(lock)
+  if [[ -z $lock ]]; then
+    echo "skip lock: the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
+  elif [[ -z $chat ]]; then
+    echo 'skip lock: it needs a room, and the release has no chat port'
   else
-    echo 'skip lock: the release has no chat port or no admission webhook'
+    cases+=(lock)
   fi
   for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"

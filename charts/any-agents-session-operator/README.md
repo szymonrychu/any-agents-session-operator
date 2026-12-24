@@ -85,7 +85,8 @@ again.
 
 The port is open to every pod, also with `networkPolicy.enabled`, because a NetworkPolicy cannot
 name the API server. It answers with names of objects and Sessions only. Each copy holds at most
-32 MiB of request bodies in work and answers 503 beyond that.
+32 MiB of request bodies in work, answers 503 beyond that, and checks 4 requests at once. One that
+waited 5 s for its turn is refused as `not checked`: send it again.
 
 The webhook covers the `namespaces` only. The ValidatingWebhookConfiguration is cluster-wide, so
 whoever installs or upgrades the chart needs the right to make one.

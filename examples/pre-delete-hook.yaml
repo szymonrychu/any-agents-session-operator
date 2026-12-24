@@ -59,6 +59,9 @@ spec:
               set -eu
               sessions=
               for pool in "$@"; do
+                # Gone already, as after an uninstall that another object held up.
+                found=$(kubectl get sessionpool "$pool" --ignore-not-found -o name)
+                [ -n "$found" ] || continue
                 # Without its Agent the pool starts nothing new.
                 kubectl patch sessionpool "$pool" --type=merge -p '{"spec":{"agentRef":"uninstalled"}}'
                 kubectl wait --for=condition=Accepted=false "sessionpool/$pool" --timeout=60s

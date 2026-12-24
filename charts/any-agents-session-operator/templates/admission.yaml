@@ -24,7 +24,7 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "aaso.labels" . | nindent 4 }}
-    app.kubernetes.io/component: api
+    # No component label here: the Service of the API is picked by it.
 spec:
   selector:
     {{- include "aaso.selector" . | nindent 4 }}

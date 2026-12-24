@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,12 +20,30 @@ const (
 	maxReview = 7 << 20
 	// maxReviews bounds what the reviews in work may declare together: the port is open to every pod.
 	maxReviews = 32 << 20
+	// maxLookups bounds the reviews that read from the API server at once: one deletion lists all
+	// Sessions of a namespace, prompts included.
+	maxLookups = 4
+	// lookupWait is below the 10 s the API server waits, so that who waited too long reads why.
+	lookupWait = 5 * time.Second
 )
 
 // AdmissionHandler answers the API server: a Session is not created while something it needs is
 // missing, and what a Session uses is not deleted.
 func (s *Server) AdmissionHandler() http.Handler {
-	review := &admission.Webhook{Handler: admission.HandlerFunc(s.admit)}
+	lookups := make(chan struct{}, maxLookups)
+	review := &admission.Webhook{Handler: admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
+		wait, cancel := context.WithTimeout(ctx, lookupWait)
+		defer cancel()
+		select {
+		case lookups <- struct{}{}:
+			defer func() { <-lookups }()
+			return s.admit(ctx, req)
+		case <-wait.Done():
+			// An answer, not an error of the webhook: nothing passes that was not checked.
+			return admission.Errored(http.StatusServiceUnavailable,
+				errors.New("not checked: the session operator has too many requests to check, try again"))
+		}
+	})}
 	bodies := newBudget[struct{}](maxReviews, 0)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := r.ContentLength

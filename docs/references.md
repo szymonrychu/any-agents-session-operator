@@ -52,6 +52,8 @@ After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, 
   its pod is gone, not until its history is cleaned up.
 - A Session's own fields count, not those its pool has today. After a pool was changed to another
   Agent, its old Sessions lock the old Agent and not the new one.
+- The garbage collector is refused like everybody else: an object in use whose owner was deleted
+  stays, and goes by itself once the Sessions ended.
 - Nothing is locked by configuration that only refers: an Agent and a pool without a Session can
   lose anything.
 - Not guarded: `Webhook`, `Schedule` and `Session` themselves, Secrets, volumes, Services, and
@@ -77,6 +79,8 @@ waits for a missing Agent or room is not lost: it starts when they are back.
   diff without cluster access shows a new one each time: run helm-diff with `--dry-run=server`
   (`helmfile diff --diff-args --dry-run=server`). A tool that renders with `helm template` makes a
   new certificate at each render.
+- A changed certificate refuses both creations and guarded deletions for about a minute, until the
+  API has read the new one.
 - The API's admission port (9443) answers every pod of the cluster, also with
   `networkPolicy.enabled`, since a NetworkPolicy cannot name the API server. It answers with names
   of objects and Sessions, nothing else. Session pods do not reach it.
@@ -90,6 +94,8 @@ A chart that holds Agents and pools cannot be removed while their Sessions live.
 that they start nothing new, then stops their living Sessions and waits for them. Their history
 stays.
 
+- Helm does not say why a deletion was refused, only that it failed. Run it with `--debug`, or
+  `kubectl delete --dry-run=server` the object, to see which Session holds it.
 - Give Helm a `--timeout` above the time the Sessions need to stop.
 - The hook ends the Sessions of its pools only. Stop Sessions made by hand yourself.
 - `pre-delete` hooks run on an uninstall only. A `helm upgrade` that drops an object in use fails;
