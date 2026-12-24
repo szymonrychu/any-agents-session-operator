@@ -2,18 +2,13 @@ package api_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -242,22 +237,18 @@ func TestSessionControl(t *testing.T) {
 	h.want(404, "pool-a", "POST", messagesURL, toSession("s-a", "m"))
 }
 
-// brokenSecret fails to read the Secret of one pool.
-type brokenSecret struct {
-	client.Reader
-	name string
+// setTokenHash is what the operator does to a pool's token.
+func (h *harness) setTokenHash(pool, hash string) {
+	h.t.Helper()
+	p := &v1alpha1.SessionPool{}
+	check(h.t, h.kube.Get(h.t.Context(), types.NamespacedName{Namespace: "team", Name: pool}, p))
+	p.Status.TokenHash = hash
+	check(h.t, h.kube.Status().Update(h.t.Context(), p))
 }
 
-func (b brokenSecret) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
-	if key.Name == b.name {
-		return errors.New("forbidden")
-	}
-	return b.Reader.Get(ctx, key, o, opts...)
-}
-
-func TestAnUnreadablePoolSecretClosesOnlyItsPool(t *testing.T) {
+func TestAPoolWithoutAHashIsClosed(t *testing.T) {
 	h := newHarness(t)
-	h.server.Secrets = brokenSecret{h.kube, "token-a"}
+	h.setTokenHash("a", "")
 	listed := h.want(200, "pool-b", "GET", "/v1/sessions", nil)
 	if body := fmt.Sprint(listed); !strings.Contains(body, "s-b") || strings.Contains(body, "s-a") {
 		t.Fatalf("listed %s", body)
@@ -269,15 +260,9 @@ func TestAnUnreadablePoolSecretClosesOnlyItsPool(t *testing.T) {
 
 func TestTokenRotation(t *testing.T) {
 	h := newHarness(t)
-	var later time.Duration
-	h.server.Now = func() time.Time { return time.Now().Add(later) }
 	const path = "/v1/pools/team/a/queue"
 	h.want(200, "pool-a", "GET", path, nil)
-	secret := &corev1.Secret{}
-	check(t, h.kube.Get(t.Context(), types.NamespacedName{Namespace: "team", Name: "token-a"}, secret))
-	secret.Data["token"] = []byte("rotated")
-	check(t, h.kube.Update(t.Context(), secret))
-	later = time.Minute
+	h.setTokenHash("a", v1alpha1.HashToken("rotated"))
 	h.want(404, "pool-a", "GET", path, nil)
 	h.want(200, "rotated", "GET", path, nil)
 }

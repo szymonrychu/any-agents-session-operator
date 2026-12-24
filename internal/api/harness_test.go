@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -294,12 +293,8 @@ func newHarness(t *testing.T) *harness {
 		objects = append(objects,
 			&v1alpha1.SessionPool{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name},
-				Spec: v1alpha1.SessionPoolSpec{MaxSessions: 2,
-					AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "token-" + name, Key: "token"}},
-			},
-			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "token-" + name},
-				Data:       map[string][]byte{"token": []byte("pool-" + name + "\n")},
+				Spec:       v1alpha1.SessionPoolSpec{MaxSessions: 2},
+				Status:     v1alpha1.SessionPoolStatus{TokenHash: v1alpha1.HashToken("pool-" + name)},
 			},
 			&v1alpha1.Session{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "s-" + name, UID: types.UID("uid-" + name)},
@@ -308,7 +303,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h := &harness{t: t, archive: &memory{}, pods: map[string]string{}}
 	h.kube = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&v1alpha1.Session{}).Build()
+		WithStatusSubresource(&v1alpha1.Session{}, &v1alpha1.SessionPool{}).Build()
 	q, err := queue.Open(t.Context(), queue.Config{DSN: dsn, Schema: fmt.Sprintf("api%d", schemas.Add(1))})
 	check(t, err)
 	t.Cleanup(q.Close)
@@ -327,7 +322,7 @@ func newHarness(t *testing.T) *harness {
 		},
 	}}}
 	h.server = &api.Server{
-		Client: h.kube, Secrets: h.kube, Queue: q, Archive: h.archive, Wrapper: wrapper, AdminTokenFile: tokenFile,
+		Client: h.kube, Queue: q, Archive: h.archive, Wrapper: wrapper, AdminTokenFile: tokenFile,
 		Poll: 10 * time.Millisecond, Heartbeat: 20 * time.Millisecond, GapWait: 500 * time.Millisecond,
 		RunWait: time.Hour,
 	}

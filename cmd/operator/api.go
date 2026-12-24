@@ -88,7 +88,7 @@ func runAPI(args []string) error {
 	server := &http.Server{
 		Addr: *listen,
 		Handler: (&api.Server{
-			Client: kube.GetClient(), Secrets: kube.GetAPIReader(), Queue: store, Archive: history,
+			Client: kube.GetClient(), Queue: store, Archive: history,
 			Wrapper: &wrapperclient.Client{}, AdminTokenFile: tokenFile, Namespaces: namespaces,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

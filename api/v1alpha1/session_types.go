@@ -130,8 +130,6 @@ type SessionPoolSpec struct {
 	MaxSessions int32 `json:"maxSessions"`
 	// +kubebuilder:default="168h"
 	TTLAfterLastActivity metav1.Duration `json:"ttlAfterLastActivity,omitempty"`
-	// +optional
-	AccessTokenSecretRef SecretKeyRef `json:"accessTokenSecretRef,omitzero"`
 }
 
 type SessionPoolStatus struct {
