@@ -128,7 +128,12 @@ func runAPI(args []string) error {
 		})
 	}
 	for _, s := range servers {
-		go func() { failed <- s.ListenAndServe() }()
+		listener, err := smallBuffers(ctx, s.Addr)
+		if err != nil {
+			return err
+		}
+		s.Handler = drained(s.Handler)
+		go func() { failed <- s.Serve(listener) }()
 	}
 	select {
 	case err := <-failed:

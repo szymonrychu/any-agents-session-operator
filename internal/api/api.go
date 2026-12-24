@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +32,9 @@ const (
 	maxText = 256 << 10
 	// maxBody leaves room for the JSON escaping of maxText.
 	maxBody = 2 << 20
+	// maxBodies bounds what the requests in work may declare together: a body is held in memory,
+	// several times its size while it is decoded.
+	maxBodies = 8 * maxBody
 	// Each open event stream may hold a chunk of the archive.
 	maxStreams     = 32
 	maxPoolStreams = 16
@@ -96,6 +100,25 @@ func (s *Server) Handler() http.Handler {
 			}
 		})
 	}
+	bodies := semaphore.NewWeighted(maxBodies)
+	// withBody is v1 for a request with a body. The login comes before the body, and a request
+	// takes its share by the size it declares, so small ones pass beside large ones.
+	withBody := func(pattern string, h func(http.ResponseWriter, *http.Request, Caller) error) {
+		v1(pattern, func(w http.ResponseWriter, r *http.Request, c Caller) error {
+			if err := s.known(r.Context(), c); err != nil {
+				return err
+			}
+			n := r.ContentLength
+			if n < 0 || n > maxBody {
+				n = maxBody
+			}
+			if !bodies.TryAcquire(n) {
+				return errBusy
+			}
+			defer bodies.Release(n)
+			return h(w, r, c)
+		})
+	}
 	places := make(chan struct{}, maxHistory)
 	// open serves without a token and reads none: for the reads of the history only.
 	open := func(pattern string, h func(http.ResponseWriter, *http.Request) error) {
@@ -120,11 +143,11 @@ func (s *Server) Handler() http.Handler {
 	open("GET /v1/history/{uid}/{run}", s.getRun)
 	open("GET /v1/history/{uid}/{run}/{seq}", s.getRunEvent)
 	v1("DELETE /v1/history/{uid}/{run}", s.deleteRun)
-	v1("POST /v1/messages", s.postMessage)
+	withBody("POST /v1/messages", s.postMessage)
 	v1("GET /v1/events", s.getEvents)
 	v1("GET /v1/pools/{ns}/{pool}/queue", s.getQueue)
 	v1("GET /v1/queue/{item}", s.getItem)
-	v1("PATCH /v1/queue/{item}", s.patchItem)
+	withBody("PATCH /v1/queue/{item}", s.patchItem)
 	v1("DELETE /v1/queue/{item}", s.deleteItem)
 	v1("GET /v1/sessions", s.listSessions)
 	v1("GET /v1/sessions/{ns}/{name}", s.getSession)
@@ -170,6 +193,7 @@ var (
 	errBadRequest = apiError{http.StatusBadRequest, "bad_request"}
 	errTooLarge   = apiError{http.StatusRequestEntityTooLarge, "too_large"}
 	errBlocked    = apiError{http.StatusUnprocessableEntity, "blocked_command"}
+	errBusy       = apiError{http.StatusServiceUnavailable, "too_many_requests"}
 )
 
 // Reason is the status and the code of a refusal, wrapped ones too; false for an error that is
@@ -262,6 +286,23 @@ func (s *Server) pool(ctx context.Context, namespace, name string) (*v1alpha1.Se
 	}
 	p := &v1alpha1.SessionPool{}
 	return p, s.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, p)
+}
+
+// known answers errNotFound to a token that opens nothing: neither the admin's nor a pool's.
+func (s *Server) known(ctx context.Context, c Caller) error {
+	if s.admin(c) {
+		return nil
+	}
+	var pools v1alpha1.SessionPoolList
+	if err := s.Client.List(ctx, &pools); err != nil {
+		return err
+	}
+	for i := range pools.Items {
+		if s.served(pools.Items[i].Namespace) && opens(&pools.Items[i], c.token) {
+			return nil
+		}
+	}
+	return errNotFound
 }
 
 // allow answers errNotFound unless the caller is the admin or holds the pool's token.
