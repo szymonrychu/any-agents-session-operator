@@ -112,6 +112,9 @@ func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 		list, _ := json.Marshal(append([]v1alpha1.AllowedCommand{}, s.AllowedCommands...))
 		add(string(list), "WRAPPER_SELF_COMMAND")
 	}
+	if len(in.Session.Spec.ChatRefs) > 0 {
+		add("http://"+in.serviceAddress(in.Chat)+chatPath, "WRAPPER_CHAT_URL")
+	}
 	for _, v := range login {
 		add(literal(v.Value), v.Name)
 	}

@@ -57,6 +57,8 @@ type Input struct {
 	PullSecret string
 	// Gateway serves the MCP servers; a run without any needs none.
 	Gateway Gateway
+	// Chat is the chat port of the API; empty: the chat is off.
+	Chat Gateway
 }
 
 // Objects of one run. PVCs outlive it.
@@ -66,7 +68,7 @@ type Objects struct {
 	AgentConfig *corev1.ConfigMap
 	CACert      *corev1.ConfigMap
 	CASecret    *corev1.Secret
-	// KeySecret holds the gateway key of the run; nil without MCP servers.
+	// KeySecret holds the key of the run; nil without MCP servers and rooms.
 	KeySecret *corev1.Secret
 	Policy    *unstructured.Unstructured
 	PVCs      []*corev1.PersistentVolumeClaim
