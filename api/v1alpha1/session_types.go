@@ -39,13 +39,14 @@ type Mount struct {
 // +kubebuilder:validation:MaxLength=253
 type ObjectName string
 
-// SessionSpec is immutable except stop.
+// SessionSpec is immutable except stop and description.
 // +kubebuilder:validation:XValidation:rule="self.agentRef == oldSelf.agentRef",message="agentRef is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts) || self.mounts == oldSelf.mounts)",message="mounts is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.priority) == has(oldSelf.priority) && (!has(self.priority) || self.priority == oldSelf.priority)",message="priority is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef) || self.poolRef == oldSelf.poolRef)",message="poolRef is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.chatRefs) == has(oldSelf.chatRefs) && (!has(self.chatRefs) || self.chatRefs == oldSelf.chatRefs)",message="chatRefs is immutable"
 type SessionSpec struct {
 	AgentRef ObjectName `json:"agentRef"`
 	// +kubebuilder:validation:MaxLength=262144
@@ -59,6 +60,13 @@ type SessionSpec struct {
 	Labels  map[string]LabelValue `json:"labels,omitempty"`
 	PoolRef ObjectName            `json:"poolRef,omitempty"`
 	Stop    bool                  `json:"stop,omitempty"`
+	// ChatRefs are the rooms the Session is in.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	ChatRefs []ChatRef `json:"chatRefs,omitempty"`
+	// Description is what the list of the members of a room says about the Session.
+	Description string `json:"description,omitempty"`
 }
 
 // +kubebuilder:validation:MaxLength=256
@@ -132,6 +140,13 @@ type SessionPoolSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=87600
 	HistoryHours *int32 `json:"historyHours,omitempty"`
+	// ChatRefs are the rooms of the pool, copied into its new Sessions.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	ChatRefs []ChatRef `json:"chatRefs,omitempty"`
+	// Description is copied into the new Sessions of the pool.
+	Description string `json:"description,omitempty"`
 }
 
 type SessionPoolStatus struct {

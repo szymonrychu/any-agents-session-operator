@@ -43,7 +43,7 @@ func (v TriggerView) Cursor() string {
 // TriggerQuery: zero fields do not filter.
 type TriggerQuery struct {
 	Namespace  string `json:"namespace,omitempty"`
-	Kind       string `json:"kind,omitempty" jsonschema:"webhook, schedule, matrix, api or resource"`
+	Kind       string `json:"kind,omitempty" jsonschema:"webhook, schedule, matrix, api, resource or chat"`
 	Name       string `json:"name,omitempty"`
 	Pool       string `json:"pool,omitempty"`
 	SessionUID string `json:"sessionUid,omitempty"`
@@ -72,6 +72,18 @@ func triggerCursor(text string) (queue.TriggerCursor, error) {
 	return queue.TriggerCursor{At: time.UnixMicro(micros), ID: parsed}, nil
 }
 
+// span reads the times of a query; an empty one is zero.
+func span(since, until string) (from, to time.Time, err error) {
+	for text, into := range map[*string]*time.Time{&since: &from, &until: &to} {
+		if *text != "" {
+			if *into, err = time.Parse(time.RFC3339, *text); err != nil {
+				return from, to, errBadRequest
+			}
+		}
+	}
+	return from, to, nil
+}
+
 func (s *Server) triggerFilter(q TriggerQuery) (queue.TriggerFilter, error) {
 	f := queue.TriggerFilter{
 		Namespaces: s.Namespaces, Namespace: q.Namespace, Kind: q.Kind, Name: q.Name, Pool: q.Pool,
@@ -85,14 +97,9 @@ func (s *Server) triggerFilter(q TriggerQuery) (queue.TriggerFilter, error) {
 	if q.Run < 0 {
 		return f, errBadRequest
 	}
-	for text, into := range map[*string]*time.Time{&q.Since: &f.Since, &q.Until: &f.Until} {
-		if *text != "" {
-			t, err := time.Parse(time.RFC3339, *text)
-			if err != nil {
-				return f, errBadRequest
-			}
-			*into = t
-		}
+	var err error
+	if f.Since, f.Until, err = span(q.Since, q.Until); err != nil {
+		return f, err
 	}
 	if q.Limit != nil {
 		if *q.Limit < 1 || *q.Limit > maxRuns {
@@ -101,7 +108,6 @@ func (s *Server) triggerFilter(q TriggerQuery) (queue.TriggerFilter, error) {
 		f.Limit = *q.Limit
 	}
 	if q.After != "" {
-		var err error
 		if f.After, err = triggerCursor(q.After); err != nil {
 			return f, err
 		}

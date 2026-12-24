@@ -195,6 +195,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              sessionHeaders:
+                type: boolean
               url:
                 pattern: ^https?://[^/?#@]+(/[^?#]*)?$
                 type: string
@@ -205,6 +207,8 @@ spec:
             - message: headers cannot set Authorization when auth is set
               rule: '!has(self.auth) || !has(self.headers) || self.headers.all(h,
                 !h.name.matches(''^(?i)authorization$''))'
+            - message: headers cannot start with X-Aaso-
+              rule: '!has(self.headers) || self.headers.all(h, !h.name.matches(''^(?i)x-aaso-''))'
           status:
             properties:
               conditions:

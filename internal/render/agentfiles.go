@@ -174,7 +174,7 @@ func (in Input) mcpConfig() (string, error) {
 	out := map[string]any{}
 	for _, s := range in.MCPServers {
 		out[s.Name] = map[string]any{
-			"type": "http", "url": "http://" + in.gatewayAddress() + serverPath(s.Name),
+			"type": "http", "url": "http://" + in.serviceAddress(in.Gateway) + serverPath(s.Name),
 			"headers": map[string]string{"Authorization": "Bearer " + placeholder},
 		}
 	}

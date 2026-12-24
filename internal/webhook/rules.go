@@ -1,30 +1,18 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"text/template"
 	"time"
 
 	"cel.dev/cel-go/cel"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/prompt"
 )
 
-const (
-	maxPrompt     = 256 << 10
-	filterTimeout = 5 * time.Second
-)
-
-// Errors of Prompts.
-var (
-	ErrTooLarge = errors.New("the prompt is over 256 KiB")
-	ErrTemplate = errors.New("the template cannot be filled with this event")
-)
+const filterTimeout = 5 * time.Second
 
 // Rules are the compiled filter and templates of one Webhook.
 type Rules struct {
@@ -41,12 +29,12 @@ func Compile(s v1alpha1.WebhookSpec) (*Rules, error) {
 			return nil, fmt.Errorf("filter: %w", err)
 		}
 	}
-	if r.start, err = compileTemplate("startPrompt", s.StartPrompt); err != nil {
+	if r.start, err = prompt.Compile("startPrompt", s.StartPrompt); err != nil {
 		return nil, fmt.Errorf("startPrompt: %w", err)
 	}
 	r.followup = r.start
 	if s.FollowupPrompt != "" {
-		if r.followup, err = compileTemplate("followupPrompt", s.FollowupPrompt); err != nil {
+		if r.followup, err = prompt.Compile("followupPrompt", s.FollowupPrompt); err != nil {
 			return nil, fmt.Errorf("followupPrompt: %w", err)
 		}
 	}
@@ -71,20 +59,6 @@ func compileFilter(expression string) (cel.Program, error) {
 		return nil, fmt.Errorf("gives %s, not true or false", t)
 	}
 	return env.Program(ast, cel.InterruptCheckFrequency(100))
-}
-
-func compileTemplate(name, text string) (*template.Template, error) {
-	return template.New(name).Funcs(template.FuncMap{"json": toJSON}).Parse(text)
-}
-
-func toJSON(v any) (string, error) {
-	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	if err := e.Encode(v); err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // Match says whether the filter lets the event pass. why is empty when the filter said no,
@@ -119,34 +93,12 @@ func (r *Rules) Prompts(body any, header map[string]string) (start, followup str
 		dropNulls(body)
 		data["body"] = body
 	}
-	start, startErr = fill(r.start, data)
+	start, startErr = prompt.Fill(r.start, data)
 	if r.followup == r.start {
 		return start, start, startErr, startErr
 	}
-	followup, followupErr = fill(r.followup, data)
+	followup, followupErr = prompt.Fill(r.followup, data)
 	return start, followup, startErr, followupErr
-}
-
-func fill(t *template.Template, data any) (string, error) {
-	var w capped
-	if err := t.Execute(&w, data); err != nil {
-		if errors.Is(err, ErrTooLarge) {
-			return "", ErrTooLarge
-		}
-		// The text of Go's error may quote the event.
-		return "", ErrTemplate
-	}
-	return w.b.String(), nil
-}
-
-// capped stops a template at the size of the largest prompt.
-type capped struct{ b strings.Builder }
-
-func (c *capped) Write(p []byte) (int, error) {
-	if c.b.Len()+len(p) > maxPrompt {
-		return 0, ErrTooLarge
-	}
-	return c.b.Write(p)
 }
 
 // dropNulls removes the null fields in place: a copy of a large body costs too much memory.

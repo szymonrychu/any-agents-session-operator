@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -16,11 +17,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/chat"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
-// +kubebuilder:rbac:groups=any-agents.io,resources=agents;agentauths;agentmcpservers;agentmcpservertooloverrides;agenthttpegresses;sessionpools,verbs=get;list;watch
-// +kubebuilder:rbac:groups=any-agents.io,resources=agents/status;agentauths/status;agentmcpservers/status;agenthttpegresses/status;sessionpools/status,verbs=update
+// +kubebuilder:rbac:groups=any-agents.io,resources=agents;agentauths;agentmcpservers;agentmcpservertooloverrides;agenthttpegresses;sessionpools;agentschats,verbs=get;list;watch
+// +kubebuilder:rbac:groups=any-agents.io,resources=agents/status;agentauths/status;agentmcpservers/status;agenthttpegresses/status;sessionpools/status;agentschats/status,verbs=update
 
 // accepted keeps the Accepted condition of one configuration kind.
 type accepted[T client.Object] struct {
@@ -55,9 +57,9 @@ func (a accepted[T]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return result, a.client.Status().Update(ctx, o)
 }
 
-// SetupConditions registers the controllers of Agent, AgentAuth, SessionPool, AgentMcpServer and
-// AgentHttpEgress.
-func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
+// SetupConditions registers the controllers of Agent, AgentAuth, SessionPool, AgentMcpServer,
+// AgentHttpEgress and AgentsChat.
+func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string, chatOn bool) error {
 	c := mgr.GetClient()
 	agents := accepted[*v1alpha1.Agent]{
 		client: c, blank: func() *v1alpha1.Agent { return &v1alpha1.Agent{} },
@@ -94,6 +96,17 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 			return err
 		},
 	}
+	rooms := accepted[*v1alpha1.AgentsChat]{
+		client: c, blank: func() *v1alpha1.AgentsChat { return &v1alpha1.AgentsChat{} },
+		conditions: func(o *v1alpha1.AgentsChat) *[]metav1.Condition { return &o.Status.Conditions },
+		check: func(_ context.Context, o *v1alpha1.AgentsChat) error {
+			if !chatOn {
+				return errors.New(render.ChatOff)
+			}
+			_, err := chat.Compile(o.Spec)
+			return err
+		},
+	}
 	pools := accepted[*v1alpha1.SessionPool]{
 		client: c, blank: func() *v1alpha1.SessionPool { return &v1alpha1.SessionPool{} },
 		conditions: func(o *v1alpha1.SessionPool) *[]metav1.Condition { return &o.Status.Conditions },
@@ -102,7 +115,8 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 	for _, kind := range []struct {
 		object client.Object
 		r      reconcile.Reconciler
-	}{{&v1alpha1.AgentAuth{}, auths}, {&v1alpha1.AgentMcpServer{}, mcps}, {&v1alpha1.AgentHttpEgress{}, egresses}} {
+	}{{&v1alpha1.AgentAuth{}, auths}, {&v1alpha1.AgentMcpServer{}, mcps}, {&v1alpha1.AgentHttpEgress{}, egresses},
+		{&v1alpha1.AgentsChat{}, rooms}} {
 		if err := ctrl.NewControllerManagedBy(mgr).For(kind.object).Complete(kind.r); err != nil {
 			return err
 		}
