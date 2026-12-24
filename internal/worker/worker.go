@@ -59,8 +59,6 @@ type Options struct {
 
 	// Namespaces the manager is limited to; empty means all.
 	Namespaces []string
-	// MaxSessions bounds the running Sessions overall, 0 does not.
-	MaxSessions  int
 	StartTimeout time.Duration
 	Workers      int
 	// SessionWorkers is how many Sessions are reconciled at once.

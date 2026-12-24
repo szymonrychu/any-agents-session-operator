@@ -239,7 +239,7 @@ func (d *dispatcher) pass(ctx context.Context) error {
 // limits are the sizes of the pools whose items may be claimed: a pool that is refused or not
 // seen holds its own items back, nobody else's. Events of a pool that is gone are removed.
 func (d *dispatcher) limits(ctx context.Context, pools []v1alpha1.SessionPool) (queue.Limits, error) {
-	out := queue.Limits{Pools: map[queue.PoolRef]int{}, Overall: d.MaxSessions}
+	out := queue.Limits{Pools: map[queue.PoolRef]int{}}
 	size := func(p *v1alpha1.SessionPool) {
 		n := int(p.Spec.MaxSessions)
 		if refusedPool(p) != "" {
