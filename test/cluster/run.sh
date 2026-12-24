@@ -2,7 +2,7 @@
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
 # model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
-# operator image pinned by digest WRAPPER_IMAGE must be set.
+# operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
 set -euo pipefail
 
 NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
@@ -13,6 +13,7 @@ MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
 STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
 PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get the operator's
 KEEP=${KEEP:-}
+GVISOR=${GVISOR:-}
 
 cases=(message tool mcp resume stop)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -61,7 +62,7 @@ setup_failed() {
 apply() { k apply -f - >&2; }
 
 setup() {
-  local operator api_service pull='[]' storage=
+  local operator api_service pull='[]' storage='' gvisor=''
   local c case_files=()
   cleanup >&2 || return
   for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
@@ -74,6 +75,7 @@ setup() {
     -o jsonpath='{.items[0].metadata.name}') || return
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
+  [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
 
   k create configmap aaso-test-scripts --from-file="$here/claude.sh" --from-file="$here/mcp.pl" \
     "${case_files[@]}" --dry-run=client -o json | jq '.metadata.labels = {"aaso-test": "true"}' | apply || return
@@ -133,6 +135,7 @@ kind: Agent
 metadata: {name: aaso-test, labels: {aaso-test: "true"}}
 spec:
   authRef: aaso-test
+  $gvisor
   harness:
     image: $WRAPPER_IMAGE
     resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
@@ -222,9 +225,12 @@ case_message() {
 }
 
 case_tool() {
+  local gvisor=no
+  [[ -z $GVISOR ]] || gvisor=yes
   start tool
   turn 1
-  check 'the command did not reach the API through the proxy' says 1 'tool: code=200 via=127.0.0.1 runs=array'
+  check 'the command did not reach the API through the proxy' says 1 'tool: code=200 via=127.0.0.1 runs=array gvisor=*'
+  check "gVisor is not $gvisor" says 1 "* gvisor=$gvisor"
 }
 
 case_mcp() {

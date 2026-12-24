@@ -120,6 +120,8 @@ the time it had to end.
 | 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever); the idle timeout does not run before the start |
 | 5 | `interrupted` | SIGTERM cut a running turn or a message short |
 
+With [gVisor](../README.md#gvisor), 128 is the launcher's: gVisor did not start (no events).
+
 A turn may run as long as it likes unless `WRAPPER_TURN_MAX` (a duration, default `0`: off) says
 otherwise.
 
