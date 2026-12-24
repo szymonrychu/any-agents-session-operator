@@ -24,6 +24,9 @@ const (
 	TurnDuration    = "aaso_turn_duration_seconds"     // histogram: agent
 	Tokens          = "aaso_tokens_total"              // agent, model, type
 	ToolCalls       = "aaso_tool_calls_total"          // agent, tool, result
+	UsagePercent    = "aaso_usage_percent"             // auth, window
+	UsageReset      = "aaso_usage_reset_timestamp_seconds"
+	Cost            = "aaso_cost_usd_total" // auth, agent
 )
 
 // Other stands for every name outside the set of a label.
@@ -107,6 +110,8 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		s.ExitCode, s.OpenSince = e.ExitCode, time.Time{}
 	case events.AgentUsage:
 		out = tokens(run, models, e)
+	case events.UsageReported:
+		out = s.usage(run, e)
 	case events.AgentToolResult:
 		result := "ok"
 		if e.IsError {

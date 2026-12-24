@@ -247,7 +247,8 @@ func (c *chunk) add(ctx context.Context, kind events.Type, e archive.Event) bool
 // could write such events without end. Its seq is then missing, a gap to whoever reads.
 func (c *chunk) drops(kind string) bool {
 	return c.total >= maxRunBytes && (strings.HasPrefix(kind, "agent.") ||
-		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent."))
+		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent.") ||
+		strings.HasPrefix(kind, "usage."))
 }
 
 // drop counts an event that is left out of the archive.
@@ -256,7 +257,8 @@ func (c *chunk) drop(seq int64, kind events.Type, data json.RawMessage) {
 	defer c.mu.Unlock()
 	n := len(c.tally.samples)
 	c.tally.fold(seq, kind, data)
-	if len(c.tally.samples) > n {
+	// Windows are kept in the state, not as samples.
+	if len(c.tally.samples) > n || kind == events.UsageReported {
 		c.tally.dropped = true
 		c.retry()
 	}
