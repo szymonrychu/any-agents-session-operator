@@ -41,6 +41,7 @@ func TestAResumeDecidedBeforeTheOpenOneEndedIsNotQueued(t *testing.T) {
 				must(t, err)
 				return items
 			}
+			w.row(s)
 			w.send("hand", "m1", "first")
 			open := resume()
 			if len(open) != 1 {

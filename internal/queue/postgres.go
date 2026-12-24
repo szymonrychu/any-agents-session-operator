@@ -28,15 +28,11 @@ const (
 type Config struct {
 	DSN    string
 	Schema string // default aaso
-	// SessionName names the session of an event when it is claimed; it must be
-	// unique per item. Default: "session-" and the item ID.
-	SessionName func(Item) string
 }
 
 type Postgres struct {
 	db     *pgxpool.Pool
 	schema string
-	name   func(Item) string
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -51,9 +47,6 @@ func Open(ctx context.Context, c Config) (*Postgres, error) {
 	if !schemaName.MatchString(c.Schema) {
 		return nil, fmt.Errorf("queue: invalid schema name %q", c.Schema)
 	}
-	if c.SessionName == nil {
-		c.SessionName = func(i Item) string { return "session-" + i.ID.String() }
-	}
 	pc, err := pgxpool.ParseConfig(c.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
@@ -63,7 +56,7 @@ func Open(ctx context.Context, c Config) (*Postgres, error) {
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	q := &Postgres{db: db, schema: c.Schema, name: c.SessionName}
+	q := &Postgres{db: db, schema: c.Schema}
 	q.ctx, q.cancel = context.WithCancel(context.Background())
 	if err := q.migrate(ctx); err != nil {
 		q.Close()
@@ -165,51 +158,6 @@ func typed(err error) error {
 	return err
 }
 
-// insertOnce inserts unless a unique index already holds the row, and returns
-// the holder then. It retries if the holder goes away in between.
-func insertOnce(ctx context.Context, insert, find func() error) (bool, error) {
-	for ctx.Err() == nil {
-		if err := insert(); !errors.Is(err, pgx.ErrNoRows) {
-			return err == nil, typed(err)
-		}
-		if err := find(); !errors.Is(err, ErrNotFound) {
-			return false, err
-		}
-	}
-	return false, ctx.Err()
-}
-
-func (q *Postgres) enqueue(ctx context.Context, i Item, where string, args ...any) (Item, bool, error) {
-	var out Item
-	created, err := insertOnce(ctx, func() error {
-		var id uuid.UUID
-		err := q.db.QueryRow(ctx, `INSERT INTO items
-			(kind, pool_ns, pool_name, session_ns, session_name, dedup_id, prompt, labels, priority, sort_priority)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT DO NOTHING RETURNING id`,
-			i.Kind, i.Pool.Namespace, i.Pool.Name, i.Session.Namespace, i.Session.Name, i.DedupID, i.Prompt, i.Labels, i.Priority).Scan(&id)
-		if err != nil {
-			return err
-		}
-		out, err = findItem(ctx, q.db, `WHERE id = $1`, id)
-		return err
-	}, func() (err error) {
-		out, err = findItem(ctx, q.db, where, args...)
-		return err
-	})
-	return out, created, err
-}
-
-func (q *Postgres) Enqueue(ctx context.Context, e Event) (Item, bool, error) {
-	return q.enqueue(ctx, Item{Kind: KindNew, Pool: e.Pool, DedupID: e.DedupID, Prompt: e.Prompt, Labels: e.Labels, Priority: e.Priority},
-		`WHERE pool_ns = $1 AND pool_name = $2 AND dedup_id = $3 AND dedup_id <> ''`, e.Pool.Namespace, e.Pool.Name, e.DedupID)
-}
-
-func (q *Postgres) EnqueueSession(ctx context.Context, s SessionRef, p PoolRef, priority int) (Item, error) {
-	i, _, err := q.enqueue(ctx, Item{Kind: KindNew, Pool: p, Session: s, Priority: priority},
-		`WHERE session_ns = $1 AND session_name = $2 AND kind = 'new'`, s.Namespace, s.Name)
-	return i, err
-}
-
 // Finished counts the items of the session that ended, done or removed.
 func (q *Postgres) Finished(ctx context.Context, s SessionRef) (n int, err error) {
 	err = q.db.QueryRow(ctx, `SELECT count(*) FROM items
@@ -221,8 +169,9 @@ func (q *Postgres) EnqueueResume(ctx context.Context, s SessionRef, p PoolRef, f
 	var id uuid.UUID
 	// One statement, so one view of the items: an open resume that ends meanwhile cannot slip
 	// between the two conditions.
-	err := q.db.QueryRow(ctx, `INSERT INTO items (kind, pool_ns, pool_name, session_ns, session_name)
-		SELECT 'resume', $1, $2, $3, $4 WHERE NOT EXISTS (SELECT 1 FROM items
+	err := q.db.QueryRow(ctx, `INSERT INTO items (kind, pool_ns, pool_name, session_ns, session_name, session)
+		SELECT 'resume', $1, $2, $3, $4, (SELECT id FROM sessions WHERE ns = $3 AND name = $4
+			ORDER BY ended_at DESC NULLS FIRST, created_at DESC LIMIT 1) WHERE NOT EXISTS (SELECT 1 FROM items
 			WHERE session_ns = $3 AND session_name = $4 AND kind = 'resume' AND state IN ('queued', 'claimed'))
 		AND (SELECT count(*) FROM items
 			WHERE session_ns = $3 AND session_name = $4 AND state IN ('done', 'removed')) = $5
@@ -265,7 +214,7 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 			return err
 		}
 		if i.Session.Name == "" {
-			i.Session = SessionRef{Namespace: i.Pool.Namespace, Name: q.name(i)}
+			i.Session = SessionRef{Namespace: i.Pool.Namespace, Name: sessionName(i.ID)}
 		}
 		if err := countFirstWait(ctx, tx, i); err != nil {
 			return err
@@ -382,8 +331,10 @@ func (q *Postgres) Remove(ctx context.Context, itemID uuid.UUID) error {
 		if i.State != StateQueued {
 			return ErrNotQueued
 		}
-		_, err = tx.Exec(ctx, `UPDATE items SET state = 'removed' WHERE id = $1`, itemID)
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE items SET state = 'removed' WHERE id = $1`, itemID); err != nil {
+			return err
+		}
+		return endItem(ctx, tx, itemID, "removed")
 	})
 }
 
@@ -391,87 +342,4 @@ func (q *Postgres) Counts(ctx context.Context, p PoolRef) (queued, running int, 
 	err = q.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state = 'queued'), count(*) FILTER (WHERE state = 'claimed')
 		FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state IN ('queued', 'claimed')`, p.Namespace, p.Name).Scan(&queued, &running)
 	return queued, running, err
-}
-
-const messageColumns = `id, dedup_id, text, lane, state, turn_id, created_at, reason, attempts, sent_run`
-
-func scanMessage(row pgx.Row) (Message, error) {
-	var m Message
-	err := row.Scan(&m.ID, &m.DedupID, &m.Text, &m.Lane, &m.State, &m.TurnID, &m.CreatedAt, &m.Reason, &m.Attempts, &m.SentRun)
-	return m, typed(err)
-}
-
-func (q *Postgres) AddMessage(ctx context.Context, s SessionRef, dedupID, text string, lane Lane) (Message, bool, error) {
-	var m Message
-	created, err := insertOnce(ctx, func() error {
-		// Unwrapped scan: insertOnce needs pgx.ErrNoRows.
-		return q.db.QueryRow(ctx, `INSERT INTO messages (session_ns, session_name, dedup_id, text, lane)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING `+messageColumns,
-			s.Namespace, s.Name, dedupID, text, lane).Scan(&m.ID, &m.DedupID, &m.Text, &m.Lane, &m.State, &m.TurnID, &m.CreatedAt, &m.Reason, &m.Attempts, &m.SentRun)
-	}, func() (err error) {
-		m, err = scanMessage(q.db.QueryRow(ctx, `SELECT `+messageColumns+` FROM messages
-			WHERE session_ns = $1 AND session_name = $2 AND dedup_id = $3 AND dedup_id <> ''`, s.Namespace, s.Name, dedupID))
-		return err
-	})
-	if err != nil {
-		return Message{}, false, err
-	}
-	return m, created, nil
-}
-
-func (q *Postgres) AddFirst(ctx context.Context, s SessionRef, dedupID, text string) error {
-	_, err := q.db.Exec(ctx, `INSERT INTO messages (session_ns, session_name, dedup_id, text, lane, seq)
-		VALUES ($1, $2, $3, $4, $5, (SELECT coalesce(min(seq) - 1, nextval('messages_seq_seq')) FROM messages
-			WHERE session_ns = $1 AND session_name = $2)) ON CONFLICT DO NOTHING`,
-		s.Namespace, s.Name, dedupID, text, LaneRegular)
-	return typed(err)
-}
-
-func (q *Postgres) Pending(ctx context.Context, s SessionRef) ([]Message, error) {
-	rows, err := q.db.Query(ctx, `SELECT `+messageColumns+` FROM messages
-		WHERE session_ns = $1 AND session_name = $2 AND state = 'pending' ORDER BY seq`, s.Namespace, s.Name)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Message, error) { return scanMessage(r) })
-}
-
-func (q *Postgres) MarkDelivered(ctx context.Context, messageID uuid.UUID, turnID string) error {
-	var found bool
-	err := q.db.QueryRow(ctx, `WITH u AS (UPDATE messages SET state = 'delivered', turn_id = $2 WHERE id = $1 AND state = 'pending')
-		SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1)`, messageID, turnID).Scan(&found)
-	if err == nil && !found {
-		return ErrNotFound
-	}
-	return err
-}
-
-func (q *Postgres) Unread(ctx context.Context, s SessionRef) (n int, err error) {
-	err = q.db.QueryRow(ctx, `SELECT count(*) FROM messages WHERE session_ns = $1 AND session_name = $2 AND state = 'pending'`,
-		s.Namespace, s.Name).Scan(&n)
-	return n, err
-}
-
-// Forget drops a session: its messages and items. The items of events keep their dedup key,
-// without content, until Purge.
-func (q *Postgres) Forget(ctx context.Context, s SessionRef) error {
-	if s.Name == "" {
-		return nil
-	}
-	return q.locked(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM items WHERE session_ns = $1 AND session_name = $2 AND dedup_id = ''`, s.Namespace, s.Name); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE items SET state = CASE WHEN state = 'queued' THEN 'removed' ELSE 'done' END,
-			session_ns = '', session_name = '', prompt = '', labels = NULL, finished_at = now()
-			WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
-			return err
-		}
-		// The counters of its runs stay.
-		if _, err := tx.Exec(ctx, `DELETE FROM runs WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `DELETE FROM messages WHERE session_ns = $1 AND session_name = $2`, s.Namespace, s.Name)
-		return err
-	})
 }

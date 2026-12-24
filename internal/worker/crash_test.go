@@ -287,7 +287,8 @@ func TestATypedMessageHoldsBackTheNextButNotAnInterrupt(t *testing.T) {
 	w.send(s, "a", "slow")
 	w.send(s, "b", "next")
 	w.eventually("typed", func() bool { return slices.Equal(w.given(s), []string{"one", "slow"}) })
-	_, _, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "c", "now", queue.LaneInterrupt)
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "c", "now",
+		queue.LaneInterrupt, queue.Trigger{}, queue.Log{})
 	must(t, err)
 	w.eventually("the interrupt lane", func() bool { return slices.Equal(w.given(s), []string{"one", "slow", "now"}) })
 	w.pod(s).interrupt("turn-of-slow")

@@ -104,10 +104,11 @@ func TestAFinishedRunIsInTheHistory(t *testing.T) {
 	// A token shape across the end of the preview, put together here so that no scanner sees it.
 	token := "gh" + "p_" + strings.Repeat("A1", 15)
 	prompt := strings.Repeat("a", promptPreview-11) + " " + token + " " + strings.Repeat("b", promptPreview)
-	item, _, err := w.queue.Enqueue(context.Background(), queue.Event{
+	stored, err := w.queue.Store(context.Background(), queue.Event{
 		Pool: p, Prompt: prompt, DedupID: "one", Labels: map[string]string{"team": "y", "ticket": "7"},
 	})
 	must(t, err)
+	item := stored.Item
 	w.operate()
 
 	w.eventually("the turn", func() bool {
@@ -344,6 +345,7 @@ func ended(w *world, name string) *v1alpha1.Session {
 	claim.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Session", Name: name, UID: s.UID}}
 	w.create(claim)
 
+	w.row(s)
 	w.send(name, "m", "said")
 	messages, err := w.queue.Messages(ctx, queue.SessionRef{Namespace: w.ns, Name: name})
 	must(w.t, err)
@@ -642,8 +644,9 @@ func TestPoolLabelsFit(t *testing.T) {
 		want[fmt.Sprintf("p%02d", i)] = "pool"
 	}
 	p := w.pool("p", 1, func(p *v1alpha1.SessionPool) { p.Labels = pool })
-	item, _, err := w.queue.Enqueue(context.Background(), queue.Event{Pool: p, Prompt: "one", DedupID: "one", Labels: message})
+	stored, err := w.queue.Store(context.Background(), queue.Event{Pool: p, Prompt: "one", DedupID: "one", Labels: message})
 	must(t, err)
+	item := stored.Item
 	w.operate()
 	w.eventually("the session", func() bool { return w.get(name(item), &v1alpha1.Session{}) == nil })
 	if got := w.object(name(item)).Spec.Labels; !maps.Equal(got, want) {

@@ -216,9 +216,9 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: string(scenario)}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
 		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
-	item, _, err := store.Enqueue(ctx, queue.Event{Pool: queue.PoolRef{Namespace: ns, Name: "p"}, Prompt: "work", DedupID: "e1"})
+	stored, err := store.Store(ctx, queue.Event{Pool: queue.PoolRef{Namespace: ns, Name: "p"}, Prompt: "work", DedupID: "e1"})
 	check(t, err)
-	name := "session-" + item.ID.String()
+	name := "session-" + stored.Item.ID.String()
 	var session v1alpha1.Session
 	phase := func() v1alpha1.SessionPhase {
 		_ = k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &session)
@@ -239,7 +239,8 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 	stop()
 	stop = operate()
 	eventually(t, "the end of the first turn", counted(func(turns, open bool) bool { return turns && !open }))
-	_, _, err = store.AddMessage(ctx, queue.SessionRef{Namespace: ns, Name: name}, "m1", "again", queue.LaneRegular)
+	_, err = store.AddMessage(ctx, queue.SessionRef{Namespace: ns, Name: name}, "m1", "again", queue.LaneRegular,
+		queue.Trigger{}, queue.Log{})
 	check(t, err)
 	eventually(t, "the idle exit", func() bool { return phase() == v1alpha1.PhaseFinished })
 

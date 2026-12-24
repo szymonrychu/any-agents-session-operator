@@ -97,13 +97,13 @@ func (q *fakeQueue) Remove(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (q *fakeQueue) Enqueue(_ context.Context, e queue.Event) (queue.Item, bool, error) {
+func (q *fakeQueue) Store(_ context.Context, e queue.Event) (queue.Stored, error) {
 	if q.fail != nil {
-		return queue.Item{}, false, q.fail
+		return queue.Stored{}, q.fail
 	}
 	item := queue.Item{ID: uuid.New(), Pool: e.Pool, Prompt: e.Prompt, State: queue.StateQueued, DedupID: e.DedupID}
 	q.items = append(q.items, item)
-	return item, true, nil
+	return queue.Stored{Outcome: queue.OutcomeStarted, Item: item}, nil
 }
 
 func (q *fakeQueue) Messages(context.Context, queue.SessionRef) ([]queue.Message, error) {

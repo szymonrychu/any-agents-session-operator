@@ -332,6 +332,19 @@ func newHarness(t *testing.T) *harness {
 	check(t, err)
 	t.Cleanup(q.Close)
 	h.queue = q
+	// The Sessions of the objects, as the controller leaves them after their first run: they take messages.
+	for _, o := range objects {
+		s, ok := o.(*v1alpha1.Session)
+		if !ok {
+			continue
+		}
+		_, err := q.EnqueueSession(t.Context(), queue.SessionRef{Namespace: s.Namespace, Name: s.Name}, string(s.UID),
+			queue.PoolRef{}, 0, queue.Trigger{}, queue.Log{})
+		check(t, err)
+		item, err := q.Claim(t.Context(), queue.Limits{})
+		check(t, err)
+		check(t, q.Release(t.Context(), item.ID, true))
+	}
 	tokenFile := filepath.Join(t.TempDir(), "admin")
 	check(t, os.WriteFile(tokenFile, []byte(adminToken+"\n"), 0o600))
 	dialer := &net.Dialer{}

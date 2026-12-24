@@ -29,8 +29,7 @@ import (
 )
 
 const (
-	maxText = 256 << 10
-	// maxBody leaves room for the JSON escaping of maxText.
+	// maxBody leaves room for the JSON escaping of session.MaxText.
 	maxBody = 2 << 20
 	// maxBodies bounds what the requests in work may declare together: a body is held in memory,
 	// several times its size while it is decoded.

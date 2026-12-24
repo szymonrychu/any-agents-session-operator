@@ -71,14 +71,19 @@ func poolOf(s *v1alpha1.Session) queue.PoolRef {
 
 func (d slots) Enqueue(ctx context.Context, s *v1alpha1.Session) (bool, error) {
 	ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
+	// For an event of a pool the row is there already and keeps its own trigger.
+	item, err := d.queue.EnqueueSession(ctx, ref, string(s.UID), poolOf(s), int(s.Spec.Priority),
+		queue.Trigger{Kind: "resource", Name: s.Name, ID: string(s.UID), At: s.CreationTimestamp.Time}, queue.Log{})
+	if err != nil {
+		return false, err
+	}
 	// The starting prompt is the first message.
 	if s.Spec.Prompt != "" {
 		if err := d.queue.AddFirst(ctx, ref, promptID, s.Spec.Prompt); err != nil {
 			return false, err
 		}
 	}
-	item, err := d.queue.EnqueueSession(ctx, ref, poolOf(s), int(s.Spec.Priority))
-	return item.State == queue.StateRemoved, err
+	return item.State == queue.StateRemoved, nil
 }
 
 func (d slots) Assigned(ctx context.Context, ref controller.SessionRef) (bool, error) {
