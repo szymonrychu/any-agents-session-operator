@@ -203,7 +203,9 @@ metadata:
     {{- include "aaso.labels" $root | nindent 4 }}
     app.kubernetes.io/component: {{ .component }}
 spec:
+  {{- if not (and $gateway $c.autoscaling.enabled) }}
   replicas: {{ $c.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "aaso.selector" $root | nindent 6 }}
