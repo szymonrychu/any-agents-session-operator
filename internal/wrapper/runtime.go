@@ -141,7 +141,7 @@ func New(cfg Config) (*Runtime, error) {
 		dir: dir, dead: make(chan struct{}), closing: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
 	}
-	if cfg.SelfCommand != nil {
+	if cfg.SelfCommand != nil || cfg.ChatURL != "" {
 		if err := r.serveTools(); err != nil {
 			r.Close()
 			return nil, fmt.Errorf("start MCP server: %w", err)
