@@ -45,7 +45,8 @@ spec:
     {{- include "aaso.selector" . | nindent 4 }}
     app.kubernetes.io/component: api
   ports:
-    - {name: http, port: {{ .Values.api.port }}, targetPort: http}
+    # An egress rule may point here, as at the gateway: keep targetPort a number.
+    - {name: http, port: {{ .Values.api.port }}, targetPort: {{ .Values.api.port }}}
 {{- range list "controller" "api" "mcp-gateway" }}
 ---
 apiVersion: v1

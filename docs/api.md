@@ -4,7 +4,8 @@ Clients talk only to this API, never to session pods. Every `/v1` call needs
 `Authorization: Bearer <token>`: the admin token, or the token of one SessionPool
 (in the Secret `<pool>-token`, made by the operator; a deleted Secret is replaced within a
 minute). A pool token sees its pool, items and Sessions only; everything else answers 404.
-There are no query tokens.
+There are no query tokens. The one exception: the three reads of `/v1/history` need no token
+and read none, see [History](#history).
 
 ## Endpoints
 
@@ -22,7 +23,11 @@ There are no query tokens.
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |
 | `POST /v1/sessions/{ns}/{name}/interrupt` | 409 when no turn runs. |
 | `POST /v1/sessions/{ns}/{name}/stop` | 202, sets `spec.stop`. |
-| `DELETE /v1/sessions/{ns}/{name}` | 202, deletes the Session and, through its finalizer, its data. |
+| `DELETE /v1/sessions/{ns}/{name}` | 202, deletes the Session and, through its finalizer, its data, all its runs in the history too. |
+| `GET /v1/history` | Finished runs, newest end first. No token. |
+| `GET /v1/history/{uid}/{run}` | The events of a run, in pages. No token. |
+| `GET /v1/history/{uid}/{run}/{seq}` | One event in full. No token. |
+| `DELETE /v1/history/{uid}/{run}` | 204, erases one run; admin token only; 409 while its Session exists. |
 | `GET /healthz`, `/readyz` | No token. |
 
 ## Messages
@@ -57,7 +62,9 @@ with `aaso:` (400). `text` is at most 256 KiB (413);
 
 The `methods` and `paths` of an egress rule bind only traffic that goes through the proxy,
 which also adds the token. An agent can connect directly to any listed host, without a token,
-and there no method or path rule applies.
+and there no method or path rule applies. For this API it means: an agent whose rules list it
+can read all of [History](#history) on the direct way too. For everything else the API asks for
+a token.
 
 ## Events
 
@@ -141,6 +148,91 @@ a child can show before the call that started it.
   can a save that takes more than 15s. Their events up to then are in the log.
 - The log is a record of what Claude wrote, not proof against an agent that edits its own
   files.
+
+## History
+
+A finished run stays readable for the `historyHours` of its pool, counted from its end, also
+when its Session is gone. The hours are fixed when the run ends: a later change of the pool does
+not move it. A Session without a pool has the hours of `--default-history-hours`. With 0 hours,
+and for a run that ends after its pool was deleted, there is no history. A run whose time is
+over is gone from every read at once; its data is erased within the next hour. A run in progress
+is not listed. A run that never started (`boot_failed`, `never_started`) is listed too, with
+little or no content.
+
+Reading needs no token; who can reach the API port can read
+(see [README](../README.md#history)).
+
+Deleting a Session (`DELETE /v1/sessions/{ns}/{name}` or `kubectl delete`) erases all its runs.
+Expiry (`ttlAfterLastActivity`) does not. `DELETE /v1/history/{uid}/{run}` erases one run of a
+Session that is gone.
+
+### The list
+
+`GET /v1/history?namespace=&agent=&pool=&label=k=v&since=&until=&limit=&after=`
+
+Every filter is optional. `label` can be repeated and all must match. `since` and `until`
+(RFC 3339) select by the end of the run: `since` included, `until` not. `limit` is 1 to 200,
+default 50. The answer is `{"runs": [...], "next": "..."}`; pass `next` as `after` for the
+following page. Without `next` there is none.
+
+An entry of `runs`:
+
+| Field | Is |
+|---|---|
+| `uid`, `run` | What names the run in the addresses. |
+| `namespace`, `session` | The Session. |
+| `agent`, `pool` | Names; `pool` is empty without one. |
+| `labels` | Those of the Session. |
+| `prompt` | The first 200 characters of the prompt of the Session, the same for each of its runs. Only known token shapes are masked in it. |
+| `reason` | Why it ended: `idle`, `stopped`, `claude_died`, `boot_failed`, `never_started`, `interrupted`, `aborted`, `lost` (the `reason` of `aaso_runs_total`). |
+| `startedAt`, `endedAt`, `eraseAt` | RFC 3339. |
+
+### The events of a run
+
+`GET /v1/history/{uid}/{run}?view=&type=&after=` answers `{"events": [...], "next": 17}`.
+
+- `view` is `short` (default) or `full`. `full` returns each event as
+  [Events](#events) describes it, with its `id` and `run`.
+- `type` keeps only events of that type; repeat it for more. It filters what the view has: a type
+  the short form leaves out gives nothing there.
+- A page holds up to 256 KiB of events in the short view and 4 MiB in the full one, and at
+  least one event if it has one to show. It also ends after 32 MiB of the log were read, so a
+  page can be empty and still have a `next`. Pass `next` as `after` until there is none.
+
+The short form:
+
+| `type` | Kept beside `id`, `type`, `time`, `turn_id`, `agent_id` |
+|---|---|
+| `user.message`, `agent.message`, `session.compacted` | `source`, `text` up to 4096 bytes |
+| `turn.started` of a slash command | `source`, `text` up to 4096 bytes |
+| `agent.tool_use` | `tool_use_id`, `name`, `input`: the first 200 characters of its JSON, as a string |
+| `agent.tool_result` | `tool_use_id`, `name`, `is_error`, `bytes`, `text`: the first 200 characters |
+| `turn.completed`, `turn.failed`, `turn.interrupted` | `reason`, `duration_ms`; the answer is in the last `agent.message` |
+| `subagent.finished` | `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `reason` |
+
+All other events are left out. Every other string is cut to 200 characters too. A field that is
+empty, zero or false is absent. `cut: true` says that the short form cut something,
+`truncated: true` that the log already had it cut. `bytes` is the full size of `text` or
+`input`: always there for a tool result, elsewhere when it was cut.
+
+To see a cut event in full, take its id, which is `<run>.<seq>`, and ask
+`GET /v1/history/{uid}/{run}/{seq}`. The answer is the event object, as in `view=full`.
+
+What the log lacks ([What is cut or missing](#what-is-cut-or-missing)), history lacks too.
+
+### Limits and codes
+
+One API copy serves at most 8 of the three reads at once; a further one gets 503
+`too_many_requests`. A request has 30 seconds.
+
+| Code | When |
+|---|---|
+| 400 `bad_request` | A bad `limit` (outside 1 to 200), time, cursor, `label` (no `=`, or one key with two values), `view` or `after`. |
+| 401 | `DELETE` without a token. |
+| 403 `admin_only` | `DELETE` with another token than the admin's, a pool token included. |
+| 404 `not_found` | No such run or event, its time is over, or its namespace is not served. |
+| 409 `session_exists` | `DELETE` of a run whose Session exists. |
+| 503 `too_many_requests` | All 8 places are taken. |
 
 ## What runs once
 

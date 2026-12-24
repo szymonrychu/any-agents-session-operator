@@ -79,6 +79,8 @@ controller:
   workers: ""
   startTimeout: ""
   defaultTTL: ""
+  # Hours a finished run of a Session without a pool stays readable; 0 keeps none.
+  defaultHistoryHours: ""
   dedupRetention: ""
   proxyImage: ""
   extraArgs: []
@@ -120,6 +122,8 @@ crds:
 # Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
 # pods. The MCP gateway admits the session pods of the listed namespaces. The metrics port of
 # the controller and the gateway admits metricsFrom only.
+# WARNING: GET /v1/history of the API needs no login. While this is off, every pod of the cluster
+# can read the prompts, answers and tool outputs of all pools. See "History" in the README.
 networkPolicy:
   enabled: false
   apiIngressFrom: []

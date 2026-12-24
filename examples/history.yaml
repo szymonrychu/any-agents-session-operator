@@ -1,0 +1,41 @@
+# An agent that reads the history of finished runs (docs/api.md, "History"), on top of
+# quickstart.yaml. Give a SessionPool the agentRef history. Set the wrapper image as in
+# quickstart.yaml. The host is the API Service of a release "aaso" in the namespace
+# any-agents-session-operator. No token goes with it: reading needs none, and the rule allows
+# nothing else of the API through the proxy.
+#
+# The chart needs two values, with the Session namespace in place of sessions:
+#
+#   serviceNamespaces: [any-agents-session-operator]
+#   networkPolicy:
+#     enabled: true
+#     apiIngressFrom:          # list your other clients here too
+#       - namespaceSelector:
+#           matchLabels: {kubernetes.io/metadata.name: sessions}
+#         podSelector:
+#           matchLabels: {any-agents.io/role: agent}
+#
+# The agent then asks, for example:
+#
+#   curl -sG http://aaso-any-agents-session-operator-api.any-agents-session-operator.svc:8080/v1/history --data-urlencode "label=team=docs" --data-urlencode "limit=10"
+apiVersion: any-agents.io/v1alpha1
+kind: AgentHttpEgress
+metadata:
+  name: history
+spec:
+  rules:
+    - host: aaso-any-agents-session-operator-api.any-agents-session-operator.svc
+      port: 8080
+      scheme: http
+      methods: [GET]
+      paths: ["/v1/history", "/v1/history/*"]
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: history
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.4.0
+  egressRefs: [history]
