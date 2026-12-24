@@ -10,6 +10,7 @@
 #     data-read-static data-network data-rotate                           (case-data.sh)
 #     tr-payloads tr-background tr-idle-race tr-memory tr-bad-image       (case-triggers.sh)
 #     history-load history-expiry                                         (case-load.sh)
+#     self-name self-many                                                 (case-self.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
