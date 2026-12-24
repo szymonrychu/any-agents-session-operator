@@ -12,11 +12,46 @@ env:
   CGO_ENABLED: "0"
 
 jobs:
+  # What a pull request changes decides which jobs run; a push to main runs them all. The jobs
+  # test for != 'false', so that they also run when this job fails.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+      gvisor: ${{ steps.paths.outputs.gvisor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: paths
+        run: |
+          code=true gvisor=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # HEAD is the merge of the pull request into its base, so HEAD^1 is the base.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            rest=$(grep -vE '^(docs|examples)/|\.md$' <<<"$files" || true)
+            [ -n "$rest" ] || code=false
+            grep -qE '^(images/gvisor/|cmd/|internal/|test/gvisor/|go\.|\.github/)' <<<"$rest" || gvisor=false
+          fi
+          printf 'code=%s\ngvisor=%s\n' "$code" "$gvisor" | tee -a "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      # Go build and module folders. Saved once per go.sum and mise.toml, so pull requests add
+      # to the 10 GB of the repository only when those change. The tests run with -count=1.
+      - &gocache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ github.job }}-${{ runner.arch }}-${{ strategy.job-index }}-${{ hashFiles('go.sum', 'mise.toml') }}
+          restore-keys: go-${{ github.job }}-${{ runner.arch }}-${{ strategy.job-index }}-
       - run: mise run lint
       - run: go mod tidy -diff
       - run: go vet ./...
@@ -26,6 +61,8 @@ jobs:
   # PostgreSQL and the S3 server themselves with the Docker of the runner; controller, worker
   # and e2e also need the envtest binaries, and controller needs helm.
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - *gocache
       - name: Tests with the race detector, no test may skip
         env:
           PART: ${{ matrix.part }}
@@ -57,10 +95,13 @@ jobs:
           [ -z "$skipped" ] || { echo "skipped tests:"; echo "$skipped"; exit 1; }
 
   generated:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - *gocache
       - run: mise run generate
       - name: Fail on stale generated files
         run: |
@@ -83,6 +124,8 @@ jobs:
       - run: helm template ci charts/any-agents-session-operator -f helmfile.values.yaml --set adminToken.value=ci --set mcpGatewayKey.value=ci-only-key-of-thirty-two-chars-long --set webhook.enabled=true --set webhook.publicURL=https://hooks.example.com --set webhook.ingress.enabled=true --set webhook.ingress.tlsSecret=ci-tls --set webhook.httpRoute.enabled=true --set webhook.gateway.enabled=true --set webhook.gateway.className=ci --set webhook.gateway.tlsSecret=ci-tls --set networkPolicy.enabled=true --set-json 'networkPolicy.webhookIngressFrom=[{"namespaceSelector":{}}]' >/dev/null
 
   images:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +139,8 @@ jobs:
 
   # The launcher and the real wrapper inside gVisor, in containers with the rights of a session pod.
   gvisor:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.gvisor != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +150,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - *gocache
       - name: Let ordinary users make user namespaces, which Ubuntu refuses
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test the image
