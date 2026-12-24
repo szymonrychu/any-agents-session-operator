@@ -50,13 +50,14 @@ YAML
     check "AgentAuth $1 is not accepted" k wait --for=condition=Accepted "agentauth/aaso-test-$1" --timeout=90s
   }
   # The env and the managed settings hold the placeholder where Claude wants a credential, and the
-  # endpoint and own model names.
+  # endpoint and own model names; the managed settings also the other credential, as empty text.
   holds_login() { # report variable url
     check "the login in env or managed settings of the agent: $1" jq -e --arg v "$2" --arg url "$3" '
       ({($v): "placeholder", ANTHROPIC_BASE_URL: $url, ANTHROPIC_MODEL: "team/aaso-default",
         ANTHROPIC_DEFAULT_OPUS_MODEL: "team/aaso-opus", ANTHROPIC_DEFAULT_SONNET_MODEL: "team/aaso-sonnet",
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "team/aaso-haiku", CLAUDE_CODE_SUBAGENT_MODEL: "team/aaso-subagent"}) as $want
-      | .env == $want and .managed == $want' <<<"$1"
+      | (if $v == "ANTHROPIC_API_KEY" then "ANTHROPIC_AUTH_TOKEN" else "ANTHROPIC_API_KEY" end) as $other
+      | .env == $want and .managed == $want + {($other): ""}' <<<"$1"
   }
   endpoint() { # name header variable
     local got url bearer='' key=''

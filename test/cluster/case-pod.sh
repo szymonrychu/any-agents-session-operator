@@ -104,7 +104,7 @@ idleTimeout: 20s
 initContainers:
   - {name: aaso-init, image: $WRAPPER_IMAGE, command: ["true"], securityContext: {runAsUser: 65534}}
 sidecarContainers:
-  - {name: aaso-root, image: $WRAPPER_IMAGE, command: [sleep, "3600"], securityContext: {runAsUser: 0, runAsNonRoot: false}}
+  - {name: aaso-root, image: $WRAPPER_IMAGE, command: [sh, -c, "trap exit TERM; sleep 3600 & wait"], securityContext: {runAsUser: 0, runAsNonRoot: false}}
 YAML
     start 'pod hold'
     reported >/dev/null
@@ -115,6 +115,10 @@ YAML
     check "the pod does not list the pull Secrets $want" test "$(k get pod "$pod" -o json | jq -c '[.spec.imagePullSecrets[]?.name]')" = "$want"
     check 'an image pull failed' test "$(k get events --field-selector "involvedObject.name=$pod" -o json |
       jq '[.items[] | select(.message | test("ImagePull|pull image"; "i") and test("Failed|BackOff"))] | length')" = 0
+    check 'the init container has not run, or the sidecar does not run' jq -e \
+      '[.status.initContainerStatuses[]?, .status.containerStatuses[]?]
+        | any(.name == "aaso-init" and .state.terminated.exitCode == 0) and any(.name == "aaso-root" and .state.running != null)' \
+      <<<"$(k get pod "$pod" -o json)"
     send release
     turn 1 60
     wait_for 120 'idle end beside the sidecar' entry idle
