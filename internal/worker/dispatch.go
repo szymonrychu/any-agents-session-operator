@@ -88,16 +88,16 @@ func (d slots) Enqueue(ctx context.Context, s *v1alpha1.Session) error {
 	return d.queue.AddFirst(ctx, ref, promptID, s.Spec.Prompt)
 }
 
-func (d slots) Ended(ctx context.Context, ref controller.SessionRef) (string, bool, error) {
+func (d slots) Ended(ctx context.Context, ref controller.SessionRef) (string, string, bool, error) {
 	row, err := d.queue.Session(ctx, queueRef(ref))
 	switch {
 	case errors.Is(err, queue.ErrNotFound):
-		return "", false, nil
+		return "", "", false, nil
 	// The row of an object of the same name that is gone.
 	case err != nil || row.UID != "" && row.UID != string(ref.UID):
-		return "", false, err
+		return "", "", false, err
 	}
-	return row.Reason, row.Ended, nil
+	return row.Reason, row.Message, row.Ended, nil
 }
 
 func (d slots) End(ctx context.Context, ref controller.SessionRef, reason string) error {
@@ -451,7 +451,7 @@ func (d *dispatcher) waiting(ctx context.Context, s *v1alpha1.Session) error {
 	if err != nil {
 		return err
 	}
-	_, ended, err := slots{queue: d.Queue}.Ended(ctx, controller.SessionRef{Namespace: s.Namespace, Name: s.Name, UID: s.UID})
+	_, _, ended, err := slots{queue: d.Queue}.Ended(ctx, controller.SessionRef{Namespace: s.Namespace, Name: s.Name, UID: s.UID})
 	switch {
 	case err != nil:
 		return err

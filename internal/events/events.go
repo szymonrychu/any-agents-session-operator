@@ -33,6 +33,8 @@ const (
 	SessionTrimmed Type = "session.trimmed"
 	// SessionCompacted: claude compacted the conversation.
 	SessionCompacted Type = "session.compacted"
+	// SessionCloseRequested: claude asked for the end of the session; Text says why.
+	SessionCloseRequested Type = "session.close_requested"
 
 	// HookFinished: a hook ran (Phase, Hook, DurationMS).
 	HookFinished Type = "hook.finished"
@@ -80,6 +82,9 @@ const (
 
 // StopMessageID starts the message ids of the closing.
 const StopMessageID = "aaso:stop:"
+
+// SelfMessageID starts the ids of the messages that follow a self-command.
+const SelfMessageID = "aaso:self:"
 
 // Event is the data of one server-sent event; only the fields of its Type are set.
 type Event struct {

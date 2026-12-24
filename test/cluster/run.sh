@@ -17,7 +17,7 @@ PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get th
 KEEP=${KEEP:-}
 GVISOR=${GVISOR:-}
 
-cases=(message tool mcp resume stop)
+cases=(message tool mcp resume stop self)
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=case-webhook.sh
 . "$here/case-webhook.sh"
@@ -154,6 +154,7 @@ spec:
     image: $WRAPPER_IMAGE
     resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
   idleTimeout: 20s
+  selfCommand: {enabled: true}
   terminationGracePeriodSeconds: 30
   stopMessage: aaso-test says stop
   labels: {any-agents.io/history-reader: "true"} # for an operator whose API admits only those
@@ -286,14 +287,16 @@ case_resume() {
   check 'the second run is in the same pod' test "${first##* on }" != "${second##* on }"
 }
 
-entry() {
+entry() { # reason
   found=$(curl -fsS --max-time 15 "$API/history?namespace=$NAMESPACE&pool=aaso-test" |
-    jq -ce --arg s "$session" 'first(.runs[] | select(.session == $s and .reason == "stopped"))')
+    jq -ce --arg s "$session" --arg r "$1" 'first(.runs[] | select(.session == $s and .reason == $r))')
 }
-history_holds() { # text of an answer
+history_has() { # jq condition on an event, jq arguments
   curl -fsS --max-time 15 "$API/history/$(jq -r '"\(.uid)/\(.run)"' <<<"$found")?view=full" |
-    jq -e --arg t "$1" 'any(.events[]; .type == "turn.completed" and .text == $t)' >/dev/null
+    jq -e "${@:2}" "any(.events[]; $1)" >/dev/null
 }
+# shellcheck disable=SC2016 # a jq program
+history_holds() { history_has '.type == "turn.completed" and .text == $t' --arg t "$1"; } # text of an answer
 
 case_stop() {
   start "stop $run"
@@ -301,7 +304,7 @@ case_stop() {
   check 'the prompt was not answered' says 1 "ready $run"
   check 'the stop was refused' api_call "/sessions/$NAMESPACE/$session/stop" -X POST -o /dev/null
   # The Session is deleted right after its end: what it answered is read from the history.
-  wait_for 90 'stopped run in the history' entry
+  wait_for 90 'stopped run in the history' entry stopped
   check 'the history lacks the answer' history_holds "handover $run: aaso-test says stop"
 }
 

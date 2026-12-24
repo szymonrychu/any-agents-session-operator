@@ -962,6 +962,39 @@ func TestMCPConfigIsPassedOrFailsTheBoot(t *testing.T) {
 	if argv := fmt.Sprint(g.fakeLog("start")[0]["argv"]); !strings.Contains(argv, "--mcp-config "+good) {
 		t.Fatalf("argv = %s", argv)
 	}
+	for _, given := range []string{good, ""} {
+		g := newRig(t, "", func(c *Config) { c.MCPConfig, c.SelfCommand = given, []string{} })
+		ev := g.events("")
+		g.start("x")
+		ev.wait(t, "completed", typed("turn.completed"))
+		argv, _ := g.fakeLog("start")[0]["argv"].([]any)
+		i := slices.Index(argv, any("--mcp-config"))
+		if i < 0 || i+1 >= len(argv) || argv[i+1] == given {
+			t.Fatalf("argv = %v", argv)
+		}
+		var file struct {
+			Servers map[string]map[string]string `json:"mcpServers"`
+		}
+		b, err := os.ReadFile(fmt.Sprint(argv[i+1]))
+		if err == nil {
+			err = json.Unmarshal(b, &file)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := file.Servers["session"]
+		if own["type"] != "http" || !strings.HasPrefix(own["url"], "http://127.0.0.1:") {
+			t.Fatalf("session = %v", own)
+		}
+		delete(file.Servers, "session")
+		want := map[string]map[string]string{}
+		if given != "" {
+			want["a"] = map[string]string{"type": "http", "url": "http://a.test/mcp"}
+		}
+		if !maps.EqualFunc(file.Servers, want, maps.Equal) {
+			t.Fatalf("given %q: servers = %v", given, file.Servers)
+		}
+	}
 	for _, path := range []string{bad, filepath.Join(dir, "missing.json")} {
 		g := newRig(t, "", func(c *Config) { c.MCPConfig = path })
 		ev := g.events("")
@@ -1396,7 +1429,7 @@ func TestAMessageClaudeNeverRecordedIsDropped(t *testing.T) {
 
 // Claude records a command it expands or reports, not one its screen handles alone.
 func TestSlashCommandConfirmation(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true}]}`)
+	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true, "panel": true}]}`)
 	g.start("")
 	if _, out := g.message("c1", "/clear"); out["confirmed"] != true {
 		t.Fatalf("/clear = %v", out)

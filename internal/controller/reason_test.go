@@ -14,7 +14,7 @@ func TestAStartTimeoutNeverStarted(t *testing.T) {
 		s := &v1alpha1.Session{Status: v1alpha1.SessionStatus{Conditions: []metav1.Condition{
 			{Type: ConditionAborted, Status: metav1.ConditionTrue, Reason: reason},
 		}}}
-		if got := endReason(s, -1, false, false); got != want {
+		if got := endReason(s, -1, false, ""); got != want {
 			t.Errorf("%s = %s, want %s", reason, got, want)
 		}
 	}

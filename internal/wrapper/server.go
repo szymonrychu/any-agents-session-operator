@@ -101,6 +101,8 @@ func failSession(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errExiting), errors.Is(err, errNotReady), errors.Is(err, errNotStarted), errors.Is(err, errStarted), errors.Is(err, errBusy):
 		fail(w, http.StatusConflict, err.Error())
+	case errors.Is(err, session.ErrSelfCommand):
+		fail(w, http.StatusConflict, errBusy.Error())
 	case errors.Is(err, session.ErrNoTurn):
 		fail(w, http.StatusConflict, "no_turn")
 	case errors.Is(err, session.ErrDialogOpen):

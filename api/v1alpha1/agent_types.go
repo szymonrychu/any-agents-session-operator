@@ -69,6 +69,19 @@ type McpServerRef struct {
 	DeniedTools []ToolName `json:"deniedTools,omitempty"`
 }
 
+// AllowedCommand is one entry of the list of selfCommand.
+// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*( \*)?$`
+type AllowedCommand string
+
+// SelfCommand lets the agent run commands in its own session and end it.
+type SelfCommand struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// AllowedCommands: name allows the bare command, "name *" any text after it.
+	// +kubebuilder:default={"compact *","reload-plugins","reload-skills","self-close"}
+	// +optional
+	AllowedCommands []AllowedCommand `json:"allowedCommands"`
+}
+
 type AgentSpec struct {
 	Harness Harness `json:"harness"`
 	// AuthRef is the AgentAuth Claude logs in with.
@@ -142,6 +155,8 @@ type AgentSpec struct {
 	McpToolOverrideRefs []ObjectName `json:"mcpToolOverrideRefs,omitempty"`
 	// +kubebuilder:validation:MaxItems=16
 	EgressRefs []ObjectName `json:"egressRefs,omitempty"`
+	// +optional
+	SelfCommand *SelfCommand `json:"selfCommand,omitempty"`
 }
 
 // ConditionStatus is the status of the configuration kinds.

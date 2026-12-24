@@ -11,6 +11,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
+	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -20,40 +21,47 @@ const (
 	idleSoon = time.Second
 )
 
-// watchIdle ends the run of a pod whose claude was idle for the idleTimeout of its Agent: it
-// marks the Session ended, unless a message waits, and then asks the pod to close. A pod that
-// refuses takes the mark back.
-func (f *follower) watchIdle(ctx context.Context, ref controller.SessionRef, to wrapperclient.Target) {
+// watchIdle ends the run of a pod whose claude was idle for the idleTimeout of its Agent, or
+// asked for the end and finished its reply: it marks the Session ended, unless a message waits,
+// and then asks the pod to close. A pod that refuses takes the mark back. asked ends a wait.
+func (f *follower) watchIdle(ctx context.Context, ref controller.SessionRef, to wrapperclient.Target, asked <-chan struct{}) {
 	s := queueRef(ref)
 	// What an Agent has by default, for one that is gone before it was read.
 	timeout := time.Hour
 	// An operator that stopped after the mark is made good here.
-	reason, ended, err := slots{queue: f.Queue}.Ended(ctx, ref)
-	marked := err == nil && ended && reason == "idle"
+	by, _, ended, err := slots{queue: f.Queue}.Ended(ctx, ref)
+	marked := err == nil && ended && (by == queue.ReasonIdle || by == queue.ReasonSelfClosed)
 	var wait time.Duration
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-asked:
 		case <-time.After(wait):
 		}
 		wait = idleSoon
 		if !marked {
 			timeout = f.idleTimeout(ctx, ref, timeout)
-			if timeout <= 0 {
-				wait = idleLook
-				continue
-			}
 			state, err := f.Wrapper.State(ctx, to)
 			if err != nil {
 				continue
 			}
-			if left := timeout - time.Duration(state.IdleMS)*time.Millisecond; left > 0 {
+			reason, message := queue.ReasonIdle, ""
+			switch left := timeout - time.Duration(state.IdleMS)*time.Millisecond; {
+			case state.SelfClose != nil:
+				if state.IdleMS == 0 {
+					continue // the reply goes on
+				}
+				reason, message = queue.ReasonSelfClosed, state.SelfClose.Explanation
+			case timeout <= 0:
+				wait = idleLook
+				continue
+			case left > 0:
 				wait = min(max(left, idleSoon), idleLook)
 				continue
 			}
-			if marked, err = f.Queue.EndIdle(ctx, s, string(ref.UID)); err != nil {
-				slog.Warn("ending an idle session failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+			if marked, err = f.Queue.EndIdle(ctx, s, string(ref.UID), reason, message); err != nil {
+				slog.Warn("ending a session failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 			}
 			if !marked {
 				continue // a message waits
@@ -70,7 +78,7 @@ func (f *follower) watchIdle(ctx context.Context, ref controller.SessionRef, to 
 			err := f.Queue.Revive(revive, s, string(ref.UID))
 			cancel()
 			if err != nil {
-				slog.Warn("taking back the idle end failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
+				slog.Warn("taking back the agreed end failed", "namespace", ref.Namespace, "session", ref.Name, "run", ref.Run, "err", err)
 				continue
 			}
 			marked = false
@@ -78,7 +86,8 @@ func (f *follower) watchIdle(ctx context.Context, ref controller.SessionRef, to 
 	}
 }
 
-// idleTimeout is that of the Agent now, last while the Agent cannot be read. 0 never ends a run.
+// idleTimeout is that of the Agent now, last while the Agent cannot be read. 0 never ends an
+// idle run.
 func (f *follower) idleTimeout(ctx context.Context, ref controller.SessionRef, last time.Duration) time.Duration {
 	var s v1alpha1.Session
 	if err := f.client.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, &s); err != nil {

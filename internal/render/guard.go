@@ -128,6 +128,10 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 	if matches > 0 && matches == len(operatorLabels) {
 		return errors.New("labels: these are the labels of the operator")
 	}
+	if s := spec.SelfCommand; s != nil && s.Enabled &&
+		slices.ContainsFunc(spec.McpServerRefs, func(r v1alpha1.McpServerRef) bool { return r.Name == "session" }) {
+		return errors.New("mcpServerRefs: session is the name of the wrapper's own MCP server, which selfCommand turns on")
+	}
 	return checkHooks(spec)
 }
 

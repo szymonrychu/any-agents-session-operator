@@ -141,6 +141,8 @@ func (s *Session) sourceLocked(ev transcript.Event) string {
 	switch {
 	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, stopID) }):
 		return fromStop
+	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, events.SelfMessageID) }) || s.selfRecordLocked(ev.Text):
+		return SourceSelf
 	case len(ids) > 0 || strings.HasPrefix(ev.Text, "<command-"):
 		return fromUser
 	}

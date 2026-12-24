@@ -2,6 +2,7 @@ package render
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -105,6 +107,11 @@ func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 		add(literal(spec.StopMessage), "WRAPPER_STOP_MESSAGE")
 	}
 	add((time.Duration(in.grace()) * time.Second).String(), "WRAPPER_STOP_GRACE")
+	if s := spec.SelfCommand; s != nil && s.Enabled {
+		// A nil slice would be null; an empty list is [].
+		list, _ := json.Marshal(append([]v1alpha1.AllowedCommand{}, s.AllowedCommands...))
+		add(string(list), "WRAPPER_SELF_COMMAND")
+	}
 	for _, v := range login {
 		add(literal(v.Value), v.Name)
 	}

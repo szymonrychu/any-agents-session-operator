@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,8 +98,8 @@ func (s *slots) Released(_ context.Context, r controller.SessionRef) error {
 
 func (s *slots) Enqueue(context.Context, *v1alpha1.Session) error { return nil }
 
-func (s *slots) Ended(context.Context, controller.SessionRef) (string, bool, error) {
-	return "", false, nil
+func (s *slots) Ended(context.Context, controller.SessionRef) (string, string, bool, error) {
+	return "", "", false, nil
 }
 
 func (s *slots) End(context.Context, controller.SessionRef, string) error { return nil }
@@ -813,5 +814,46 @@ func TestExitCodes(t *testing.T) {
 				t.Errorf("calls %v", w.pod.calls)
 			}
 		})
+	}
+}
+
+// The API server fills in the default list and checks the entries. An empty list is not the
+// default one.
+func TestSelfCommandList(t *testing.T) {
+	w := newWorld(t)
+	for name, c := range map[string]struct {
+		list any
+		want []v1alpha1.AllowedCommand
+		ok   bool
+	}{
+		"unset":     {nil, []v1alpha1.AllowedCommand{"compact *", "reload-plugins", "reload-skills", "self-close"}, true},
+		"own":       {[]any{"deploy *", "a:b-c_d"}, []v1alpha1.AllowedCommand{"deploy *", "a:b-c_d"}, true},
+		"empty":     {[]any{}, []v1alpha1.AllowedCommand{}, true},
+		"slash":     {[]any{"/compact"}, nil, false},
+		"arguments": {[]any{"effort low"}, nil, false},
+	} {
+		self := map[string]any{"enabled": true}
+		if c.list != nil {
+			self["allowedCommands"] = c.list
+		}
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+			"authRef": "auth", "harness": map[string]any{"image": "img:1"}, "selfCommand": self,
+		}}}
+		o.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Agent"))
+		o.SetNamespace(w.ns)
+		o.SetName(name)
+		err := k8s.Create(context.Background(), o)
+		if !c.ok {
+			if !apierrors.IsInvalid(err) {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		must(t, err)
+		got := &v1alpha1.Agent{}
+		must(t, w.get(name, got))
+		if !reflect.DeepEqual(got.Spec.SelfCommand.AllowedCommands, c.want) {
+			t.Errorf("%s: %#v", name, got.Spec.SelfCommand.AllowedCommands)
+		}
 	}
 }

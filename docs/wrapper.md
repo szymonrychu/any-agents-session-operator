@@ -15,7 +15,7 @@ One process per pod. It drives interactive Claude Code in a PTY and serves it ov
 | `POST /v1/saved` `{"seq"}` | the caller has every event up to `seq`: the process may end. 409 `not_ended` before `run.ended` or for a smaller `seq` |
 | `GET /v1/events` | server-sent events, resumable with `Last-Event-ID` |
 | `GET /v1/subagents` | the subagent files of this run, `application/gzip`: a tar of `<claude session id>/agent-<id>.jsonl` and `.meta.json`; 404 `no_subagents` |
-| `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once`, `transcript_bytes` and `idle_ms`: 0 while a turn, a delivery, the boot or background work runs, else the time since the last of them ended |
+| `GET /v1/state`, `/healthz`, `/readyz` | status; `state` has `background`, the unfinished background tasks, `run_id`, `last_seq`, the newest event, `ready_once`, `transcript_bytes`, `self_close` `{"explanation"}` (the first 4096 characters) once the agent asked to end, and `idle_ms`: 0 while a turn, a delivery, the boot or background work runs, else the time since the last of them ended; with `self_close`, background work does not count |
 
 `WRAPPER_PROTOCOL` must be `4`, the protocol of this wrapper, or the process does not start. Every
 answer names it as `X-Aaso-Protocol`, and the operator gives up a run whose wrapper names another.
@@ -65,6 +65,26 @@ slash command typed into a running turn: claude reports nothing that names it, s
 After an interrupted or crashed run the caller continues the conversation with a message of its
 own, sent like any first message.
 
+## Self-commands
+
+`WRAPPER_SELF_COMMAND` is the list of allowed commands as JSON, `[]` for an empty one (see
+[the README](../README.md#self-command-and-self-close)). With it set, the wrapper serves an MCP
+server `session` on a free port of `127.0.0.1` with the tools `self_command` and `self_close`.
+
+A command is held until the running turn is over and then typed as a turn of its own, followed
+by the next message. The order is: a message typed into the running turn that claude has not
+read yet, the command, the next message, waiting messages. From the call until the next message
+is typed, `POST /v1/messages` answers 409 `busy`, on both lanes. One exception: when no turn
+runs and the command waits only for a message that claude never read, a message is taken; while
+its turn runs it is 409 again, and at its end the unread one is dropped and the command starts.
+While a turn runs, `POST /v1/interrupt`
+drops the commands, the next message and the wish to close; with no turn running it answers 409
+`no_turn` and drops nothing.
+
+The turns of the command and of the next message, and their `user.message`, have the source
+`self`; the message has the id `aaso:self:<random>`. Claude Code 2.1.357 writes the records of a
+compaction after its turn: `session.compacted` carries the `turn_id` of the turn after it.
+
 ## Transcripts
 
 `GET /v1/transcript` returns whole lines only and may be read every few seconds during a turn.
@@ -92,12 +112,12 @@ say that it failed.
 The log holds every record claude writes to its transcripts, secrets masked:
 
 - `user.message`: `text` without the markers, `source` `user` (sent over the API or a slash
-  command), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
+  command), `self` (a self-command and the message after it), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
   notifications, interrupt notes and what claude writes itself). `turn.started` carries `text`
   only for a slash command, which claude may not record; `message.queued` carries it too.
 - `agent.message`, `agent.thinking` (a summary, when the model thinks at all), `agent.tool_use`,
   `agent.tool_result` with the tool's `name` and the whole output (of a failed command claude
-  keeps about 10,000 characters), `session.compacted`. A block of an unknown type in an answer
+  keeps about 10,000 characters), `session.compacted`, `session.close_requested` (`text` is the explanation of `self_close`). A block of an unknown type in an answer
   (`redacted_thinking`) shows as `agent.thinking` with the text `[<type>]`.
 - `agent.usage`: once per message, with its highest counts, when the next message of that agent
   follows or the turn, the subagent or the run ends.
@@ -115,7 +135,7 @@ the time it had to end.
 
 | Code | `reason` of `run.ended` | When |
 |---|---|---|
-| 0 | `idle_timeout`, `signal` | `POST /v1/close` while idle, or SIGTERM while no turn ran |
+| 0 | `idle_timeout`, `self_close`, `signal` | `POST /v1/close` while idle (`self_close`: the agent asked for it), or SIGTERM while no turn ran |
 | 1 | `claude_died` | claude died after it was ready; also when the wrapper itself cannot start (no events) |
 | 3 | `boot_failed` | claude never became ready, a failing start or resume hook included |
 | 4 | `start_timeout` | no `/v1/start` within `WRAPPER_START_TIMEOUT` (15m, `0` waits for ever) |
@@ -128,7 +148,8 @@ otherwise.
 
 ## Closing
 
-From the moment it closes (`run.closing`), messages and interrupts are refused with 409. On SIGTERM,
+From the moment it closes (`run.closing`), messages and interrupts are refused with 409. A close
+after `self_close` types no stop message. On SIGTERM,
 when claude was ready and `WRAPPER_STOP_MESSAGE` is set, that text is typed into the
 conversation on the interrupt lane, without an Escape, with the id `aaso:stop:<uuid>`. The
 wrapper waits for claude to record it and be ready again, or for a dialog or claude's end, and
@@ -153,7 +174,8 @@ a size or seq rule is `ErrViolation`, which is final for the run.
 ## Background work
 
 The wrapper is not idle, and `/v1/close` is refused, while work claude started is unfinished:
-background shells, subagents, monitors and scheduled wakeups. The wrapper has no idle timer of
+background shells, subagents, monitors and scheduled wakeups. After `self_close` it does not
+count and is ended with claude. The wrapper has no idle timer of
 its own: the operator asks for `idle_ms` and decides. A task counts for at most `WRAPPER_BACKGROUND_MAX`
 (`4h`, `0` no limit). The list comes from the `Stop` hook; the starts and task notifications
 seen between stops cover interrupted and failed turns. Not seen: processes a command detaches
@@ -163,6 +185,9 @@ by itself (`nohup cmd &`, `setsid`).
 
 `WRAPPER_MCP_CONFIG` names a `{"mcpServers":{...}}` file, passed as `--mcp-config`. A missing
 or invalid file fails the boot.
+
+With `WRAPPER_SELF_COMMAND` set, claude gets a file of the wrapper's own instead: the servers of
+that file unchanged, if it is given, and the server `session`.
 
 ## Lifecycle hooks
 
@@ -175,7 +200,7 @@ failure ends the list and fails the boot; all of them together have `WRAPPER_HOO
 (`10m`).
 
 `stop` runs after claude stopped, on every exit of a process that was started, with
-`AASO_STOP_REASON` set to `idle_timeout`, `signal` or `failed`. Every one runs, and their
+`AASO_STOP_REASON` set to `idle_timeout`, `self_close`, `signal` or `failed`. Every one runs, and their
 failures change nothing else. All of them share the time until the end of the hooks (see
 Closing): each gets the time left divided by the hooks left.
 
