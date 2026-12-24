@@ -1,6 +1,7 @@
 # any-agents-session-operator chart
 
-The controller, the API and the MCP gateway, from one image, plus the CRDs.
+The controller, the API, the MCP gateway and, when enabled, the webhook process, from one image,
+plus the CRDs.
 
 Required values: `image.repository`, `namespaces`, an admin token, `mcpGatewayKey` (random, at
 least 32 characters), a database (or
@@ -90,6 +91,24 @@ the login metadata only:
 Add the pods of the ingress controller or of the Gateway's proxies to
 `networkPolicy.mcpIngressFrom`.
 
+## Webhooks
+
+`webhook.enabled` runs `operator webhook`: the addresses of the `Webhook` objects, under
+`/hooks/`, behind the Service `<fullname>-webhook` on `webhook.port`. It is off by default, and a
+`Webhook` then has no status. `webhook.publicURL` is what `status.url` shows; without it the
+Service in the cluster.
+
+From outside the cluster, all off by default, on the host of `webhook.publicURL`, for `/hooks/`
+only: `webhook.ingress`, `webhook.httpRoute` and `webhook.gateway`, which work as those of the
+MCP server above.
+
+With `networkPolicy.enabled` it admits `networkPolicy.webhookIngressFrom` only, and an empty list
+admits nobody: list the senders, the ingress controller or the proxies of the Gateway there.
+
+## Disruption budgets
+
+The controller, the API, the MCP gateway and the webhook each have one with `maxUnavailable: 1`.
+
 ## Metrics
 
 The controller and the MCP gateway serve Prometheus metrics on port 8081, path `/metrics`.
@@ -112,6 +131,8 @@ What RBAC cannot express:
 
 - The MCP gateway gets, creates and updates Secrets in the listed namespaces, for the logins of
   the MCP servers. It can read every Secret there.
+- With `webhook.enabled` the webhook process gets Secrets in the listed namespaces, for the
+  logins of the webhooks. It can read every Secret there.
 - The controller has no get, list or watch on Secrets, but `delete` covers every Secret of
   the namespace and returns the deleted object.
 - Whoever may create Jobs can mount any Secret of the namespace. The controller therefore

@@ -15,17 +15,18 @@ import (
 )
 
 // The controller creates and deletes Secrets and never reads them: in a namespace shared with
-// others it would open every token there. The API has no right on them at all. The MCP gateway has to read them, so its roles may
-// only be bound to it.
+// others it would open every token there. The API has no right on them at all. The MCP gateway and the webhook process have to
+// read them, so their roles may only be bound to them.
 func TestTheControllerCannotReadSecrets(t *testing.T) {
 	chart := renderChart(t,
 		"--set", "namespaces={one,two}", "--set", "serviceNamespaces={other}",
 		"--set", "cnpg.enabled=true", "--set", "objectBucket.enabled=true",
-		"--set", "objectBucket.storageClassName=c")
+		"--set", "objectBucket.storageClassName=c", "--set", "webhook.enabled=true")
 	generated, err := os.ReadFile("../../config/rbac/role.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	readers := []string{"-mcp-gateway", "-webhook"}
 	checked := 0
 	for _, manifest := range []string{chart, string(generated)} {
 		documents := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
@@ -41,14 +42,18 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasSuffix(role.RoleRef.Name, "-mcp-gateway") {
+			for _, reader := range readers {
+				if !strings.HasSuffix(role.RoleRef.Name, reader) {
+					continue
+				}
 				for _, subject := range role.Subjects {
-					if !strings.HasSuffix(subject.Name, "-mcp-gateway") {
-						t.Errorf("%s/%s binds the role of the gateway to %s", role.Namespace, role.Name, subject.Name)
+					if !strings.HasSuffix(subject.Name, reader) {
+						t.Errorf("%s/%s binds the role %s to %s", role.Namespace, role.Name, role.RoleRef.Name, subject.Name)
 					}
 				}
 			}
-			if !strings.HasSuffix(role.Kind, "Role") || strings.HasSuffix(role.Name, "-mcp-gateway") {
+			if !strings.HasSuffix(role.Kind, "Role") ||
+				slices.ContainsFunc(readers, func(reader string) bool { return strings.HasSuffix(role.Name, reader) }) {
 				continue
 			}
 			checked++
