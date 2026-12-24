@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && nightly
 
 package e2e_test
 

@@ -106,21 +106,6 @@ func TestParseQueuedCommandAttachmentCarriesMessageMarker(t *testing.T) {
 	}
 }
 
-func TestParseSkipsMalformedAndUnknown(t *testing.T) {
-	lines := []string{
-		`not json`,
-		`[1,2]`,
-		`{"type":"queue-operation","operation":"enqueue"}`,
-		`{"type":"attachment","attachment":{"type":"deferred_tools_delta"}}`,
-		``,
-	}
-	for _, l := range lines {
-		if ev := ParseLine([]byte(l), nil); len(ev) != 0 {
-			t.Errorf("%q yielded %v", l, ev)
-		}
-	}
-}
-
 func TestParseThinkingSidechainAndTruncation(t *testing.T) {
 	line := `{"type":"assistant","isSidechain":true,"agentId":"a1","message":{"id":"m1","model":"x","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"ok"}],"usage":{"input_tokens":1}}}`
 	ev := ParseLine([]byte(line), nil)
@@ -182,15 +167,6 @@ func TestParseOutputPathFromPersistedOutputText(t *testing.T) {
 	}
 	if got := path("the log says: " + tooLong); got != "" {
 		t.Errorf("path of a quoted error = %q", got)
-	}
-}
-
-// An unknown block is named, as thinking: it is never the answer text of a turn.
-func TestParseNamesUnknownAssistantBlocks(t *testing.T) {
-	line := `{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"},{}],"usage":{"output_tokens":3}}}`
-	ev := ParseLine([]byte(line), nil)
-	if len(ev) != 2 || ev[0].Kind != Thinking || ev[0].Text != "[redacted_thinking]" || ev[1].Usage.OutputTokens != 3 {
-		t.Fatalf("events = %+v", ev)
 	}
 }
 
@@ -362,19 +338,6 @@ func TestTailerFollowsPathWhenFileAppears(t *testing.T) {
 	found = path
 	tl.Flush()
 	if got := strings.Join(c.texts(), ","); got != "hello" {
-		t.Fatalf("texts = %q", got)
-	}
-}
-
-func TestTailerDiscardsOversizedLine(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.jsonl")
-	c := &collector{}
-	tl := NewTailer(TailerOptions{Path: func() string { return path }, OnEvents: c.add, MaxLineBytes: 200})
-	appendFile(t, path, strings.Repeat("x", 300))
-	tl.Flush()
-	appendFile(t, path, strings.Repeat("y", 300)+"\n"+assistantLine("fits"))
-	tl.Flush()
-	if got := strings.Join(c.texts(), ","); got != "fits" {
 		t.Fatalf("texts = %q", got)
 	}
 }

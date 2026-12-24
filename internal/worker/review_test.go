@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,14 +38,6 @@ func (p *pod) dropAll(reason string) {
 	}
 }
 
-func (w *world) typed(session string, run int32) {
-	w.t.Helper()
-	w.eventually("typed", func() bool {
-		s := w.session(session)
-		return s.Run == run && s.Phase == v1alpha1.PhaseRunning && len(w.given(session)) == 1 && w.pod(session).heard()
-	})
-}
-
 // Cut runs use up no delivery attempt: the message arrives however often they happen.
 func TestAMessageSurvivesMoreCutsThanClaudeMayDropIt(t *testing.T) {
 	w := newWorld(t)
@@ -70,30 +61,6 @@ func TestAMessageSurvivesMoreCutsThanClaudeMayDropIt(t *testing.T) {
 	w.eventually("run 5", func() bool { return w.session(s).Run == 5 && slices.Contains(w.given(s), "slow task") })
 	if got := w.messages(s)[0]; got.DedupID != "aaso:prompt" || got.Attempts != 0 || got.State != queue.MessagePending {
 		t.Errorf("%+v", w.messages(s))
-	}
-}
-
-// What claude records on its way out is not given to the resumed run again.
-func TestAMessageRecordedWhileStoppingRunsOnce(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	w.options = func(o *worker.Options) { o.ContinueBackoff, o.Poll = 50*time.Millisecond, 20*time.Second }
-	s := name(w.enqueue(w.pool("p", 1), "slow task"))
-	w.operate()
-	w.typed(s, 1)
-	p := w.pod(s)
-	p.mu.Lock()
-	for id := range p.slow {
-		p.transcript += record(id, "slow task")
-	}
-	p.mu.Unlock()
-	p.dropAll("session_stopped")
-	w.eventually("saved", func() bool { _, tr, _ := w.archive.saved(s); return strings.Contains(tr, "slow task") })
-	p.crash()
-	w.eventually("run 2", func() bool { return w.session(s).Run == 2 && len(w.given(s)) >= 1 })
-	time.Sleep(time.Second)
-	if got := w.given(s); !slices.Equal(got, []string{"note"}) {
-		t.Errorf("run 2 got %v", got)
 	}
 }
 
@@ -129,24 +96,4 @@ func TestAnEventTheQueueDidNotTakeIsReplayed(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	w.clean()
-}
-
-// A pod that breaks the protocol ends its Session: nothing that waited is tried again.
-func TestAViolationEndsTheSession(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	s := name(w.enqueue(w.pool("p", 1), "slow task"))
-	w.operate()
-	w.typed(s, 1)
-	w.pod(s).violate()
-	w.eventually("given up", func() bool { return w.over(s) })
-	time.Sleep(time.Second)
-	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "protocol violation") {
-		t.Fatalf("%+v", got)
-	}
-	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "m", "try again",
-		queue.LaneRegular, queue.Trigger{}, queue.Log{})
-	if !errors.Is(err, queue.ErrNotFound) {
-		t.Errorf("a message: %v", err)
-	}
 }

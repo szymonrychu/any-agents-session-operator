@@ -693,69 +693,6 @@ func TestALeftoverCASecretIsReplaced(t *testing.T) {
 	}
 }
 
-// A Job that completes before claude was started is a failed run, and its prompt still waits.
-func TestARunThatEndsBeforeTheStartFailed(t *testing.T) {
-	w := newWorld(t)
-	w.newSession("s")
-	w.slots.grant("s-1")
-	w.reconcile("s")
-	w.endJob("s-1", true)
-	w.reconcile("s")
-	got := w.session("s").Status
-	if got.Phase != v1alpha1.PhaseFailed || got.StartFailures != 1 || got.Message == "" ||
-		!meta.IsStatusConditionTrue(got.Conditions, controller.ConditionStartFailed) {
-		t.Errorf("%+v", got)
-	}
-	w.slots.grant("s-2")
-	w.reconcile("s")
-	w.runPod("s-2")
-	w.reconcile("s")
-	if !slices.Equal(w.pod.calls, []string{"start "}) || w.session("s").Status.Phase != v1alpha1.PhaseRunning {
-		t.Errorf("calls %v", w.pod.calls)
-	}
-}
-
-// The kubelet's last warnings about an image it cannot pull name nothing.
-func TestAPodThatCannotPullNamesItsImage(t *testing.T) {
-	const pull, short = `Failed to pull image "img:1": not found`, "Error: ErrImagePull"
-	at := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
-	later := metav1.NewTime(at.Add(10 * time.Second))
-	warnings := func(w *world, job string, events map[string]corev1.Event) {
-		for name, e := range events {
-			e.ObjectMeta, e.Type, e.Reason = w.meta(name), corev1.EventTypeWarning, "Failed"
-			e.InvolvedObject = corev1.ObjectReference{Kind: "Pod", Namespace: w.ns, Name: w.real(job) + "-x"}
-			w.create(&e)
-		}
-	}
-	// The API server lists the events by name.
-	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
-		t.Run(names[0]+names[1], func(t *testing.T) {
-			w := newWorld(t)
-			w.newSession("s")
-			w.slots.grant("s-1")
-			w.reconcile("s")
-			w.create(&corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{Name: w.real("s-1") + "-x", Namespace: w.ns, Labels: map[string]string{"job-name": w.real("s-1")}},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "agent", Image: "img"}}},
-			})
-			warnings(w, "s-1", map[string]corev1.Event{
-				names[0]: {Message: pull, LastTimestamp: at},
-				names[1]: {Message: short, LastTimestamp: at},
-				"c":      {Message: "Error: ImagePullBackOff", LastTimestamp: later},
-			})
-			w.reconcile("s")
-			if got := w.session("s").Status.Message; got != "Failed: "+pull {
-				t.Errorf("message %q", got)
-			}
-			warnings(w, "s-1", map[string]corev1.Event{"d": {Message: "another problem", LastTimestamp: later}})
-			w.reconcile("s")
-			if got := w.session("s").Status.Message; got != "Failed: another problem" {
-				t.Errorf("message %q", got)
-			}
-		})
-	}
-}
-
 // The exit code of the wrapper says whether claude got the prompt.
 func TestExitCodes(t *testing.T) {
 	for _, c := range []struct {

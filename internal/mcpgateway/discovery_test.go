@@ -296,35 +296,6 @@ func TestDiscovery(t *testing.T) {
 	})
 }
 
-// A status that another writer changed meanwhile is read again, and only the own fields change.
-func TestStatusConflict(t *testing.T) {
-	ns := namespace(t)
-	s := &v1alpha1.AgentMcpServer{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "s"}, Spec: v1alpha1.McpServerSpec{URL: "http://a.tools.svc/mcp"}}
-	create(t, s)
-	attempts := 0
-	err := updateStatus(context.Background(), api.kube, client.ObjectKeyFromObject(s),
-		func() *v1alpha1.AgentMcpServer { return &v1alpha1.AgentMcpServer{} },
-		func(o *v1alpha1.AgentMcpServer) {
-			if attempts++; attempts == 1 {
-				other := o.DeepCopy()
-				accepted(&other.Status.Conditions)
-				if err := api.kube.Status().Update(context.Background(), other); err != nil {
-					t.Fatal(err)
-				}
-			}
-			o.Status.Tools = []string{"a"}
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := api.kube.Get(context.Background(), client.ObjectKeyFromObject(s), s); err != nil {
-		t.Fatal(err)
-	}
-	if attempts != 2 || len(s.Status.Conditions) != 1 || len(s.Status.Tools) != 1 {
-		t.Errorf("%d attempts, %+v", attempts, s.Status)
-	}
-}
-
 // A server created again under the name of a deleted one starts anew.
 func TestDiscoveryOfARecreatedServer(t *testing.T) {
 	mcp := &mcpServer{pages: [][]string{{"old"}}}

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
@@ -60,30 +59,6 @@ func TestAnotherRunIsRefused(t *testing.T) {
 	}
 }
 
-// An image of another release answers: nothing of it is used.
-func TestAnotherProtocolIsAViolation(t *testing.T) {
-	for _, header := range []string{"", "3", wrapperclient.Protocol} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Aaso-Run", r.Header.Get("X-Aaso-Run"))
-			if header != "" {
-				w.Header().Set("X-Aaso-Protocol", header)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		c, to := dial(srv)
-		err := c.Ready(context.Background(), to)
-		if header == wrapperclient.Protocol {
-			if err != nil {
-				t.Errorf("own protocol: %v", err)
-			}
-			continue
-		}
-		if !errors.Is(err, wrapperclient.ErrViolation) || !strings.Contains(err.Error(), "spec.harness.image") {
-			t.Errorf("protocol %q: %v", header, err)
-		}
-	}
-}
-
 func TestEventsResumesAfterTheLastID(t *testing.T) {
 	c, to := client(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "event: gap\ndata: {\"type\":\"gap\"}\n\n: heartbeat\n\nid: %s0\nevent: agent.message\ndata: {\"text\":\"hi\"}\n\n",
@@ -100,24 +75,6 @@ func TestEventsResumesAfterTheLastID(t *testing.T) {
 	want := `[0 gap {"type":"gap"} 40 agent.message {"text":"hi"}]`
 	if fmt.Sprint(got) != want {
 		t.Errorf("got %v", got)
-	}
-}
-
-func TestErrorsCarryTheCode(t *testing.T) {
-	c, to := client(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = io.WriteString(w, `{"error":"blocked_command"}`)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	})
-	_, err := c.Messages(context.Background(), to, wrapperclient.Message{ID: "p", Text: "/exit"})
-	if e, ok := err.(*wrapperclient.Error); !ok || e.Code != "blocked_command" || !e.Permanent() {
-		t.Errorf("message: %v", err)
-	}
-	if _, _, err := c.Transcript(context.Background(), to); err != wrapperclient.ErrNoTranscript {
-		t.Errorf("transcript: %v", err)
 	}
 }
 

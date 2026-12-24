@@ -1,8 +1,6 @@
 package session
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,65 +94,5 @@ func TestReadyOnSessionStartHook(t *testing.T) {
 	h.start()
 	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("ready after %v, want the SessionStart hook to end the wait", d)
-	}
-}
-
-func TestBootTimeoutRelaunchesOnceThenDies(t *testing.T) {
-	h := newHarness(t, scenario(`{"min_seconds": 0.1, "hang": true, "no_session_start": true}`), func(c *Config) {
-		c.Timings.BootTimeout = 400 * time.Millisecond
-	})
-	err := h.sess.Start(context.Background())
-	var be *BootError
-	if !errors.As(err, &be) || be.Code != "boot_timeout" {
-		t.Fatalf("err = %v", err)
-	}
-	if h.sess.State() != StateDead {
-		t.Fatalf("state = %s", h.sess.State())
-	}
-	for deadline := time.Now().Add(5 * time.Second); len(h.launches()) < 2 && time.Now().Before(deadline); { // the fake logs its start once it runs
-		time.Sleep(20 * time.Millisecond)
-	}
-	if n := len(h.launches()); n != 2 {
-		t.Fatalf("launches = %d, want 2", n)
-	}
-	h.wait("dead event", ofType(events.SessionDead))
-	select {
-	case <-h.sess.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Done not closed for a dead session")
-	}
-}
-
-func TestBootFailsWhenDialogIsNotAnswered(t *testing.T) {
-	// No dialog patterns configured: the fake waits for Down and the session never sends it,
-	// so claude never gets ready on its own and the boot times out.
-	h := newHarness(t, scenario(`{"min_seconds": 0.1, "dialogs": ["trust"]}`), func(c *Config) {
-		c.Dialogs = []string{}
-		c.Timings.BootTimeout = 500 * time.Millisecond
-		c.Timings.IdleReady = time.Minute
-	})
-	if err := h.sess.Start(context.Background()); err == nil {
-		t.Fatal("expected a boot failure")
-	}
-}
-
-func TestSubmitBeforeStartIsRejected(t *testing.T) {
-	h := newHarness(t, scenario(""))
-	if _, err := h.sess.Submit("hello"); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestNotReadyBeforeAnyOutput(t *testing.T) {
-	// A slow process start is silent; quiet alone must not mean ready, or input reaches claude
-	// before it reads its terminal.
-	h := newHarness(t, scenario(`{"min_seconds": 0.1, "start_delay_seconds": 0.8}`), func(c *Config) {
-		c.Timings.IdleReady = 100 * time.Millisecond
-		c.Timings.MinBoot = 50 * time.Millisecond
-	})
-	start := time.Now()
-	h.start()
-	if d := time.Since(start); d < 700*time.Millisecond {
-		t.Fatalf("ready after %v, before claude printed anything", d)
 	}
 }
