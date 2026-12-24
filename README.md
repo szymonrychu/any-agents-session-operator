@@ -30,8 +30,8 @@ How a prompt travels:
 3. The wrapper types the prompt into Claude Code. The client follows the events through the API.
 4. The transcript is saved to S3 while the session runs. A run that is cut, for example by a lost
    node, is continued by the operator.
-5. A Session that is idle for `idleTimeout` (default 1h) or stopped has ended. It takes no more
-   messages, and its object and volumes are deleted. Its history stays.
+5. A Session that is idle for `idleTimeout` (default 1h) or stopped, or that
+   [closed itself](#self-command-and-self-close), has ended. It takes no more messages, and its object and volumes are deleted. Its history stays.
 
 **Do not keep a `Session` in GitOps.** Its object vanishes at the end, and a tool that keeps the
 cluster equal to git makes it again and runs the work again, for ever. Use a `Schedule`, a
@@ -164,6 +164,13 @@ Secret.
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+## Upgrading from 0.8.0
+
+Upgrade the chart first, then set the wrapper image of every `Agent` to `0.9.0`. Running
+Sessions go on: the wrapper protocol stays `4`. An Agent with
+[`selfCommand`](#self-command-and-self-close) and a wrapper image of 0.8.0 gets no tools and no
+error.
 
 ## Upgrading from 0.7.0
 
@@ -443,6 +450,63 @@ service account tokens are refused, and so are environment variables that overri
 or the CA of the operator. An `AgentHttpEgress` rule injects a credential over `http` only
 towards a Service of the cluster.
 
+### Self-command and self-close
+
+An agent can get two tools for its own session, from an MCP server `session` inside the
+wrapper: to run an allowed `/command` in it and go on with its task, and to end it when nothing
+is left to do. Off by default. [examples/self-command.yaml](examples/self-command.yaml) has one
+Agent.
+
+```yaml
+kind: Agent
+spec:
+  selfCommand:
+    enabled: true           # default false
+    allowedCommands:        # this is the default
+      - compact *           # any text after it
+      - reload-plugins      # exactly this
+      - reload-skills
+      - self-close          # not a Claude command: allows the tool self_close
+```
+
+- **The list.** `name` allows the bare command, `name *` also any text after it; names are
+  written without `/` and compared exactly. Your list replaces the default. Without `self-close`
+  in it, `self_close` is refused; with an empty list every call is refused. `/exit`, `/quit`,
+  `/login` and `/logout` are refused even when listed.
+- **`self_command`** takes `command`, for example `/compact keep the ticket number`, and
+  optionally `next`. The command runs when the current reply is over, as a turn of its own.
+  Then `next` is typed, or `The command ran. Go on with your task.`, also after a command that
+  failed. `next` is a message: a command is refused there. Several commands run in order,
+  followed by one message, the last `next` given.
+- **Messages** from outside that arrive meanwhile wait, on both lanes, and come after that. One
+  typed into the reply before the call runs before the command.
+- **`self_close`** takes an `explanation`. The reply is finished, waiting messages are handled,
+  and the Session ends at once, also with `idleTimeout: 0`. Background work is ended too. The
+  `stopHooks` run with `AASO_STOP_REASON=self_close`; `stopMessage` is not typed. A new event
+  starts a new Session. The history shows the reason `self_closed`, with the first 4096
+  characters of the explanation as `message`.
+- An interrupt drops waiting commands and the wish to close.
+- A changed list applies when the next pod of a session starts.
+- While `enabled` is true, `session` is refused as a name in `mcpServerRefs`.
+- An Agent whose `claudeSettings` has `allowedMcpServers` must allow the server `session`, on
+  `127.0.0.1`.
+
+What you have to know:
+
+- The list is a guide, not a wall: an agent with a shell can reach the wrapper's port in its own
+  pod and type any command there.
+- A command that opens a panel or asks a question can swallow messages. The wrapper closes these
+  with ESC after 10 s, so that nothing is chosen: `/cost`, `/usage`, `/status`, `/help`,
+  `/tasks`, `/skills`, `/mcp`, `/memory`, `/permissions`, `/hooks`, `/plugin`, `/add-dir`,
+  `/effort`, `/model` (also with a name) and `/autocompact` without a value.
+- `/config` must not be on the list: the ESC does not close it, the next message is lost as key
+  presses, and in the test they switched auto-compact off.
+- `/reload-plugins` changes no MCP tools without `--force`, which needs `reload-plugins *`.
+- `compact *` in a loop keeps a session going for ever. There is no limit.
+- `skill *`, for a skill of your own, also allows more skills in the text behind it.
+- `effort`, `config` and `autocompact` change the settings of the session.
+- After `self_close` the conversation cannot be continued.
+
 ## gVisor
 
 One switch runs the agent container, so the wrapper, Claude and all their commands, inside
@@ -611,7 +675,7 @@ Prometheus scrape them.
 | `aaso_queue_oldest_wait_seconds` | gauge | `pool` | How long the oldest item waits for its first start |
 | `aaso_queue_wait_seconds` | histogram | `pool`, `kind` (`new`, `resume`) | Wait until the first start |
 | `aaso_sessions` | gauge | `pool`, `phase` | Sessions that exist |
-| `aaso_runs_total` | counter | `pool`, `agent`, `reason` | Ended runs: `idle`, `stopped`, `claude_died`, `boot_failed`, `never_started`, `interrupted`, `aborted`, `lost` |
+| `aaso_runs_total` | counter | `pool`, `agent`, `reason` | Ended runs: `idle`, `self_closed`, `stopped`, `claude_died`, `boot_failed`, `never_started`, `interrupted`, `aborted`, `lost` |
 | `aaso_oldest_turn_seconds` | gauge | `pool`, `agent` | How long the oldest running turn takes; absent without one |
 | `aaso_turns_total` | counter | `pool`, `agent`, `result` (`completed`, `failed`, `interrupted`) | Ended turns of the main agent |
 | `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
