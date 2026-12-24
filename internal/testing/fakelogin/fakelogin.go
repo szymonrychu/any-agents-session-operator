@@ -27,6 +27,7 @@ type Server struct {
 	fetches int
 	down    bool
 	keys    string
+	extra   []json.RawMessage
 }
 
 // New starts a login server whose tokens are for audience.
@@ -58,14 +59,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.fetches++
 		if s.keys != "" {
 			_, _ = w.Write([]byte(s.keys))
 			return
 		}
-		reply(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
-			{Key: &s.key.PublicKey, KeyID: s.keyID(), Algorithm: string(jose.RS256), Use: "sig"},
-		}})
+		keys := []any{jose.JSONWebKey{Key: &s.key.PublicKey, KeyID: s.keyID(), Algorithm: string(jose.RS256), Use: "sig"}}
+		for _, extra := range s.extra {
+			keys = append(keys, extra)
+		}
+		reply(w, map[string]any{"keys": keys})
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		client, secret, ok := r.BasicAuth()
@@ -84,6 +86,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
+		if r.URL.Path == "/keys" {
+			s.fetches++
+		}
 		down := s.down
 		s.mu.Unlock()
 		if down {
@@ -137,7 +142,7 @@ func (s *Server) Rotate() {
 	s.number++
 }
 
-// KeyFetches counts the answers with the key set.
+// KeyFetches counts the requests for the key set, refused ones too.
 func (s *Server) KeyFetches() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,6 +161,13 @@ func (s *Server) SetKeys(body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys = body
+}
+
+// AddKey puts a key into the key set as it is.
+func (s *Server) AddKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extra = append(s.extra, json.RawMessage(key))
 }
 
 func (s *Server) keyID() string { return fmt.Sprintf("key-%d", s.number) }

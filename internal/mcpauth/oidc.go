@@ -210,8 +210,12 @@ func (p *paused) keys(r *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var set jose.JSONWebKeySet
-	if err := json.Unmarshal(body, &set); err != nil || len(set.Keys) == 0 {
+	// Key by key, as go-oidc does: one of an unsupported kind must not spoil the set.
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	usable := func(raw json.RawMessage) bool { return new(jose.JSONWebKey).UnmarshalJSON(raw) == nil }
+	if err := json.Unmarshal(body, &set); err != nil || !slices.ContainsFunc(set.Keys, usable) {
 		return nil, errors.New("no key set in the answer")
 	}
 	return body, nil

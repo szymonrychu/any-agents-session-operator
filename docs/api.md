@@ -213,7 +213,8 @@ An entry of `runs`:
   the short form leaves out gives nothing there.
 - A page holds up to 256 KiB of events in the short view and 4 MiB in the full one, and at
   least one event if it has one to show. The commas between events count. It also ends after
-  32 MiB of the log were read, so a page can be empty and still have a `next`. Pass `next` as `after` until there is none.
+  32 MiB of the log were read, so a page can be empty and still have a `next`. Pass `next` as
+  `after` until there is none.
 
 The short form:
 
