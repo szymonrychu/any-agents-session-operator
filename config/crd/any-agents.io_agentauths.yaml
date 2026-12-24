@@ -1,0 +1,180 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: agentauths.any-agents.io
+spec:
+  group: any-agents.io
+  names:
+    categories:
+    - any-agents
+    kind: AgentAuth
+    listKind: AgentAuthList
+    plural: agentauths
+    shortNames:
+    - aau
+    singular: agentauth
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              apiKey:
+                properties:
+                  secretKeyRef:
+                    properties:
+                      key:
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[-._a-zA-Z0-9]+$
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - secretKeyRef
+                type: object
+              endpoint:
+                properties:
+                  header:
+                    default: Authorization
+                    enum:
+                    - Authorization
+                    - x-api-key
+                    type: string
+                  models:
+                    properties:
+                      default:
+                        pattern: ^[A-Za-z0-9][-A-Za-z0-9._:/@\[\]]{0,127}$
+                        type: string
+                      haiku:
+                        pattern: ^[A-Za-z0-9][-A-Za-z0-9._:/@\[\]]{0,127}$
+                        type: string
+                      opus:
+                        pattern: ^[A-Za-z0-9][-A-Za-z0-9._:/@\[\]]{0,127}$
+                        type: string
+                      sonnet:
+                        pattern: ^[A-Za-z0-9][-A-Za-z0-9._:/@\[\]]{0,127}$
+                        type: string
+                      subagent:
+                        pattern: ^[A-Za-z0-9][-A-Za-z0-9._:/@\[\]]{0,127}$
+                        type: string
+                    type: object
+                  secretKeyRef:
+                    properties:
+                      key:
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[-._a-zA-Z0-9]+$
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  url:
+                    pattern: ^https?://[^/?#@]+(/[^?#]*)?$
+                    type: string
+                required:
+                - url
+                type: object
+              subscription:
+                properties:
+                  secretKeyRef:
+                    properties:
+                      key:
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[-._a-zA-Z0-9]+$
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - secretKeyRef
+                type: object
+            type: object
+            x-kubernetes-validations:
+            - message: set exactly one of subscription, apiKey and endpoint
+              rule: '(has(self.subscription) ? 1 : 0) + (has(self.apiKey) ? 1 : 0)
+                + (has(self.endpoint) ? 1 : 0) == 1'
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

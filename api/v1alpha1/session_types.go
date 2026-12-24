@@ -1,6 +1,9 @@
 package v1alpha1
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -127,15 +130,27 @@ type SessionPoolSpec struct {
 	MaxSessions int32 `json:"maxSessions"`
 	// +kubebuilder:default="168h"
 	TTLAfterLastActivity metav1.Duration `json:"ttlAfterLastActivity,omitempty"`
-	AccessTokenSecretRef SecretKeyRef    `json:"accessTokenSecretRef"`
+	// +optional
+	AccessTokenSecretRef SecretKeyRef `json:"accessTokenSecretRef,omitzero"`
 }
 
 type SessionPoolStatus struct {
 	Queued  int32 `json:"queued"`
 	Running int32 `json:"running"`
+	// TokenHash is the SHA-256 of the pool's token in hex; empty: the pool is closed.
+	TokenHash string `json:"tokenHash,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// ConditionTokenReady tells whether a pool has the token its TokenHash names.
+const ConditionTokenReady = "TokenReady"
+
+// HashToken is what TokenHash holds of a token.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // +kubebuilder:object:root=true

@@ -204,6 +204,7 @@ func TestDiscovery(t *testing.T) {
 		override("taken", "notes", "list_notes", "delete_note"), override("twice-a", "notes", "delete_note", "a"),
 		override("twice-b", "notes", "delete_note", "b"), override("lost", "nowhere", "read", "y"),
 		&v1alpha1.Agent{ObjectMeta: object("helper"), Spec: v1alpha1.AgentSpec{
+			AuthRef: "auth",
 			Harness: v1alpha1.Harness{Image: "i"},
 			McpServerRefs: []v1alpha1.McpServerRef{
 				{Name: "notes", AllowedTools: names("list_notes", "nothing"), DeniedTools: []v1alpha1.ToolName{"neither"}},

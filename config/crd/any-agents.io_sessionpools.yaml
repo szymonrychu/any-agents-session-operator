@@ -119,7 +119,6 @@ spec:
                 default: 168h
                 type: string
             required:
-            - accessTokenSecretRef
             - agentRef
             - maxSessions
             type: object
@@ -170,6 +169,8 @@ spec:
               running:
                 format: int32
                 type: integer
+              tokenHash:
+                type: string
             required:
             - queued
             - running

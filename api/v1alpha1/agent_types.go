@@ -64,6 +64,8 @@ type McpServerRef struct {
 
 type AgentSpec struct {
 	Harness Harness `json:"harness"`
+	// AuthRef is the AgentAuth Claude logs in with.
+	AuthRef ObjectName `json:"authRef"`
 	// ClaudeSettings are merged under the managed settings of the operator.
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -140,6 +142,21 @@ type ConditionStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+type AgentStatus struct {
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	Login      *AgentLogin        `json:"login,omitempty"`
+}
+
+// AgentLogin is the egress rule the operator adds for the login. Header is empty when nothing is put in.
+type AgentLogin struct {
+	Host   string   `json:"host"`
+	Port   int32    `json:"port"`
+	Paths  []string `json:"paths"`
+	Header string   `json:"header,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=aag,categories=any-agents
@@ -148,8 +165,8 @@ type ConditionStatus struct {
 type Agent struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              AgentSpec       `json:"spec"`
-	Status            ConditionStatus `json:"status,omitempty"`
+	Spec              AgentSpec   `json:"spec"`
+	Status            AgentStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

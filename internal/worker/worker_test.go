@@ -342,7 +342,7 @@ func TestItemsOfAnUnacceptedPoolWait(t *testing.T) {
 	if got, err := w.queue.Get(context.Background(), one.ID); err != nil || got.State != queue.StateQueued {
 		t.Fatalf("%+v %v", got, err)
 	}
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("later"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("later"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	w.eventually("the waiting item", func() bool { return len(w.done(name(one))) == 1 })
 }
 
