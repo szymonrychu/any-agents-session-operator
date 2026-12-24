@@ -54,23 +54,27 @@ func (s *Server) ChatHandler(key []byte) http.Handler {
 	mux := http.NewServeMux()
 	call := func(name string, h func(http.ResponseWriter, *http.Request, *v1alpha1.Session) (any, error)) {
 		mux.HandleFunc("POST /v1/chat/"+name, func(w http.ResponseWriter, r *http.Request) {
-			out, err := func() (any, error) {
+			err := func() error {
 				sender, err := s.sender(r, key)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				release, ok := bodies.take(string(sender.UID), max(declared(r), minChatBody))
 				if !ok {
-					return nil, errNoPlace
+					return errNoPlace
 				}
+				// Not before the answer is written: one that is not read takes memory too. The write
+				// timeout of the server ends it.
 				defer release()
-				return h(w, r, sender)
+				out, err := h(w, r, sender)
+				if err != nil {
+					return err
+				}
+				return reply(w, http.StatusOK, out)
 			}()
 			if err != nil {
 				chatFail(w, r, err)
-				return
 			}
-			_ = reply(w, http.StatusOK, out)
 		})
 	}
 	call("members", func(w http.ResponseWriter, r *http.Request, sender *v1alpha1.Session) (any, error) {

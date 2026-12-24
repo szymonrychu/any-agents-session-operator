@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +169,65 @@ func TestTheChatBudgetOfASession(t *testing.T) {
 		t.Fatalf("over the share: %v", got)
 	}
 	h.want(200, chatToken("b"), "POST", "/v1/chat/members", string(body))
+}
+
+// A call holds its place until its answer is written.
+func TestAnAnswerThatIsNotReadKeepsItsPlace(t *testing.T) {
+	h := chatPort(t)
+	// Small buffers, so that the answer does not fit into them.
+	srv := httptest.NewUnstartedServer(h.server.ChatHandler(chatKey))
+	srv.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			_ = c.(*net.TCPConn).SetWriteBuffer(4 << 10)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	h.url = srv.URL
+	h.want(200, chatToken("b"), "POST", "/v1/chat/send", map[string]any{"chat": "dev", "text": strings.Repeat("a", 250<<10), "room": true})
+
+	open := func(call, headers, body string) (net.Conn, int) {
+		t.Helper()
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(h.url, "http://"))
+		check(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		check(t, conn.(*net.TCPConn).SetReadBuffer(4<<10))
+		check(t, conn.SetDeadline(time.Now().Add(time.Minute)))
+		_, err = fmt.Fprintf(conn, "POST /v1/chat/%s HTTP/1.1\r\nHost: api\r\nAuthorization: Bearer %s\r\n%s\r\n%s",
+			call, chatToken("a"), headers, body)
+		check(t, err)
+		// The status line and nothing after it.
+		status := make([]byte, len("HTTP/1.1 200"))
+		_, err = io.ReadFull(conn, status)
+		check(t, err)
+		code, err := strconv.Atoi(string(status[9:]))
+		check(t, err)
+		return conn, code
+	}
+	// Bodies on the way fill the share of s-a but for one call.
+	for _, n := range []int{2 << 20, 2 << 20, 2 << 20, 2<<20 - 256<<10} {
+		if _, code := open("send", fmt.Sprintf("Content-Length: %d\r\nExpect: 100-continue\r\n", n), ""); code != 100 {
+			t.Fatalf("held: %d", code)
+		}
+	}
+	const body = `{"chat":"dev"}`
+	unread, code := open("history", fmt.Sprintf("Content-Length: %d\r\n", len(body)), body)
+	if code != 200 {
+		t.Fatalf("history: %d", code)
+	}
+	if got := h.want(503, chatToken("a"), "POST", "/v1/chat/members", "{}"); got["error"] != "too_many_requests" {
+		t.Fatalf("over the share: %v", got)
+	}
+	check(t, unread.Close())
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		status, got := h.call(chatToken("a"), "POST", "/v1/chat/members", "{}")
+		if status == 200 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the place is still held: %d %v", status, got)
+		}
+	}
 }
 
 func TestTheChatPortServesNothingElse(t *testing.T) {
