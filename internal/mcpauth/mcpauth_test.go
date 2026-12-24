@@ -299,6 +299,7 @@ func TestLoginServerDown(t *testing.T) {
 }
 
 func TestKeyRotation(t *testing.T) {
+	log := logs(t)
 	server := login(t)
 	a := open(t, Config{Issuer: server.Issuer(), Audience: audience})
 	now := time.Now()
@@ -308,6 +309,27 @@ func TestKeyRotation(t *testing.T) {
 	server.Rotate()
 	fresh := server.Token(nil)
 	expect(t, bearer(t, a, fresh), http.StatusUnauthorized)
+	now = now.Add(keyPause)
+	expect(t, bearer(t, a, fresh), http.StatusOK)
+
+	// While the keys cannot be fetched, a token with an unknown key is not known to be forged.
+	server.Rotate()
+	fresh = server.Token(nil)
+	for n, fail := range []func(){
+		func() { server.SetDown(true) },
+		func() { server.SetDown(false); server.SetKeys(`{"keys":[]}`) },
+		func() { server.SetKeys("null") },
+	} {
+		fail()
+		now = now.Add(keyPause)
+		for range 3 {
+			expect(t, bearer(t, a, fresh), http.StatusServiceUnavailable)
+		}
+		if got := strings.Count(log.String(), "mcp login keys not fetched"); got != n+1 {
+			t.Errorf("%d log lines after %d failed fetches: %s", got, n+1, log.String())
+		}
+	}
+	server.SetKeys("")
 	now = now.Add(keyPause)
 	expect(t, bearer(t, a, fresh), http.StatusOK)
 
