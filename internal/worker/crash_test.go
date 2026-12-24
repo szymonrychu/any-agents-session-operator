@@ -140,6 +140,19 @@ func TestNoContinuationAtLimitZeroNorBySurprise(t *testing.T) {
 	}
 }
 
+// The message of a run cut after its Session ended names that, not the limit of the Agent.
+func TestACutRunOfAnEndedSessionSaysWhy(t *testing.T) {
+	w, s, _ := holding(t, 100*time.Millisecond, nil)
+	w.saved(s, 1, 1)
+	must(t, w.queue.End(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "", "pool_deleted"))
+	w.pod(s).crash()
+	w.eventually("gone", func() bool { return w.gone(s) })
+	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "had already ended: pool_deleted") ||
+		strings.Contains(got[0].Message, "maxCrashRestarts") {
+		t.Errorf("%+v", got)
+	}
+}
+
 // A message that arrives during the backoff goes after the note, also past an operator restart.
 func TestAMessageDuringTheBackoffGoesAfterTheNote(t *testing.T) {
 	w, s, stop := holding(t, 3*time.Second, nil)

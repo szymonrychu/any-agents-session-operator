@@ -456,7 +456,7 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 		over = true
 	default:
 		quiet := !report.Open && !lost && report.Code != wrapperclient.ExitInterrupted
-		if message, over, err = r.cut(ctx, s, report.Code, quiet, over); err != nil {
+		if message, over, err = r.cut(ctx, s, report.Code, quiet, over, endedBy); err != nil {
 			return err
 		}
 	}
@@ -491,7 +491,7 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 
 // cut decides about a run the operator did not end: it is continued up to the limit of the
 // Agent, else the Session is over. It returns the message of the status.
-func (r *SessionReconciler) cut(ctx context.Context, s *v1alpha1.Session, code int, quiet, over bool) (string, bool, error) {
+func (r *SessionReconciler) cut(ctx context.Context, s *v1alpha1.Session, code int, quiet, over bool, endedBy string) (string, bool, error) {
 	limit, found, err := CrashLimit(ctx, r.Client, s)
 	if err != nil {
 		return "", false, err
@@ -505,10 +505,13 @@ func (r *SessionReconciler) cut(ctx context.Context, s *v1alpha1.Session, code i
 	case !found:
 		message += fmt.Sprintf("; not continued, Agent %s is gone", s.Spec.AgentRef)
 		over = true
-	case over || counts && s.Status.Restarts >= limit:
+	// Before over: a repeat of the step finds the Session ended by the limit itself.
+	case counts && s.Status.Restarts >= limit:
 		message += fmt.Sprintf("; not continued after %d restarts in a row, the limit of Agent spec.maxCrashRestarts is %d",
 			s.Status.Restarts, limit)
 		over = true
+	case over:
+		message += "; not continued, the Session had already ended: " + endedBy
 	default:
 		if counts {
 			s.Status.Restarts++
