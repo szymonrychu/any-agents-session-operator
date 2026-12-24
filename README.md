@@ -17,17 +17,27 @@ This project is not made, endorsed or supported by Anthropic.
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
 | `AgentAuth` | how Claude logs in: a subscription, an API key or your own endpoint |
 | `SessionPool` | an Agent, mounts and a limit of running sessions; the operator makes its access token |
-| `Session` | one conversation; the operator makes it from a prompt and runs it, again when needed |
+| `Session` | one conversation; the operator makes it from a prompt and runs it until it ends |
+| `Webhook` | an address for events of GitHub, GitLab, Grafana or another sender, which start Sessions or go to a living one |
+| `Schedule` | a prompt that starts a Session at fixed times |
 
 How a prompt travels:
 
-1. A client posts `{id, namespace, pool, text}` to `/v1/messages` of the API. It is queued in
-   PostgreSQL; the same `id` is taken once.
+1. A client posts `{id, namespace, pool, text}` to `/v1/messages` of the API, or a `Webhook` or a
+   `Schedule` makes the prompt. It is queued in PostgreSQL; the same `id` is taken once.
 2. When the pool and the operator have a free slot, the operator creates a `Session` and for it a
    Job: the pod holds the wrapper with Claude Code, the proxy sidecar and its own network policy.
 3. The wrapper types the prompt into Claude Code. The client follows the events through the API.
-4. The transcript is saved to S3 while the session runs. An idle pod exits; a later message
-   starts another run that resumes the conversation.
+4. The transcript is saved to S3 while the session runs. A run that is cut, for example by a lost
+   node, is continued by the operator.
+5. A Session that is idle for `idleTimeout` (default 1h) or stopped has ended. It takes no more
+   messages, and its object and volumes are deleted. Its history stays.
+
+**Do not keep a `Session` in GitOps.** Its object vanishes at the end, and a tool that keeps the
+cluster equal to git makes it again and runs the work again, for ever. Use a `Schedule`, a
+`Webhook` or `POST /v1/messages`; see
+[docs/triggers.md](docs/triggers.md#what-you-have-to-know), which also has the rest you have to know
+about the end of a Session, webhooks and schedules.
 
 ## Limits
 
@@ -41,7 +51,9 @@ How a prompt travels:
   are renewed.
 - While the MCP gateway is down, sessions have no MCP tools.
 - The MCP gateway can read every Secret of the operator's namespaces, because Kubernetes rights
-  cannot be limited to names that are not known in advance. The controller cannot.
+  cannot be limited to names that are not known in advance. The controller cannot. With
+  `webhook.enabled` the webhook process can too.
+- A `Webhook` without `auth` starts Sessions for anyone who knows its address.
 - An MCP server without a login stays open to other pods of the cluster; that is for the
   server's own network policy.
 - An egress rule for the host of an MCP server lets the agent go around the gateway, its tool
@@ -152,6 +164,33 @@ Secret.
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+## Upgrading from 0.7.0
+
+**Upgrade while nothing is sent, and stop what runs or let it end first.** The upgrade ends running
+Sessions and deletes the finished ones, and there is no way back to 0.7.0 with this database. Then
+upgrade the chart and set the wrapper image of every `Agent` to `0.8.0`.
+
+| On 0.7.0 | After the start of 0.8.0 |
+|---|---|
+| Session with a running pod | **Ended.** Its wrapper speaks protocol 3, the operator 4. The turn is cut, the events saved so far stay in the history with the reason `aborted`, messages that wait are `failed` |
+| Session that starts | A failed start, tried again up to 8 times with the image its Agent names |
+| Waiting event of a pool | Kept, starts as usual |
+| Cut run that waits to be continued | Continued |
+| `Finished` or `Failed` Session kept for a later message | **Deleted** with its volumes, raw transcript and subagent files. Its finished runs stay in the history for the time they had |
+| Message waiting for such a Session | Lost |
+| Ids taken before | Still duplicates |
+| `ttlAfterLastActivity` in a SessionPool | Dropped from the object; `kubectl apply` of a file with it is refused |
+| `--default-ttl` in `controller.extraArgs` | The controller does not start |
+
+What else changes:
+
+- A message no longer brings back an ended Session: it gets 404 (see
+  [docs/triggers.md](docs/triggers.md#alive-or-ended)). Take out `ttlAfterLastActivity` and
+  `controller.defaultTTL`.
+- Old and new copies disagree about ended Sessions while both run.
+- `Webhook` and `Schedule` are new. [Webhooks](docs/triggers.md#webhook) are off until you turn
+  them on.
 
 ## Upgrading from 0.6.0
 
@@ -365,6 +404,8 @@ container inside [gVisor](#gvisor).
 - **Hooks.** At most 16 per list and 512 KiB of `shell` per Agent; each has exactly one of
   `shell` and `configMapRef`, and runs in list order. A `shell` without a shebang runs with
   `/bin/sh`.
+- **Idle end.** `idleTimeout` (default `1h`, `0` never) is how long Claude may be idle before the
+  Session [ends](docs/triggers.md#alive-or-ended).
 - **Stopping.** `stopMessage` (at most 16 KiB, no slash command) is typed to Claude when the
   pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
   180, at least 30). On a hard kill or the loss of the node, nothing runs.
@@ -477,9 +518,9 @@ addresses are in [docs/api.md](docs/api.md#history).
 
 - `historyHours` of a `SessionPool` says for how long, counted from the end of a run: default
   72, at most 87600, 0 keeps none.
-- `--default-history-hours` of the controller (chart: `controller.defaultHistoryHours`) is the
-  same for a Session without a pool, default 72.
-- The `metadata.labels` of a pool are copied into each Session it makes for a message, and can be
+- `--default-history-hours` of the controller and the API (chart:
+  `controller.defaultHistoryHours`) is the same for a Session without a pool, default 72.
+- The `metadata.labels` of a pool are copied into each Session it makes from its queue, and can be
   filtered by. Those under `helm.sh/` and `app.kubernetes.io/` are left out. A label of the pool
   wins over one of the message. A Session holds at most 64 labels, those of the message first.
 - The data of a run whose time is over is erased within the next hour if its Session is gone;
@@ -502,8 +543,8 @@ Before you use it:
 
 ## MCP server for data
 
-The API can serve sessions, history, messages and the queue as MCP tools, so that agents and
-people can use them. It runs on a port and Service of its own and is off by default:
+The API can serve sessions, history, messages, the queue and the trigger log as MCP tools, so that
+agents and people can use them. It runs on a port and Service of its own and is off by default:
 
 ```yaml
 mcpServer:
@@ -571,6 +612,9 @@ and there no method or path rule applies. List a host only if that is acceptable
 ## Develop
 
 `mise run install` sets up the commit hook. `mise run test` searches for secrets first.
+
+From 0.8.0 on a database migration must not break the version before it: both run during an
+upgrade.
 
 The tests need Linux, Docker, `helm` and the envtest binaries:
 
