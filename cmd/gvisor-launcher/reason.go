@@ -31,7 +31,8 @@ func hint(root string) string {
 		return strings.Trim(string(data), " \n\x00")
 	}
 	var found []string
-	if profile := read("proc/self/attr/current"); profile != "" && !strings.HasPrefix(profile, "unconfined") {
+	// An SELinux label has the form user:role:type:level.
+	if profile := read("proc/self/attr/current"); profile != "" && !strings.HasPrefix(profile, "unconfined") && strings.Count(profile, ":") < 3 {
 		name, _, _ := strings.Cut(profile, " (")
 		found = append(found, "AppArmor profile "+name+" is on, gVisor needs appArmorProfile Unconfined")
 	}

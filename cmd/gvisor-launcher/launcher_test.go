@@ -23,6 +23,11 @@ const mountinfo = `10 1 0:84 / / rw,relatime - overlay overlay rw
 22 10 8:1 /f /usr/local/bin/tool ro - ext4 /dev/sda1 rw
 23 10 8:1 /h /etc/hosts rw - ext4 /dev/sda1 rw
 24 10 0:80 / /img ro - overlay overlay rw
+25 11 0:95 /null /proc/kcore rw - tmpfs tmpfs rw
+26 14 8:1 /v /dev/shm/x rw - ext4 /dev/sda1 rw
+27 13 0:99 / /dev/x ro - tmpfs tmpfs rw
+28 11 8:1 /m /proc/meminfo ro - ext4 /dev/sda1 rw
+29 16 8:1 /v /sys/x rw - ext4 /dev/sda1 rw
 `
 
 func bind(path, mode string) mount {
@@ -42,6 +47,10 @@ func TestMounts(t *testing.T) {
 		bind("/usr/local/bin/tool", "ro"),
 		bind("/etc/hosts", "rw"),
 		bind("/img", "ro"),
+		bind("/dev/shm/x", "rw"),
+		bind("/dev/x", "ro"),
+		bind("/proc/meminfo", "ro"),
+		bind("/sys/x", "rw"),
 		hidden,
 	}
 	got, readOnly, err := mounts(mountinfo)
@@ -96,5 +105,8 @@ func TestHint(t *testing.T) {
 		"proc/sys/kernel/apparmor_restrict_unprivileged_userns": "0\n",
 	})); got != "" {
 		t.Errorf("hint = %q, want none", got)
+	}
+	if got := hint(root(map[string]string{"proc/self/attr/current": "system_u:system_r:container_t:s0:c1,c2\n"})); got != "" {
+		t.Errorf("hint for an SELinux label = %q, want none", got)
 	}
 }

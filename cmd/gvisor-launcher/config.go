@@ -19,6 +19,21 @@ var unescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\13
 // within reports whether path is dir or lies below it.
 func within(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
 
+// runtimes reports whether a mount below /proc, /sys or /dev is one the container runtime makes
+// itself. Every other one there is a volume and belongs into the sandbox.
+func runtimes(path, root, kind, source, superOptions string) bool {
+	switch kind {
+	case "proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "devtmpfs":
+		return true
+	case "tmpfs":
+		// A masked folder is a read-only file system, a masked file is /dev/null. A Secret is
+		// read-only by its mount only.
+		return path == "/dev" || path == "/sys/fs/cgroup" || root == "/null" ||
+			path == "/dev/shm" && source == "shm" || slices.Contains(strings.Split(superOptions, ","), "ro")
+	}
+	return path == "/dev/termination-log"
+}
+
 // mounts turns /proc/self/mountinfo into the mounts of the sandbox. rootReadOnly is that of "/".
 func mounts(mountinfo string) (list []mount, rootReadOnly bool, err error) {
 	var binds []mount
@@ -38,12 +53,12 @@ func mounts(mountinfo string) (list []mount, rootReadOnly bool, err error) {
 			rootReadOnly = mode == "ro"
 			continue
 		}
-		// gVisor has its own of these; /dev/shm is the Agent's unless it is the kubelet's.
-		if path == "/dev/shm" && filesystem[1] != "shm" {
-			sharedMemory = true
-		} else if within(path, "/proc") || within(path, "/sys") || within(path, "/dev") || within(path, reserved) {
+		// gVisor has its own of what the runtime mounts there.
+		system := within(path, "/proc") || within(path, "/sys") || within(path, "/dev")
+		if within(path, reserved) || system && runtimes(path, fields[3], filesystem[0], filesystem[1], filesystem[2]) {
 			continue
 		}
+		sharedMemory = sharedMemory || path == "/dev/shm"
 		temp = temp || path == "/tmp"
 		binds = append(binds, mount{Destination: path, Type: "bind", Source: path, Options: []string{"rbind", mode}})
 	}

@@ -33,18 +33,18 @@ is() { # what, got, want (a pattern)
 for want in 0 1 3 4 5; do run "${open[@]}" -- sh -c "exit $want"; is "exit code $want" "$code" "$want"; done
 is 'no reason for an ordinary end' "$(cat "$tmp/reason")" ''
 
-# Mounts: read and write, read-only, nested, one file, a name with a space, below /tmp; rootfs and /tmp.
+# Mounts: read and write, read-only, nested, one file, a name with a space, below /tmp and /dev/shm; rootfs and /tmp.
 mkdir -p "$tmp"/{rw,ro}; echo data >"$tmp/ro/file"; chmod 777 "$tmp/rw"
 run "${open[@]}" -w /rw -e 'QUOTED=a "b" $c' -v "$tmp/rw:/rw" -v "$tmp/ro:/rw/nested:ro" -v "$tmp/ro:/with space:ro" \
-  -v "$tmp/ro/file:/etc/one:ro" -v "$tmp/rw:/tmp/below" -m 256m --memory-swap 256m -- bash -c '
+  -v "$tmp/ro/file:/etc/one:ro" -v "$tmp/rw:/tmp/below" -v "$tmp/ro:/dev/shm/x:ro" -m 256m --memory-swap 256m -- bash -c '
   dmesg | grep -q "Starting gVisor" && echo inside
   [[ $PWD = /rw && $QUOTED = "a \"b\" \$c" && $(id -u):$(id -g) = 65532:65531 ]] && echo same
-  echo x >new && cat nested/file "/with space/file" /etc/one
+  echo x >new && cat nested/file "/with space/file" /etc/one /dev/shm/x/file
   for f in nested/no "/with space/no" /etc/one; do (echo x >>"$f") 2>/dev/null && echo "wrote $f"; done
   [[ -f /tmp/below/new ]] && echo below
   head -c 400M /dev/urandom >/tmp/big && echo big
   [[ -z $(ls /aaso) ]] && echo hidden'
-is 'mounts, environment, folder, ids' "$(tr '\n' ' ' <"$tmp/out")" 'inside same data data data below big hidden '
+is 'mounts, environment, folder, ids' "$(tr '\n' ' ' <"$tmp/out")" 'inside same data data data data below big hidden '
 is 'a new file on the volume' "$(cat "$tmp/rw/new")" x
 
 # The memory limit ends the container.
