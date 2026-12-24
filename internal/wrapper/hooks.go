@@ -2,7 +2,6 @@ package wrapper
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -169,21 +168,5 @@ func (r *Runtime) prepare(ctx context.Context, phase string) error {
 	if err := r.runHooks(hookCtx, phase, nil); err != nil {
 		return err
 	}
-	if r.cfg.MCPConfig == "" {
-		return nil
-	}
-	var file struct {
-		Servers map[string]any `json:"mcpServers"`
-	}
-	b, err := os.ReadFile(r.cfg.MCPConfig)
-	if err == nil {
-		err = json.Unmarshal(b, &file)
-	}
-	if err == nil && file.Servers == nil {
-		err = errors.New(`no "mcpServers" object`)
-	}
-	if err != nil {
-		return fmt.Errorf("MCP config %s: %w", r.cfg.MCPConfig, err)
-	}
-	return nil
+	return r.prepareMCP()
 }

@@ -3,6 +3,7 @@ package wrapper
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,8 @@ type Config struct {
 	RunID string
 	// MCPConfig is a {"mcpServers":{...}} file passed to claude.
 	MCPConfig string
+	// SelfCommand lists the commands the agent may run in its session; nil offers no tools.
+	SelfCommand []string
 	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
 	// hooks together; 0 no limit.
 	HookDir     string
@@ -85,6 +88,11 @@ func FromEnv(environ []string) (Config, error) {
 		HookDir:   vars["WRAPPER_HOOK_DIR"],
 
 		StopMessage: vars["WRAPPER_STOP_MESSAGE"],
+	}
+	if list := vars["WRAPPER_SELF_COMMAND"]; list != "" {
+		if err := json.Unmarshal([]byte(list), &cfg.SelfCommand); err != nil {
+			return Config{}, fmt.Errorf("WRAPPER_SELF_COMMAND: %w", err)
+		}
 	}
 	if cfg.ConfigDir == "" {
 		home, err := os.UserHomeDir()

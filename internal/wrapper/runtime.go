@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -38,6 +39,12 @@ const (
 	ExitBootFailed   = wrapperclient.ExitBootFailed
 	ExitNeverStarted = wrapperclient.ExitNeverStarted
 	ExitInterrupted  = wrapperclient.ExitInterrupted
+)
+
+// Reasons of a close the operator asked for.
+const (
+	reasonIdle      = "idle_timeout"
+	reasonSelfClose = "self_close"
 )
 
 var (
@@ -97,6 +104,11 @@ type Runtime struct {
 	ended    map[string]ending // turns that are over, by id
 	empty    string            // session id of an uploaded transcript without a conversation
 
+	wish        *string // set by self_close: the explanation
+	closeReason string  // set before closing is closed
+	tools       *http.Server
+	toolsURL    string
+
 	saved     chan struct{} // closed by POST /v1/saved after the last event
 	savedOnce sync.Once
 
@@ -124,11 +136,18 @@ func New(cfg Config) (*Runtime, error) {
 		srv.Close()
 		return nil, fmt.Errorf("write settings: %w", err)
 	}
-	return &Runtime{
+	r := &Runtime{
 		cfg: cfg, hooks: srv, redactor: redact.FromEnv(cfg.Env), broker: newBroker(ringEvents, ringBytes),
 		dir: dir, dead: make(chan struct{}), closing: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
-	}, nil
+	}
+	if cfg.SelfCommand != nil {
+		if err := r.serveTools(); err != nil {
+			r.Close()
+			return nil, fmt.Errorf("start MCP server: %w", err)
+		}
+	}
+	return r, nil
 }
 
 func lookup(env []string, name string) string {
@@ -140,8 +159,11 @@ func lookup(env []string, name string) string {
 	return ""
 }
 
-// Close releases the hook server and the settings; call it after Run returned.
+// Close releases the servers and the settings; call it after Run returned.
 func (r *Runtime) Close() {
+	if r.tools != nil {
+		_ = r.tools.Close()
+	}
 	r.hooks.Close()
 	_ = os.RemoveAll(r.dir)
 }
@@ -163,7 +185,7 @@ func (r *Runtime) Run(ctx context.Context) int {
 		case <-r.dead:
 			reason = "failed"
 		case <-r.closing:
-			reason = "idle_timeout"
+			reason = r.closeReason
 		case <-ticker.C:
 			reason = r.expired()
 		}
@@ -178,6 +200,9 @@ func (r *Runtime) Run(ctx context.Context) int {
 		r.stopBoot()
 	}
 	r.mu.Unlock()
+	if sess != nil {
+		sess.DropSelfCommands() // they would hold back the stop message
+	}
 	message := reason == "signal" && sess != nil && ready && r.cfg.StopMessage != ""
 	until := r.cfg.budget(from, message)
 	slog.Info("exiting", "reason", reason)
@@ -190,6 +215,14 @@ func (r *Runtime) Run(ctx context.Context) int {
 			} else if err := sess.AwaitReply(ctx); err != nil {
 				// Ending claude loses what it has not written yet.
 				slog.Warn("the handover is not in the transcript", "message", id, "err", err)
+			}
+			cancel()
+		}
+		if reason == reasonSelfClose {
+			// The reply that asked for the end may not be written yet.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Until(until.hooks)/4)
+			if err := sess.AwaitReply(ctx); err != nil {
+				slog.Warn("the last reply is not in the transcript", "err", err)
 			}
 			cancel()
 		}
@@ -243,13 +276,13 @@ func (r *Runtime) expired() string {
 }
 
 // idleLocked says for how long nothing has run; busy while a turn, a delivery, the boot or
-// background work does. r.mu is held.
+// background work does. After self_close background work does not count. r.mu is held.
 func (r *Runtime) idleLocked() (idle time.Duration, busy bool) {
 	if r.sess == nil {
 		return 0, false
 	}
 	if r.inflight > 0 || !closed(r.booted) || r.sess.State() == session.StateBusy ||
-		r.sess.Background(r.cfg.BackgroundMax) > 0 {
+		(r.wish == nil && r.sess.Background(r.cfg.BackgroundMax) > 0) {
 		r.activity = time.Now()
 		return 0, true
 	}
@@ -270,6 +303,10 @@ func (r *Runtime) closeIdle() error {
 		return errBusy
 	}
 	r.exiting = true
+	r.closeReason = reasonIdle
+	if r.wish != nil {
+		r.closeReason = reasonSelfClose
+	}
 	close(r.closing)
 	return nil
 }
@@ -316,6 +353,9 @@ func (r *Runtime) OnEvent(e session.Event) {
 	}
 	first := e.Type == events.SessionStarted && !r.ready
 	r.ready = r.ready || first
+	if e.Type == events.TurnInterrupted {
+		r.wish = nil
+	}
 	r.mu.Unlock()
 	r.broker.publish(out)
 	switch e.Type {
@@ -421,8 +461,8 @@ func (r *Runtime) start(resume string) (string, error) {
 		id = newUUID()
 	}
 	args := []string{"--settings", filepath.Join(r.dir, "settings.json")}
-	if r.cfg.MCPConfig != "" {
-		args = append(args, "--mcp-config", r.cfg.MCPConfig)
+	if path := r.mcpConfig(); path != "" {
+		args = append(args, "--mcp-config", path)
 	}
 	timings := r.cfg.Timings
 	timings.KillGrace = min(cmp.Or(timings.KillGrace, killGrace), cmp.Or(r.cfg.StopGrace, defaultStopGrace)/18)
@@ -639,6 +679,8 @@ type status struct {
 	ReadyOnce       bool      `json:"ready_once"`
 	TranscriptBytes int64     `json:"transcript_bytes"`
 	IdleMS          int64     `json:"idle_ms"`
+
+	SelfClose *wrapperclient.SelfClose `json:"self_close,omitempty"`
 }
 
 func (r *Runtime) status() status {
@@ -661,6 +703,9 @@ func (r *Runtime) status() status {
 	}
 	if r.exiting {
 		s.State = "exiting"
+	}
+	if r.wish != nil {
+		s.SelfClose = &wrapperclient.SelfClose{Explanation: *r.wish}
 	}
 	return s
 }
