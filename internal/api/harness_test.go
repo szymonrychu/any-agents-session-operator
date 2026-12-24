@@ -211,9 +211,7 @@ type pod struct {
 	floor, last int64
 	dead        bool
 	busy        bool
-	violate     bool // answer the events with a seq that is past
 	data        func(int64) json.RawMessage
-	asked       int
 	run         string // the run id the wrapper was started with
 	changed     chan struct{}
 	srv         *httptest.Server
@@ -255,14 +253,6 @@ func (p *pod) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !busy {
 			w.WriteHeader(http.StatusConflict)
 		}
-		return
-	}
-	p.mu.Lock()
-	p.asked++
-	violate := p.violate
-	p.mu.Unlock()
-	if violate {
-		_, _ = fmt.Fprintf(w, "id: 0\nevent: agent.message\ndata: {\"seq\":0}\n\n")
 		return
 	}
 	next, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)

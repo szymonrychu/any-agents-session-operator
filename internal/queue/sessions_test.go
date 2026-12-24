@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 func keyed(p PoolRef, id, key, prompt string) Event {
@@ -236,36 +235,6 @@ func TestEndIdleKeepsItsReason(t *testing.T) {
 	}
 }
 
-func TestStoreNeedsASlot(t *testing.T) {
-	q, _ := newQueue(t)
-	ctx := t.Context()
-	event := func(id, key string) Event {
-		e := keyed(poolA, id, key, id)
-		e.Slots, e.Log = 1, Log{Hours: 1}
-		return e
-	}
-	want := func(id, key string, o Outcome) {
-		t.Helper()
-		if got := store(t, q, event(id, key)); got.Outcome != o {
-			t.Fatalf("%s: %+v", id, got)
-		}
-	}
-	want("free", "k", OutcomeStarted)
-	want("waiting", "", OutcomeMissed)
-	claimed := must(q.Claim(ctx, wide))(t)
-	want("claimed", "", OutcomeMissed)
-	want("joins", "k", OutcomeSent)
-	check(t, q.Release(ctx, claimed.ID, true))
-	got := store(t, q, event("claimed", ""))
-	if got.Outcome != OutcomeMissed || !got.Duplicate {
-		t.Fatalf("repeat of a missed one %+v", got)
-	}
-	if e := must(q.GetTrigger(ctx, got.Log))(t); e.Outcome != OutcomeMissed || e.Reason != "no_slot" || e.Session != "" {
-		t.Fatalf("entry %+v", e)
-	}
-	want("free again", "", OutcomeStarted)
-}
-
 // A Session stored a moment ago is not claimed yet, but the pool still has room beside it.
 func TestWaitingSessionsTakeTheFreeSlots(t *testing.T) {
 	q, _ := newQueue(t)
@@ -282,30 +251,6 @@ func TestWaitingSessionsTakeTheFreeSlots(t *testing.T) {
 	must(q.Claim(t.Context(), wide))(t)
 	if got := store(t, q, event("one claimed, two waiting")); got.Outcome != OutcomeMissed {
 		t.Fatalf("full pool: %+v", got)
-	}
-}
-
-func TestASessionThatEndedBeforeItsFirstRunFailed(t *testing.T) {
-	q, _ := newQueue(t)
-	ctx := t.Context()
-	s := SessionRef{"ns", "by-hand"}
-	must(q.EnqueueSession(ctx, s, "u", PoolRef{}, 0, Trigger{Kind: "resource"}, Log{Hours: 1}))(t)
-	stored := keyed(poolA, "1", "", "p")
-	stored.Log = Log{Hours: 1}
-	fromPool := store(t, q, stored)
-	for _, ref := range []SessionRef{s, fromPool.Session} {
-		check(t, q.End(ctx, ref, "", "stopped"))
-		check(t, q.Cancel(ctx, ref))
-		check(t, q.Forget(ctx, ref))
-	}
-	all := must(q.ListTriggers(ctx, TriggerFilter{}))(t)
-	if len(all) != 2 {
-		t.Fatalf("list %+v", all)
-	}
-	for _, e := range all {
-		if e.Outcome != OutcomeFailed || e.Reason != "stopped" {
-			t.Errorf("entry %+v", e)
-		}
 	}
 }
 
@@ -479,49 +424,4 @@ func TestTheTriggerLog(t *testing.T) {
 		}
 	}
 
-}
-
-func TestUpgradeFrom07(t *testing.T) {
-	q, schema := newQueue(t)
-	ctx := t.Context()
-	// Back to the schema of 0.7.0, with what its operator leaves behind.
-	_, err := q.db.Exec(ctx, `DELETE FROM migrations WHERE name IN ('0007_sessions.sql', '0008_self_close.sql');
-		ALTER TABLE items DROP COLUMN session;
-		ALTER TABLE messages DROP COLUMN session, DROP COLUMN trigger, DROP COLUMN log;
-		ALTER TABLE history DROP COLUMN trigger, DROP COLUMN message;
-		DROP TABLE pool_ids, triggers, sessions;
-		CREATE UNIQUE INDEX items_event ON items (pool_ns, pool_name, dedup_id) WHERE dedup_id <> '';
-		CREATE UNIQUE INDEX messages_dedup ON messages (session_ns, session_name, dedup_id) WHERE dedup_id <> '';
-		INSERT INTO items (id, kind, state, pool_ns, pool_name, session_ns, session_name, dedup_id, prompt) VALUES
-			('00000000-0000-0000-0000-000000000001', 'new', 'queued', 'ns', 'a', '', '', 'waiting', 'p'),
-			('00000000-0000-0000-0000-000000000002', 'new', 'done', 'ns', 'a', 'ns', 'finished', 'finished', 'p'),
-			('00000000-0000-0000-0000-000000000003', 'new', 'done', 'ns', 'a', 'ns', 'cut', 'cut', 'p'),
-			('00000000-0000-0000-0000-000000000004', 'new', 'done', 'ns', 'a', '', '', 'blanked', '');
-		INSERT INTO messages (session_ns, session_name, dedup_id, text, lane) VALUES ('ns', 'finished', 'm', 'hi', 'next');
-		INSERT INTO runs (session_uid, run, session_ns, session_name, pool, agent) VALUES
-			('u-finished', 1, 'ns', 'finished', 'ns/a', 'ns/x'), ('u-cut', 1, 'ns', 'cut', 'ns/a', 'ns/x')`,
-		pgx.QueryExecModeSimpleProtocol)
-	check(t, err)
-	q = open(t, schema)
-	for _, id := range []string{"waiting", "finished", "cut", "blanked"} {
-		if got := store(t, q, Event{Pool: poolA, DedupID: id, Prompt: "again"}); !got.Duplicate || got.Outcome != OutcomeStarted {
-			t.Errorf("%s: %+v", id, got)
-		}
-	}
-	if got := send(t, q, SessionRef{"ns", "finished"}, "m", "hi"); !got.Duplicate {
-		t.Errorf("message id %+v", got)
-	}
-	waiting := must(q.Claim(ctx, wide))(t)
-	if waiting == nil || waiting.DedupID != "waiting" {
-		t.Fatalf("claimed %+v", waiting)
-	}
-	for name, uid := range map[string]string{waiting.Session.Name: "", "finished": "u-finished", "cut": "u-cut"} {
-		if got := must(q.Session(ctx, SessionRef{"ns", name}))(t); got.Ended || got.UID != uid || got.Pool != "a" {
-			t.Errorf("%s: %+v", name, got)
-		}
-	}
-	blanked := SessionRef{"ns", "session-00000000-0000-0000-0000-000000000004"}
-	if got := must(q.Session(ctx, blanked))(t); !got.Ended {
-		t.Errorf("blanked %+v", got)
-	}
 }

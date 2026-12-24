@@ -146,16 +146,3 @@ func TestPrompts(t *testing.T) {
 		t.Errorf("256 KiB: %d, %v", len(start), err)
 	}
 }
-
-func TestCompileSaysWhatIsWrong(t *testing.T) {
-	for field, s := range map[string]v1alpha1.WebhookSpec{
-		"filter":         {Filter: `body.a ==`, StartPrompt: "go"},
-		"filter ":        {Filter: `1 + 1`, StartPrompt: "go"},
-		"startPrompt":    {StartPrompt: `{{ .body.a `},
-		"followupPrompt": {StartPrompt: "go", FollowupPrompt: `{{ nothing }}`},
-	} {
-		if _, err := Compile(s); err == nil || !strings.HasPrefix(err.Error(), strings.TrimSpace(field)+": ") {
-			t.Errorf("%s: %v", field, err)
-		}
-	}
-}

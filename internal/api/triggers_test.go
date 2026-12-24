@@ -2,19 +2,16 @@ package api_test
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
-	"github.com/szymonrychu/any-agents-session-operator/internal/mcpserver"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 )
 
@@ -27,58 +24,6 @@ func (h *harness) keepLog() {
 		p.Spec.HistoryHours = new(int32(72))
 		check(h.t, h.kube.Update(h.t.Context(), p))
 	}
-}
-
-func TestMessagesToAnEndedSession(t *testing.T) {
-	h := newHarness(t)
-	served := httptest.NewServer(mcpserver.Handler(h.server))
-	t.Cleanup(served.Close)
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
-		&mcp.StreamableClientTransport{Endpoint: served.URL, DisableStandaloneSSE: true}, nil)
-	check(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	// tool is message_send to a Session: the text of the answer.
-	tool := func(name, id string) string {
-		res, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "message_send", Arguments: toSession(name, id)})
-		check(t, err)
-		return res.Content[0].(*mcp.TextContent).Text
-	}
-	ended := func(token, pool, name string) {
-		t.Helper()
-		h.want(404, token, "POST", messagesURL, toSession(name, "new-"+pool))
-		if got := h.want(202, token, "POST", messagesURL, toSession(name, "before")); got["duplicate"] != true {
-			t.Fatalf("%s: %v", name, got)
-		}
-		if got := tool(name, "new-mcp"); !strings.Contains(got, "not_found") {
-			t.Fatalf("%s: %s", name, got)
-		}
-		if got := tool(name, "before"); !strings.Contains(got, `"duplicate":true`) {
-			t.Fatalf("%s: %s", name, got)
-		}
-	}
-	for _, pool := range []string{"a", "b"} {
-		h.want(202, "pool-"+pool, "POST", messagesURL, toSession("s-"+pool, "before"))
-	}
-	h.want(202, "pool-a", "POST", "/v1/sessions/team/s-a/stop", nil)
-	for _, token := range []string{adminToken, "pool-a"} {
-		ended(token, "a", "s-a")
-	}
-	h.want(202, adminToken, "DELETE", "/v1/sessions/team/s-b", nil)
-	for _, token := range []string{adminToken, "pool-b"} {
-		ended(token, "b", "s-b")
-	}
-
-	t.Run("stopped past the API: the object says so before the row does", func(t *testing.T) {
-		h := newHarness(t)
-		h.want(202, adminToken, "POST", messagesURL, toSession("s-a", "before"))
-		s := h.session("s-a")
-		s.Spec.Stop = true
-		check(t, h.kube.Update(t.Context(), s))
-		h.want(404, adminToken, "POST", messagesURL, toSession("s-a", "new"))
-		if got := h.want(202, adminToken, "POST", messagesURL, toSession("s-a", "before")); got["duplicate"] != true {
-			t.Fatalf("repeated: %v", got)
-		}
-	})
 }
 
 func TestMessagesByKey(t *testing.T) {

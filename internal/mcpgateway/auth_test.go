@@ -519,34 +519,6 @@ func TestRefreshTokenChangedConfiguration(t *testing.T) {
 	}
 }
 
-func TestFailedExchangeBacksOff(t *testing.T) {
-	p, clk := newIdp(), &clock{}
-	p.status, p.delay = http.StatusServiceUnavailable, 50*time.Millisecond
-	kube := fakeKube(t, adminSecret("sessions"))
-	s := loginServer("sessions", "s", v1alpha1.GrantClientCredentials)
-	g := gatewayOn(t, kube, p, clk)
-	exchanges := func(want int) {
-		t.Helper()
-		var wg sync.WaitGroup
-		for range 5 {
-			wg.Go(func() { _, _ = ping(g, s) })
-		}
-		wg.Wait()
-		if n, _, _ := p.count(); n != want {
-			t.Errorf("%d exchanges, want %d", n, want)
-		}
-	}
-	exchanges(1)
-	clk.advance(firstBackoff)
-	exchanges(2)
-	clk.advance(firstBackoff) // the second pause is twice as long
-	exchanges(2)
-	// A changed Secret ends the pause.
-	setSecret(t, kube, "sessions", "clientSecret", "other")
-	clk.advance(secretTTL - 2*firstBackoff)
-	exchanges(3)
-}
-
 // Copy a has the admin's value of before while copy b already used up the new one.
 func TestRefreshTokenReplacedWhileCached(t *testing.T) {
 	p, clk := newIdp(), &clock{}

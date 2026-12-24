@@ -752,6 +752,11 @@ The tests need Linux, Docker, `helm` and the envtest binaries:
 
     mise run test
 
+The slow and the end-to-end tests are in `*_nightly_test.go` files (build tag `nightly`) and run
+only with:
+
+    mise run test:nightly
+
 Without Linux, the parts that need neither Docker nor envtest run in a container:
 
     docker run --rm -v "$PWD":/src -w /src golang:1.27.4-bookworm go test ./internal/session/ ./internal/wrapper/

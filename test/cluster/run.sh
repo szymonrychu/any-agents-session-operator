@@ -3,7 +3,8 @@
 # model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
-# The chat case is left out when the release has no chat port.
+# The chat case is left out when the release has no chat port. It needs NAMESPACE among the release's
+# namespaces: with networkPolicy.enabled the chart admits their session pods to that port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 # The lock case is left out when the release has no chat port or no ValidatingWebhookConfiguration.
@@ -84,7 +85,6 @@ setup() {
   else
     echo 'skip webhook: the release has no webhook'
   fi
-  for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   if [[ -z $WRAPPER_IMAGE ]]; then
     operator=$(kubectl -n "$OPERATOR_NAMESPACE" get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
@@ -104,10 +104,10 @@ setup() {
   lock=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
   if [[ -n $lock && -n $chat ]]; then
     cases+=(lock)
-    case_files+=("--from-file=$here/case-lock.sh")
   else
     echo 'skip lock: the release has no chat port or no admission webhook'
   fi
+  for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'

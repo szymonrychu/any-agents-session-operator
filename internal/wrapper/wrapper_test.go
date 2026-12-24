@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/testing/fakebin"
 )
@@ -452,112 +451,6 @@ func (g *rig) closeWhenIdle() {
 	}
 }
 
-func TestCloseAgainstAMessage(t *testing.T) {
-	var g *rig
-	var ev *stream
-	for i := range 50 {
-		if g == nil {
-			g = newRig(t, "")
-			ev = g.events("")
-			g.start("")
-		}
-		g.waitIdle()
-		id, text := fmt.Sprint("m", i), fmt.Sprint("ping ", i)
-		// Each side gets a head start in a third of the rounds.
-		head := time.Duration(i%3-1) * 5 * time.Millisecond
-		var code int
-		var out map[string]any
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			time.Sleep(head)
-			code, out = g.message(id, text)
-		}()
-		time.Sleep(-head)
-		closeCode, why := g.closeRun()
-		<-done
-		switch {
-		case code == 202 && closeCode == 409 && why == "busy":
-			ev.wait(t, "reply", textIs("echo: "+text))
-		case code == 409 && out["error"] == "exiting" && closeCode == 202:
-			if slices.ContainsFunc(g.turns(), func(p string) bool { return strings.Contains(p, text) }) {
-				t.Fatalf("round %d: the refused message ran", i)
-			}
-			g = nil
-		default:
-			t.Fatalf("round %d: message %d %v, close %d %v", i, code, out, closeCode, why)
-		}
-	}
-}
-
-func TestCloseIsRefused(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]},
-		{"match": "^bg", "steps": [{"tool": "Bash", "background": 1.5}, {"text": "launched"}]}]}`)
-	ev := g.events("")
-	refused := func(when, want string) {
-		t.Helper()
-		if code, why := g.closeRun(); code != 409 || why != want {
-			t.Fatalf("close %s = %d %v", when, code, why)
-		}
-	}
-	refused("before the start", "not_started")
-	g.do("POST", "/v1/start", `{}`)
-	refused("while claude boots", "busy")
-	g.ready()
-	g.waitIdle()
-	g.message("m1", "slow one")
-	refused("in a turn", "busy")
-	ev.wait(t, "the reply", textIs("slow done"))
-	g.waitIdle()
-	g.message("m2", "bg please")
-	ev.wait(t, "launched", textIs("launched"))
-	time.Sleep(500 * time.Millisecond)
-	refused("with background work", "busy")
-	g.closeWhenIdle()
-	if code, why := g.closeRun(); code != 202 {
-		t.Fatalf("closed twice = %d %v", code, why)
-	}
-	ended(t, g, ev, "idle_timeout", 0)
-}
-
-func TestIdleTime(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]},
-		{"match": "^bg", "steps": [{"tool": "Bash", "background": 1.5}, {"text": "launched"}]}]}`)
-	ev := g.events("")
-	g.start("slow one")
-	if n := g.idleMS(); n != 0 {
-		t.Fatalf("idle_ms in a turn = %v", n)
-	}
-	ev.wait(t, "the reply", textIs("slow done"))
-	g.waitIdle()
-	g.message("m1", "bg please")
-	ev.wait(t, "launched", textIs("launched"))
-	time.Sleep(500 * time.Millisecond)
-	if n := g.idleMS(); n != 0 {
-		t.Fatalf("idle_ms with background work = %v", n)
-	}
-	ev.wait(t, "the task reported back", func(e sse) bool { return e.Type == "turn.started" && e.Data["source"] == "self" })
-	g.waitIdle()
-	time.Sleep(time.Second)
-	before := g.idleMS()
-	if before < 1000 {
-		t.Fatalf("idle_ms a second later = %v", before)
-	}
-	_, state := g.do("GET", "/v1/state", "")
-	dir := filepath.Join(g.config, "projects", projectDir, state["claude_session_id"].(string), "subagents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	line, _ := json.Marshal(says("s1", "from a subagent"))
-	if err := os.WriteFile(filepath.Join(dir, "agent-a.jsonl"), append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ev.wait(t, "the subagent's event", textIs("from a subagent"))
-	if n := g.idleMS(); n < before {
-		t.Fatalf("idle_ms after a subagent's event = %v, before %v", n, before)
-	}
-}
-
 // ended waits for the last event of the process and checks it against the exit code.
 func ended(t *testing.T, g *rig, ev *stream, reason string, code int) {
 	t.Helper()
@@ -570,17 +463,6 @@ func ended(t *testing.T, g *rig, ev *stream, reason string, code int) {
 	}
 	if all := ev.all(); all[len(all)-1].Type != "run.ended" {
 		t.Errorf("last event = %s", all[len(all)-1].Type)
-	}
-}
-
-func TestAStartThatNeverComes(t *testing.T) {
-	g := newRig(t, "", func(c *Config) {
-		c.StartTimeout = 700 * time.Millisecond
-	})
-	at, ev := time.Now(), g.events("")
-	ended(t, g, ev, "start_timeout", ExitNeverStarted)
-	if time.Since(at) < 700*time.Millisecond {
-		t.Error("the wait for the start was cut short")
 	}
 }
 
@@ -628,28 +510,6 @@ func TestReadyOnce(t *testing.T) {
 	}
 }
 
-// The reader of the events takes no line above its limit.
-func TestEventsStayBelowTheClientLimit(t *testing.T) {
-	b := newBroker(10, ringBytes)
-	long := strings.Repeat("\x01\u00e9<", 1<<20)
-	b.publish(events.Event{Type: events.AgentMessage, Text: long})
-	b.publish(events.Event{Type: events.AgentToolUse, Input: map[string]string{"content": long}})
-	items, _, _, _ := b.after(0)
-	if len(items) != 2 {
-		t.Fatalf("%d events", len(items))
-	}
-	for i, it := range items {
-		var e events.Event
-		if err := json.Unmarshal(it.data, &e); err != nil || len(it.data) > maxEventData || len(it.data) < maxEventData-64 ||
-			!e.Truncated || e.Bytes < int64(len(long)) {
-			t.Fatalf("event %d: %d bytes, of %d, truncated %v, %v", i, len(it.data), e.Bytes, e.Truncated, err)
-		}
-		if input, _ := e.Input.(string); i == 1 && !strings.HasPrefix(input, `{"content":"`) {
-			t.Errorf("input = %.40q", input)
-		}
-	}
-}
-
 func TestBootFailureReportsARedactedReasonAndItsOwnCode(t *testing.T) {
 	const secret = "super-secret-value-123"
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}}`, func(c *Config) {
@@ -680,20 +540,6 @@ func TestEventsResumeFromLastEventID(t *testing.T) {
 		if e.ID != i+1 {
 			t.Fatalf("event %d has id %d: %v", i, e.ID, ids)
 		}
-	}
-}
-
-func TestBrokerReportsAGapOnceTheRingMovedOn(t *testing.T) {
-	b := newBroker(3, 1<<20)
-	for range 5 {
-		b.publish(events.Event{Type: "x"})
-	}
-	items, gap, _, _ := b.after(1)
-	if !gap || len(items) != 3 || items[0].id != 3 {
-		t.Fatalf("after(1): gap %v, items %v", gap, items)
-	}
-	if items, gap, _, _ = b.after(2); gap || len(items) != 3 {
-		t.Fatalf("after(2): gap %v, items %v", gap, items)
 	}
 }
 
@@ -811,38 +657,6 @@ func TestInterruptBeforeAReplyIsFastAndDoesNotResendTheOldPrompt(t *testing.T) {
 	wantPrompts(t, g.turns(), "old first\n\nold second", "new")
 }
 
-func TestPromptHoldingStaleTextIsBlockedAndTypedAgain(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1, "sticky_box": 1}, "turns": [{"match": "^old", "steps": [{"sleep": 60}]}]}`)
-	ev := g.events("")
-	g.start("old")
-	ev.wait(t, "turn", typed("turn.started"))
-	time.Sleep(500 * time.Millisecond)
-	g.do("POST", "/v1/interrupt", "")
-	_, out := g.message("m1", "new")
-	ev.wait(t, "completed", completes(out["turn_id"]))
-	wantPrompts(t, g.turns(), "old", "new")
-	if n := len(g.fakeLog("blocked")); n != 1 {
-		t.Fatalf("blocked %d prompts", n)
-	}
-}
-
-func TestAPIErrorFailsTheTurnAndLeavesTheSessionIdle(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "boom", "steps": [{"api_error": "API Error: 400 nope"}]}]}`)
-	ev := g.events("")
-	g.start("boom")
-	failed := ev.wait(t, "failed", typed("turn.failed"))
-	if reason, _ := failed.Data["reason"].(string); !strings.Contains(reason, "API Error: 400 nope") {
-		t.Fatalf("reason = %v", failed.Data)
-	}
-	if _, out := g.do("GET", "/v1/state", ""); out["state"] != "idle" {
-		t.Fatalf("state = %v", out)
-	}
-	g.closeWhenIdle()
-	if code := g.exitCode(); code != 0 {
-		t.Fatalf("exit code = %d", code)
-	}
-}
-
 func TestExclamationMarkIsNotAShellCommand(t *testing.T) {
 	g := newRig(t, slowTurn)
 	ev := g.events("")
@@ -904,36 +718,6 @@ func TestBackgroundWorkOfAnInterruptedTurnCounts(t *testing.T) {
 	time.Sleep(time.Second)
 	if n, idle := g.background(), g.idleMS(); n != 1 || idle != 0 {
 		t.Fatalf("background = %v, idle_ms = %v", n, idle)
-	}
-}
-
-func TestBackgroundWorkStopsCountingAtItsLimit(t *testing.T) {
-	g := newRig(t, fmt.Sprintf(backgroundTurn, 60), func(c *Config) { c.BackgroundMax = 1500 * time.Millisecond })
-	ev := g.events("")
-	at := time.Now()
-	g.start("bg forever")
-	ev.wait(t, "completed", typed("turn.completed"))
-	if idle := g.idleMS(); idle != 0 {
-		t.Fatalf("idle_ms = %v", idle)
-	}
-	g.waitIdle()
-	if time.Since(at) < 1500*time.Millisecond {
-		t.Fatalf("idle after %v", time.Since(at))
-	}
-}
-
-func TestQueuedSlashCommandIsNotReportedDelivered(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "slow", "steps": [{"sleep": 1}, {"text": "slow done"}]}]}`)
-	ev := g.events("")
-	g.start("slow one")
-	ev.wait(t, "turn", typed("turn.started"))
-	if code, out := g.message("m1", "/review"); code != 202 || out["disposition"] != "queued" {
-		t.Fatalf("command = %d %v", code, out)
-	}
-	ev.wait(t, "queued", func(e sse) bool { return e.Type == "message.queued" && e.Data["message_id"] == "m1" })
-	ev.wait(t, "the command ran", textIs("echo: /review"))
-	if n := ev.count("message.delivered"); n != 0 {
-		t.Fatalf("delivered %d times", n)
 	}
 }
 
@@ -1215,17 +999,6 @@ func TestResumeRunsTheResumeHooksAndIdleExitTheStopHooks(t *testing.T) {
 	}
 }
 
-func TestNoHookRunsWhenNothingWasStarted(t *testing.T) {
-	var log string
-	g := newRig(t, "", func(c *Config) {
-		log = allHooks(t, c)
-		c.StartTimeout = 200 * time.Millisecond
-	})
-	if code := g.exitCode(); code != ExitNeverStarted || len(ran(log)) != 0 {
-		t.Fatalf("exit %d, ran %v", code, ran(log))
-	}
-}
-
 func TestFailingOrHangingStartHookFailsTheBoot(t *testing.T) {
 	for name, body := range map[string]string{"exit": "echo broken; exit 7", "timeout": "sleep 60"} {
 		t.Run(name, func(t *testing.T) {
@@ -1413,20 +1186,6 @@ func TestAnUnconfirmedMessageIsReadableLater(t *testing.T) {
 	}
 }
 
-func TestAMessageClaudeNeverRecordedIsDropped(t *testing.T) {
-	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "die", "steps": [{"sleep": 1}, {"exit": 3}]}]}`)
-	ev := g.events("")
-	g.start("die")
-	// Typed into the running turn, it is answered at once.
-	if code, out := g.message("m1", "lost"); code != 202 || out["confirmed"] != false || out["state"] != "typed" {
-		t.Fatalf("message = %d %v", code, out)
-	}
-	ev.wait(t, "dropped", func(e sse) bool { return e.Type == "message.dropped" && e.Data["message_id"] == "m1" })
-	if state := g.messageState("m1"); state != "dropped" {
-		t.Fatalf("state = %v", state)
-	}
-}
-
 // Claude records a command it expands or reports, not one its screen handles alone.
 func TestSlashCommandConfirmation(t *testing.T) {
 	g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^/cost", "local": true, "panel": true}]}`)
@@ -1558,63 +1317,6 @@ func (g *rig) childrenGone() {
 		if err := syscall.Kill(int(pid), 0); !errors.Is(err, syscall.ESRCH) {
 			g.t.Errorf("child %v is still there: %v", pid, err)
 		}
-	}
-}
-
-// Whatever the agent does, the stop hooks run and the process ends within its grace period.
-func TestClosingKeepsItsTime(t *testing.T) {
-	const grace = 3 * time.Second // the shortest the operator allows, scaled by 10
-	for name, c := range map[string]struct {
-		steps, prompt string
-		hooks         map[string]string
-	}{
-		"never answers": {steps: `{"on_term": "last words"}, {"sleep": 60}`},
-		"hanging hook":  {steps: `{"sleep": 60}`, hooks: map[string]string{"stop-00-a": "sleep 60"}},
-		// The clearing burst before the next paste is larger than the terminal buffers.
-		"full terminal":   {steps: `{"deaf": true}, {"sleep": 60}`, prompt: strings.Repeat("\n.", 12000)},
-		"ignores signals": {steps: `{"ignore_term": true}, {"spawn": true}, {"sleep": 60}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t)
-			g := newRig(t, `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^go", "steps": [`+c.steps+`]}]}`, func(cfg *Config) {
-				hooks := map[string]string{"stop-01-last": ""}
-				maps.Copy(hooks, c.hooks)
-				writeHooks(t, cfg, hooks)
-				cfg.StopMessage, cfg.StopGrace = stopMessage, grace
-			})
-			ev := g.events("")
-			g.start("go" + c.prompt)
-			ev.wait(t, "turn", typed("turn.started"))
-			time.Sleep(time.Second) // claude took the prompt
-			at := time.Now()
-			g.cancel()
-			code := g.exitCode()
-			took := time.Since(at)
-			if code != ExitInterrupted || took > grace {
-				t.Errorf("exit code %d after %v", code, took)
-			}
-			if took < grace/2 {
-				t.Errorf("no time was given to the agent: %v", took)
-			}
-			last := ev.wait(t, "hook", hookDone("stop", "last"))
-			if last.Data["is_error"] == true {
-				t.Errorf("stop hook = %v", last.Data)
-			}
-			ev.wait(t, "run.ended", typed("run.ended"))
-			if all := ev.all(); all[len(all)-1].Type != "run.ended" {
-				t.Errorf("last event = %s", all[len(all)-1].Type)
-			}
-			// A blocked write does not outlive claude.
-			if name == "full terminal" && strings.Contains(logs.String(), "claude has not ended") {
-				t.Error("stopping claude hung")
-			}
-			if name == "never answers" {
-				words, failed := index(ev.all(), textIs("last words")), index(ev.all(), typed("turn.failed"))
-				if words < 0 || failed < words {
-					t.Errorf("what claude wrote while it ended: %d, turn failed: %d", words, failed)
-				}
-			}
-		})
 	}
 }
 

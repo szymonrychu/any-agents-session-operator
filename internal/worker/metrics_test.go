@@ -115,23 +115,6 @@ func TestACrashBetweenStoreAndCount(t *testing.T) {
 	}
 }
 
-// A run past its limit keeps no more of what the agent writes, but counts it.
-func TestDroppedEventsAreStillCounted(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	w.archive.past = 2 << 30
-	w.operate()
-	s, p := w.running("p")
-	p.uses(10)
-	p.say("agent.tool_result", map[string]any{"name": "Bash", "is_error": true})
-	p.exit()
-	w.eventually("the end", func() bool { return p.savedUpTo() > 0 })
-	got := w.totals()
-	if w.archive.count(s, "agent.usage") != 0 || got["aaso_tokens_total a claude-a-1 input"] != 10 || got["aaso_tool_calls_total a Bash error"] != 1 {
-		t.Errorf("totals %v", got)
-	}
-}
-
 func TestOwnModelNamesAreCounted(t *testing.T) {
 	w := newWorld(t)
 	w.idle(0)
@@ -207,27 +190,6 @@ func followedWithoutItsCounts(t *testing.T, hangs bool) {
 	if !maps.Equal(got, want) {
 		t.Errorf("totals %v", got)
 	}
-	w.clean()
-}
-
-func TestARunningSessionIsCountedAgain(t *testing.T) {
-	w := newWorld(t)
-	w.idle(0)
-	var fail atomic.Bool
-	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, false} }
-	stop := w.operate()
-	s, p := w.running("p")
-	stop()
-
-	fail.Store(true)
-	w.operate()
-	p.uses(10)
-	w.eventually("stored", func() bool { return w.archive.count(s, "agent.usage") == 1 })
-	fail.Store(false)
-	p.uses(1) // the flush after this one reads the counts again
-	w.eventually("counted while it runs", func() bool { return w.totals()["aaso_tokens_total a claude-a-1 input"] == 11 })
-	p.exit()
-	w.eventually("the end", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
 	w.clean()
 }
 

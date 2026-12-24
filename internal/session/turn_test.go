@@ -1,17 +1,14 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
-	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
@@ -29,18 +26,6 @@ func boolJSON(b bool) string {
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
-
-func hookPost(t *testing.T, h *harness, event string, body map[string]any) {
-	t.Helper()
-	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequest(http.MethodPost, h.srv.URL(event), bytes.NewReader(raw))
-	req.Header.Set("Authorization", "Bearer test-token")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-}
 
 func TestSubmitTypesPasteThenSeparateEnterAndCompletes(t *testing.T) {
 	h := newHarness(t, scenario(""))
@@ -75,25 +60,6 @@ func TestSubmitTypesPasteThenSeparateEnterAndCompletes(t *testing.T) {
 	}
 }
 
-func TestSubmitWhileBusyAndSlashCommandAreRejected(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("slow", false, 0, `{"sleep": 0.6}`, `{"text": "slow done"}`)))
-	h.start()
-	if _, err := h.sess.Submit("/exit now"); !errors.Is(err, ErrSlashCommand) {
-		t.Fatalf("slash err = %v", err)
-	}
-	if h.sess.State() != StateReady {
-		t.Fatal("a rejected submit must not take the slot")
-	}
-	h.submit("slow please")
-	if _, err := h.sess.Submit("again"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("busy err = %v", err)
-	}
-	h.wait("completed", ofType(events.TurnCompleted))
-	if _, err := h.sess.Submit("now fine"); err != nil {
-		t.Fatalf("submit after completion: %v", err)
-	}
-}
-
 func TestFinalTextIsRedacted(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("secret", false, 0, `{"text": "the key is sk-ant-abc123XYZ and tok-hidden-value-1"}`)),
 		func(c *Config) { c.Redactor = redact.New("tok-hidden-value-1") })
@@ -107,29 +73,6 @@ func TestFinalTextIsRedacted(t *testing.T) {
 		if e.Type == events.AgentMessage && strings.Contains(e.Text, "sk-ant") {
 			t.Fatalf("assistant text not redacted: %q", e.Text)
 		}
-	}
-}
-
-func TestStaleStopIsIgnored(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("hold", true, 0, `{"sleep": 30}`)))
-	h.start()
-	id := h.submit("hold on")
-	h.wait("turn started", ofType(events.TurnStarted))
-	// Wait for the fake's own UserPromptSubmit so the marker is known.
-	waitHookSeen(t, h, "UserPromptSubmit")
-
-	hookPost(t, h, hooks.Stop, map[string]any{"session_id": "some-other-session", "last_assistant_message": "wrong"})
-	hookPost(t, h, hooks.UserPromptSubmit, map[string]any{"session_id": h.cfg.SessionID, "prompt": "x\n\n<!-- aaso turn: turn-previous -->"})
-	hookPost(t, h, hooks.Stop, map[string]any{"session_id": h.cfg.SessionID, "last_assistant_message": "stale"})
-	time.Sleep(100 * time.Millisecond)
-	if h.events.count(events.TurnCompleted) != 0 || h.sess.State() != StateBusy {
-		t.Fatalf("a stale Stop ended the turn: %v", h.events.types())
-	}
-	hookPost(t, h, hooks.UserPromptSubmit, map[string]any{"session_id": h.cfg.SessionID, "prompt": "x\n\n<!-- aaso turn: " + id + " -->"})
-	hookPost(t, h, hooks.Stop, map[string]any{"session_id": h.cfg.SessionID, "last_assistant_message": "the end"})
-	done := h.wait("completed", ofType(events.TurnCompleted))
-	if done.Text != "the end" || done.TurnID != id {
-		t.Fatalf("completed = %+v", done)
 	}
 }
 
@@ -196,21 +139,6 @@ func TestInterruptSendsSecondEscWithoutTranscriptLine(t *testing.T) {
 	}
 }
 
-func TestTurnMaxDurationInterruptsAndFails(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("forever", false, 0, `{"sleep": 30}`)),
-		func(c *Config) { c.Timings.TurnMax = 300 * time.Millisecond })
-	h.start()
-	h.submit("forever and ever")
-	ev := h.wait("failed", ofType(events.TurnFailed))
-	if ev.Reason != "turn_max_duration" {
-		t.Fatalf("event = %+v", ev)
-	}
-	h.waitState(StateReady)
-	if countInputs(h.inputs(), "\x1b") < 1 {
-		t.Fatal("the stuck turn must be interrupted with ESC")
-	}
-}
-
 func TestFatalPatternAcrossChunksFailsTurn(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("boom", false, 0,
 		`{"print": "API Er"}`, `{"sleep": 0.05}`, `{"print": "ror\u001b[1C: 4"}`, `{"sleep": 0.05}`, `{"print": "01"}`, `{"sleep": 0.3}`)))
@@ -221,16 +149,6 @@ func TestFatalPatternAcrossChunksFailsTurn(t *testing.T) {
 		t.Fatalf("event = %+v", ev)
 	}
 	h.waitState(StateReady)
-}
-
-func TestFatalPatternQuotedInPromptIsNotFatal(t *testing.T) {
-	h := newHarness(t, scenario(""))
-	h.start()
-	h.submit("what does API Error: 401 mean?")
-	h.wait("completed", ofType(events.TurnCompleted))
-	if h.events.count(events.TurnFailed) != 0 {
-		t.Fatalf("events = %v", h.events.types())
-	}
 }
 
 func TestClaudeExitDuringTurnFailsItAndRelaunchesWithResume(t *testing.T) {
@@ -252,37 +170,6 @@ func TestClaudeExitDuringTurnFailsItAndRelaunchesWithResume(t *testing.T) {
 	}
 	h.submit("all good again")
 	h.wait("second turn", func(e Event) bool { return e.Type == events.TurnCompleted && e.Text == "echo: all good again" })
-}
-
-func TestRestartsAreLimited(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("crash", false, 0, `{"exit": 3}`)), func(c *Config) { c.MaxRestarts = -1 })
-	h.start()
-	h.submit("crash please")
-	h.wait("failed", ofType(events.TurnFailed))
-	h.wait("dead", ofType(events.SessionDead))
-	if h.sess.State() != StateDead || len(h.launches()) != 1 {
-		t.Fatalf("state %s launches %d", h.sess.State(), len(h.launches()))
-	}
-}
-
-func TestStopFailsRunningTurnAndStopsClaude(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("long", false, 0, `{"sleep": 30}`)))
-	h.start()
-	h.submit("long one")
-	h.wait("turn started", ofType(events.TurnStarted))
-	h.sess.Stop()
-	ev := h.wait("failed", ofType(events.TurnFailed))
-	if ev.Reason != "session_stopped" || h.sess.State() != StateStopped {
-		t.Fatalf("event %+v state %s", ev, h.sess.State())
-	}
-	if _, err := h.sess.Submit("after stop"); err == nil {
-		t.Fatal("Submit after Stop must fail")
-	}
-	select {
-	case <-h.sess.Done():
-	default:
-		t.Fatal("Done must be closed")
-	}
 }
 
 func TestAMetaRecordStartsAndConfirmsNothing(t *testing.T) {

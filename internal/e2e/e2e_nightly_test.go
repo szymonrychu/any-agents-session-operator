@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && nightly
 
 // Package e2e_test runs the whole operator in one process: PostgreSQL, S3, an API server from
 // envtest, the API, the workers, and the real wrapper with the fake claude as local processes in

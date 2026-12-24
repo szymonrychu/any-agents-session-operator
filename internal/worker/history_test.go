@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
@@ -305,6 +307,11 @@ func TestHistoryHours(t *testing.T) {
 		if got := w.runs(); len(got) != 0 {
 			t.Errorf("%+v", got)
 		}
+		for _, s := range sessions {
+			if got := w.eventsOf(s); len(got) != 0 {
+				t.Errorf("%s: events %v", s, got)
+			}
+		}
 	})
 	t.Run("without a pool", func(t *testing.T) {
 		w := newWorld(t)
@@ -336,6 +343,8 @@ func ended(w *world, name string) *v1alpha1.Session {
 	claim.Labels = map[string]string{render.LabelCreatedBy: name}
 	claim.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Session", Name: name, UID: s.UID}}
 	w.create(claim)
+	// Only the label, which anyone can set: not the Session's to delete.
+	w.create(&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: name + ".foreign", Labels: claim.Labels}, Spec: claim.Spec})
 
 	w.row(s)
 	w.send(name, "m", "said")
@@ -425,6 +434,10 @@ func (w *world) left(s *v1alpha1.Session, runs ...int) {
 	if err := w.get(s.Name+".work", &claim); !apierrors.IsNotFound(err) && (err != nil || claim.DeletionTimestamp == nil) {
 		w.t.Errorf("the volume stays: %v", err)
 	}
+	var foreign corev1.PersistentVolumeClaim
+	if err := w.get(s.Name+".foreign", &foreign); err != nil || foreign.DeletionTimestamp != nil {
+		w.t.Errorf("a volume of another is deleted: %v", err)
+	}
 	messages, err := w.queue.Messages(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s.Name})
 	must(w.t, err)
 	if len(messages) != 0 {
@@ -489,6 +502,31 @@ func TestADeleteByHandErasesEverything(t *testing.T) {
 		must(t, k8s.Update(context.Background(), s))
 		erased(w, s)
 	})
+}
+
+// A status message can quote the pod, and so what the agent wrote: the log names the cause only.
+func TestTheEndOfASessionLogsNoStatusMessage(t *testing.T) {
+	w := newWorld(t)
+	out, before := &syncBuffer{}, slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	s := &v1alpha1.Session{ObjectMeta: w.meta("s"), Spec: v1alpha1.SessionSpec{AgentRef: "a"}}
+	s.Finalizers = []string{"any-agents.io/cleanup"}
+	w.create(s)
+	s.Status.Conditions = []metav1.Condition{{Type: controller.ConditionStartFailed, Status: metav1.ConditionTrue,
+		Reason: "NeverReady", Message: "marker-of-the-agent", LastTransitionTime: metav1.Now()}}
+	must(t, k8s.Status().Update(context.Background(), s))
+	must(t, k8s.Delete(context.Background(), s))
+	must(t, w.cleanUp(w.cleanerOptions(), k8s, "s"))
+	var line string
+	for l := range strings.Lines(out.String()) {
+		if strings.Contains(l, `msg="session ended" namespace=`+w.ns+" ") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "NeverReady") || strings.Contains(line, "marker-of-the-agent") {
+		t.Errorf("%q", line)
+	}
 }
 
 // A Session that changed after the note, one resumed say, is not the one that expired.
@@ -644,4 +682,22 @@ func TestPoolLabelsFit(t *testing.T) {
 	if got := w.object(name(item)).Spec.Labels; !maps.Equal(got, want) {
 		t.Errorf("%d labels: %v", len(got), got)
 	}
+}
+
+// syncBuffer takes the log lines of every test that runs meanwhile.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
