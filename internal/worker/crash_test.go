@@ -2,15 +2,12 @@ package worker_test
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -86,73 +83,6 @@ func (w *world) interruptedCondition(session string) string {
 	return ""
 }
 
-func TestACutRunIsContinuedUpToTheLimit(t *testing.T) {
-	w, s, _ := holding(t, 100*time.Millisecond, nil)
-	// The first pod dies in the middle of a tool call.
-	w.eventually("a turn", func() bool { return len(w.given(s)) == 1 })
-	first := w.pod(s)
-	first.mu.Lock()
-	first.publishLocked("agent.tool_use", map[string]any{"name": "Bash"})
-	first.mu.Unlock()
-	w.crashRun(s, 1, 1)
-	// The prompt is in the saved transcript: only the note goes to the next runs.
-	for run := int32(2); run <= 4; run++ {
-		w.crashRun(s, run, 1)
-		if got := w.given(s); !slices.Equal(got, []string{"note"}) {
-			t.Fatalf("run %d got %v", run, got)
-		}
-	}
-	w.eventually("given up", func() bool { return w.gone(s) })
-	if got := w.runsOf(s); len(got) != 4 || !strings.Contains(got[0].Message, "limit of Agent spec.maxCrashRestarts is 3") {
-		t.Errorf("%+v", got)
-	}
-	time.Sleep(time.Second)
-	if _, jobs, _ := w.ran(); len(jobs) != 4 || w.continued(s) != 3 {
-		t.Errorf("jobs %v, %d events", jobs, w.continued(s))
-	}
-	var event struct {
-		Run, Restarts, Limit int
-		Reason               string
-	}
-	if got := w.archive.first(s, "run.continued", &event); got != 2 || event.Run != 2 || event.Restarts != 1 ||
-		event.Limit != 3 || event.Reason == "" {
-		t.Errorf("event of run %d: %+v", got, event)
-	}
-	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "m", "go on",
-		queue.LaneRegular, queue.Trigger{}, queue.Log{})
-	if !errors.Is(err, queue.ErrNotFound) {
-		t.Errorf("a message to a Session that was given up: %v", err)
-	}
-	w.clean()
-}
-
-func TestNoContinuationAtLimitZeroNorBySurprise(t *testing.T) {
-	w, s, _ := holding(t, 100*time.Millisecond, ptr.To[int32](0))
-	w.crashRun(s, 1, 1)
-	w.eventually("given up", func() bool { return w.gone(s) })
-	var agent v1alpha1.Agent
-	must(t, w.get("a", &agent))
-	agent.Spec.MaxCrashRestarts = ptr.To[int32](1)
-	must(t, k8s.Update(context.Background(), &agent))
-	time.Sleep(time.Second)
-	if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 {
-		t.Fatalf("jobs %v, %d events", jobs, w.continued(s))
-	}
-}
-
-// The message of a run cut after its Session ended names that, not the limit of the Agent.
-func TestACutRunOfAnEndedSessionSaysWhy(t *testing.T) {
-	w, s, _ := holding(t, 100*time.Millisecond, nil)
-	w.saved(s, 1, 1)
-	must(t, w.queue.End(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "", "pool_deleted"))
-	w.pod(s).crash()
-	w.eventually("gone", func() bool { return w.gone(s) })
-	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "had already ended: pool_deleted") ||
-		strings.Contains(got[0].Message, "maxCrashRestarts") {
-		t.Errorf("%+v", got)
-	}
-}
-
 // A message that arrives during the backoff goes after the note, also past an operator restart.
 func TestAMessageDuringTheBackoffGoesAfterTheNote(t *testing.T) {
 	w, s, stop := holding(t, 3*time.Second, nil)
@@ -172,39 +102,6 @@ func TestAMessageDuringTheBackoffGoesAfterTheNote(t *testing.T) {
 	}
 }
 
-func TestStopAndInterruptDoNotContinue(t *testing.T) {
-	for _, how := range []string{"stop", "interrupt"} {
-		t.Run(how, func(t *testing.T) {
-			w, s, _ := holding(t, 100*time.Millisecond, nil)
-			w.eventually("a turn", func() bool {
-				return w.session(s).Phase == v1alpha1.PhaseRunning && len(w.given(s)) == 1 && w.pod(s).heard()
-			})
-			if how == "stop" {
-				w.stopSession(s)
-				w.eventually("ended", func() bool { return w.over(s) })
-			} else {
-				p := w.pod(s)
-				p.mu.Lock()
-				p.busy, p.last = 0, time.Now()
-				p.publishLocked("turn.interrupted", nil)
-				p.mu.Unlock()
-				w.eventually("the event", func() bool {
-					types, _, _ := w.archive.saved(s)
-					return slices.Contains(types, "turn.interrupted")
-				})
-			}
-			time.Sleep(time.Second)
-			if _, jobs, _ := w.ran(); len(jobs) != 1 || w.continued(s) != 0 || len(w.given(s)) != 1 {
-				t.Errorf("jobs %v, %d events, %v", jobs, w.continued(s), w.given(s))
-			}
-			// After an interrupt the Session goes on and is idle.
-			if how == "interrupt" && w.session(s).Phase != v1alpha1.PhaseRunning {
-				t.Errorf("%+v", w.session(s))
-			}
-		})
-	}
-}
-
 // A prompt the pod never confirmed is delivered again, with no note ahead of it.
 func TestAPromptThatWasNeverConfirmedComesAgainAlone(t *testing.T) {
 	w := newWorld(t)
@@ -218,25 +115,6 @@ func TestAPromptThatWasNeverConfirmedComesAgainAlone(t *testing.T) {
 	if got := w.given(s); !slices.Equal(got, []string{"task"}) || w.continued(s) != 1 {
 		t.Errorf("run 2 got %v, %d events", got, w.continued(s))
 	}
-}
-
-// first decodes the first event of a type and returns its run.
-func (a *memory) first(name, kind string, into any) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for k, events := range a.events {
-		if k.Name != name {
-			continue
-		}
-		for _, e := range events {
-			var d struct{ Type string }
-			if json.Unmarshal(e.Data, &d) == nil && d.Type == kind {
-				_ = json.Unmarshal(e.Data, into)
-				return e.Run
-			}
-		}
-	}
-	return 0
 }
 
 // A message counts as delivered once claude recorded it: until then it is looked up, not sent

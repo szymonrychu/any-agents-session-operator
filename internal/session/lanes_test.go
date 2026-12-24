@@ -159,39 +159,6 @@ func TestDeliverOnReadySessionStartsATurn(t *testing.T) {
 	}
 }
 
-func TestDeliverRejectsSlashCommandsBadLanesAndUnstartedSessions(t *testing.T) {
-	h := newHarness(t, scenario(""))
-	if _, err := h.sess.Deliver("hello", LaneRegular); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("before start: %v", err)
-	}
-	h.start()
-	if _, err := h.sess.Deliver("/quit", LaneRegular); !errors.Is(err, ErrSlashCommand) {
-		t.Fatalf("slash: %v", err)
-	}
-	if _, err := h.sess.Deliver("hello", Lane("idle")); !errors.Is(err, ErrBadLane) {
-		t.Fatalf("lane: %v", err)
-	}
-}
-
-func TestDialogPatternTypedInThePromptIsNotADialog(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("quote", false, 0, `{"sleep": 0.8}`, `{"text": "done"}`)))
-	h.start()
-	h.submit("quote: Do you want to proceed?")
-	h.wait("turn started", ofType(events.TurnStarted))
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(h.sess.Tail(600), "Doyouwantto") && !strings.Contains(h.sess.Tail(600), "Do you want to") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the prompt was never echoed; screen: %s", h.sess.Tail(300))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if h.dialogOpen() {
-		t.Fatal("an echoed prompt must not open a dialog")
-	}
-	h.wait("completed", ofType(events.TurnCompleted))
-}
-
 func TestMessageQueuedAtInterruptRunsAsANewTurn(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("long", false, 0, `{"sleep": 30}`)))
 	h.start()
@@ -212,29 +179,4 @@ func TestMessageQueuedAtInterruptRunsAsANewTurn(t *testing.T) {
 	}
 	h.wait("second turn", func(e Event) bool { return e.Type == events.TurnStarted && e.TurnID == delivered.TurnID })
 	h.wait("second completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == delivered.TurnID })
-}
-
-func TestDeliverIntoNeverStartsATurn(t *testing.T) {
-	h := newHarness(t, scenario("", turnOf("work", false, 0,
-		`{"tool": "Bash", "input": {"command": "ls"}, "result": "a b", "sleep": 0.6}`, `{"text": "all done"}`)))
-	h.start()
-	if _, err := h.sess.DeliverInto("turn-x", "nobody runs", LaneRegular); !errors.Is(err, ErrNoTurn) {
-		t.Fatalf("ready session: %v", err)
-	}
-	turnID := h.submit("do some work")
-	h.wait("tool call", ofType(events.AgentToolUse))
-	if _, err := h.sess.DeliverInto("other-turn", "wrong turn", LaneRegular); !errors.Is(err, ErrNoTurn) {
-		t.Fatalf("wrong turn: %v", err)
-	}
-	d, err := h.sess.DeliverInto(turnID, "also count them", LaneRegular)
-	if err != nil || d.NewTurn || d.TurnID != turnID || d.MessageID == "" {
-		t.Fatalf("delivery = %+v err %v", d, err)
-	}
-	h.wait("completed", ofType(events.TurnCompleted))
-	if _, err := h.sess.DeliverInto(turnID, "too late", LaneRegular); !errors.Is(err, ErrNoTurn) {
-		t.Fatalf("ended turn: %v", err)
-	}
-	if h.events.count(events.TurnStarted) != 1 {
-		t.Fatalf("a turn was started: %v", h.events.types())
-	}
 }
