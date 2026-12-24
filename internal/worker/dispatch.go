@@ -393,6 +393,15 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 			Labels: labels, Prompt: item.Prompt, ChatRefs: pool.Spec.ChatRefs, Description: pool.Spec.Description,
 		},
 	}
+	// The pool may not yet say that something went, and the webhook lets the operator's own
+	// Sessions pass.
+	missing, err := controller.Missing(ctx, d.reader, s.Namespace, s.Spec)
+	if err != nil {
+		return err
+	}
+	if missing != "" {
+		return d.Queue.Release(ctx, item.ID, false)
+	}
 	err = d.client.Create(ctx, s)
 	switch {
 	case apierrors.IsAlreadyExists(err):
