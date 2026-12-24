@@ -236,8 +236,16 @@ type Queue interface {
 	// and body.
 	ListTriggers(ctx context.Context, f TriggerFilter) ([]TriggerEntry, error)
 	GetTrigger(ctx context.Context, id uuid.UUID) (TriggerEntry, error)
-	// EraseTriggers removes those whose time is over.
+	// EraseTriggers removes those whose time is over, and such chat messages.
 	EraseTriggers(ctx context.Context) error
+	// SendChat stores a chat message with its deliveries, ErrNotFound if its single receiver
+	// ended.
+	SendChat(ctx context.Context, s ChatSend) ([]SessionRef, error)
+	// ListChat returns the messages that still have time, the newest first.
+	ListChat(ctx context.Context, f ChatFilter) (messages []ChatMessage, more bool, err error)
+	GetChat(ctx context.Context, namespace, chat string, id uuid.UUID) (ChatMessage, error)
+	// Living returns the Sessions of the namespace that did not end, waiting ones too.
+	Living(ctx context.Context, namespace string) ([]Living, error)
 	// Finished is to be read before deciding that a resume is due, and handed to EnqueueResume.
 	Finished(ctx context.Context, s SessionRef) (int, error)
 	// EnqueueResume returns the open resume of the session, or queues one. It queues none, and

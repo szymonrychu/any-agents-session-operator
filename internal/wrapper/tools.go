@@ -1,6 +1,7 @@
 package wrapper
 
-// The MCP server "session", which gives claude self_command and self_close for its own session.
+// The MCP server "session", which gives claude self_command and self_close for its own session,
+// and the chat tools of chat.go.
 
 import (
 	"context"
@@ -53,14 +54,19 @@ func (r *Runtime) serveTools() error {
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
 	// Without it claude looks a tool up before it can call it.
 	meta := mcp.Meta{"anthropic/alwaysLoad": true}
-	mcp.AddTool(server, &mcp.Tool{Name: "self_command", Meta: meta,
-		Description: "Run a slash command in your own session. It runs after your current reply is over, " +
-			"as a turn of its own, so finish the reply after the call. Then next, or a default text, " +
-			"is sent to you as a message. Allowed commands: " + allowedNames(r.cfg.SelfCommand) + "."}, r.selfCommand)
-	mcp.AddTool(server, &mcp.Tool{Name: "self_close", Meta: meta,
-		Description: "End your own session, when nothing is left to do. Finish your reply after the call. " +
-			"Waiting messages are handled first. Then background work is ended and the conversation " +
-			"cannot be continued."}, r.selfClose)
+	if r.cfg.SelfCommand != nil {
+		mcp.AddTool(server, &mcp.Tool{Name: "self_command", Meta: meta,
+			Description: "Run a slash command in your own session. It runs after your current reply is over, " +
+				"as a turn of its own, so finish the reply after the call. Then next, or a default text, " +
+				"is sent to you as a message. Allowed commands: " + allowedNames(r.cfg.SelfCommand) + "."}, r.selfCommand)
+		mcp.AddTool(server, &mcp.Tool{Name: "self_close", Meta: meta,
+			Description: "End your own session, when nothing is left to do. Finish your reply after the call. " +
+				"Waiting messages are handled first. Then background work is ended and the conversation " +
+				"cannot be continued."}, r.selfClose)
+	}
+	if r.cfg.ChatURL != "" {
+		r.addChatTools(server, meta)
+	}
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	r.tools = &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}

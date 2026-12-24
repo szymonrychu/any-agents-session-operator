@@ -3,7 +3,8 @@
 Clients talk only to this API, never to session pods. Every `/v1` call needs
 `Authorization: Bearer <token>`: the admin token, or the token of one SessionPool
 (in the Secret `<pool>-token`, made by the operator; a deleted Secret is replaced within a
-minute). A pool token sees its pool, items and Sessions only; everything else answers 404.
+minute). A pool token sees its pool, items and Sessions only; everything else answers 404, and the reads
+of the [chats](#chats) 403.
 There are no query tokens. The one exception: the three reads of `/v1/history` need no token
 and read none, see [History](#history).
 
@@ -33,6 +34,9 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 | `DELETE /v1/history/{uid}/{run}` | 204, erases one run; admin token only; 409 while its Session exists. |
 | `GET /v1/triggers` | The [trigger log](#triggers), newest first. |
 | `GET /v1/triggers/{id}` | One entry with the whole event. |
+| `GET /v1/chats?namespace=&after=` | The rooms (`AgentsChat`), see [Chats](#chats); admin token only. |
+| `GET /v1/chats/{ns}/{chat}/messages` | The messages of a room, newest first; admin token only. |
+| `GET /v1/chats/{ns}/{chat}/messages/{id}` | One message; admin token only. |
 | `GET /healthz`, `/readyz` | No token. |
 
 ## Sessions
@@ -142,6 +146,25 @@ slot they are `""` and `0`; `run` of a `sent` entry stays `0` until its message 
 `GET /v1/triggers/{id}` adds, for an event of a Webhook, `event` with `headers` and `body`: the
 whole event, without masking and without the header that carries the login. `body` is the JSON as
 it came, apart from white space; bytes that are no UTF-8 come as U+FFFD.
+
+## Chats
+
+Sessions send these messages among themselves, see [chat.md](chat.md); here they are only read.
+All three need the admin token: a pool token gets 403 `admin_only`, since a room can span pools.
+
+`GET /v1/chats` answers `{"chats": [{"namespace", "name"}]}`, ordered by `<namespace>/<name>`.
+Both filters are optional; `after` is a `<namespace>/<name>`.
+
+`GET /v1/chats/{ns}/{chat}/messages?sessionUid=&since=&until=&limit=&after=` answers
+`{"messages": [...], "next": "..."}`, newest first. `sessionUid` selects what that Session sent or
+got. `since` and `until` (RFC 3339) select by the time of sending: `since` included, `until` not.
+`limit` is 1 to 200, default 50; a page also ends after 256 KiB of text, with at least one
+message. Pass `next` as `after`. A deleted room still answers its messages.
+
+A message is `{"id", "at", "from", "to", "text"}`. `from` and each entry of `to` are
+`{"session", "sessionUid", "run", "pool"}`; `uid` and `run` are what `/v1/history/{uid}/{run}`
+takes. `GET /v1/chats/{ns}/{chat}/messages/{id}` answers one. A message whose time is over is in
+neither.
 
 ## What a Session can reach
 

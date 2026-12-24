@@ -591,7 +591,7 @@ func TestManager(t *testing.T) {
 	must(t, err)
 	w.rec.Client, w.rec.Reader = mgr.GetClient(), mgr.GetAPIReader()
 	must(t, w.rec.SetupWithManager(mgr))
-	must(t, controller.SetupConditions(mgr, map[string]string{"app": "operator"}))
+	must(t, controller.SetupConditions(mgr, map[string]string{"app": "operator"}, false))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()

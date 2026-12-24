@@ -390,7 +390,7 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 		},
 		Spec: v1alpha1.SessionSpec{
 			AgentRef: pool.Spec.AgentRef, Mounts: pool.Spec.Mounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
-			Labels: labels, Prompt: item.Prompt,
+			Labels: labels, Prompt: item.Prompt, ChatRefs: pool.Spec.ChatRefs, Description: pool.Spec.Description,
 		},
 	}
 	err = d.client.Create(ctx, s)

@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/client-go/util/retry"
+
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
 
@@ -263,5 +266,39 @@ func TestAPodThatBreaksTheProtocolIsGivenUp(t *testing.T) {
 	}
 	if _, jobs, _ := w.ran(); len(jobs) != 1 {
 		t.Errorf("jobs %v", jobs)
+	}
+}
+
+func TestSessionsGetTheRoomsOfTheirPool(t *testing.T) {
+	w := newWorld(t)
+	w.idle(0)
+	w.options = func(o *worker.Options) {
+		o.Chat = render.Gateway{Service: "aaso-chat", Port: 8070, Key: []byte("0123456789abcdef0123456789abcdef")}
+	}
+	w.create(&v1alpha1.AgentsChat{ObjectMeta: w.meta("feature")})
+	rooms := []v1alpha1.ChatRef{{Name: "feature", AllowNewSessions: true}}
+	p := w.pool("p", 2, func(p *v1alpha1.SessionPool) { p.Spec.ChatRefs, p.Spec.Description = rooms, "reviews" })
+	one := w.enqueue(p, "one")
+	w.operate()
+	spec := func(i queue.Item) v1alpha1.SessionSpec {
+		var s v1alpha1.Session
+		_ = w.get(name(i), &s)
+		return s.Spec
+	}
+	w.eventually("the session", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseRunning })
+
+	must(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var now v1alpha1.SessionPool
+		if err := w.get("p", &now); err != nil {
+			return err
+		}
+		now.Spec.ChatRefs, now.Spec.Description = nil, "tests"
+		return k8s.Update(context.Background(), &now)
+	}))
+	// The next Session shows that the operator has seen the change.
+	two := w.enqueue(p, "two")
+	w.eventually("the changed pool", func() bool { return spec(two).Description == "tests" })
+	if got := spec(one); !slices.Equal(got.ChatRefs, rooms) || got.Description != "reviews" {
+		t.Errorf("%+v", got)
 	}
 }

@@ -47,6 +47,25 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              chatRefs:
+                items:
+                  properties:
+                    allowNewSessions:
+                      type: boolean
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              description:
+                type: string
               historyHours:
                 default: 72
                 format: int32

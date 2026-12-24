@@ -34,7 +34,7 @@ adminToken:
   secretFrom: {name: "", value: ""}
 
 # Signs what a session pod shows the MCP gateway; at least 32 characters, random. Controller
-# and gateway read it. Required.
+# and gateway read it, with chat.enabled the API too. Required.
 mcpGatewayKey:
   value: ""
   secretFrom: {name: "", value: ""}
@@ -147,6 +147,12 @@ webhook:
     # copy killed. See "Memory" in the README.
     limits: {memory: 3Gi}
 
+# Rooms (AgentsChat) whose sessions message each other, on a port and Service of its own of the
+# API, which then reads mcpGatewayKey too.
+chat:
+  enabled: false
+  port: 8070
+
 # The gateway between the sessions and the MCP servers.
 mcpGateway:
   replicas: 2
@@ -179,7 +185,7 @@ crds:
   install: true
 
 # Ingress policies. The API admits apiIngressFrom; an empty list admits nothing from other
-# pods. The MCP gateway admits the session pods of the listed namespaces. The metrics port of
+# pods. The MCP gateway admits the session pods of the listed namespaces, as does the port of chat on the API. The metrics port of
 # the controller and the gateway admits metricsFrom only. The port of mcpServer admits the pods of
 # the MCP gateway and mcpIngressFrom (an ingress controller, the proxies of a Gateway). The
 # webhook admits webhookIngressFrom only; empty admits nobody.

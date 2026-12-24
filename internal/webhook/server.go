@@ -16,8 +16,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/prompt"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
-	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 )
 
 const (
@@ -179,8 +179,8 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 	start, followup, startErr, followupErr := rules.Prompts(body, header)
 	event := queue.Event{
 		Pool: pool, Trigger: trigger, Log: entry,
-		Prompt: start, PromptReason: unfit(start, startErr),
-		Followup: followup, FollowupReason: unfit(followup, followupErr),
+		Prompt: start, PromptReason: prompt.Unfit(start, startErr),
+		Followup: followup, FollowupReason: prompt.Unfit(followup, followupErr),
 	}
 	if hook.Spec.Reuse {
 		event.Key = "webhook/" + hook.Name
@@ -190,17 +190,6 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 		return "", err
 	}
 	return stored.Log.String(), err
-}
-
-// unfit is why a prompt that was filled with this result cannot be used; empty: it can.
-func unfit(prompt string, err error) string {
-	switch {
-	case errors.Is(err, ErrTooLarge):
-		return "too_large"
-	case err != nil:
-		return "template"
-	}
-	return session.CheckText(prompt)
 }
 
 // headers is what the filter, the prompts and the log see: names in lower case, several values

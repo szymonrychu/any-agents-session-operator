@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/prompt"
 )
 
 func compile(t *testing.T, s v1alpha1.WebhookSpec) *Rules {
@@ -126,10 +127,10 @@ func TestPrompts(t *testing.T) {
 
 	// Go's own message would quote the event.
 	_, _, err = prompts(`{{ .body.action.name }}`, "", `{"action":"opened"}`)
-	if !errors.Is(err, ErrTemplate) || strings.Contains(err.Error(), "opened") {
+	if !errors.Is(err, prompt.ErrTemplate) || strings.Contains(err.Error(), "opened") {
 		t.Errorf("a field of a text: %v", err)
 	}
-	if _, _, err := prompts("ok", `{{ .body.action.name }}`, `{"action":"opened"}`); !errors.Is(err, ErrTemplate) {
+	if _, _, err := prompts("ok", `{{ .body.action.name }}`, `{"action":"opened"}`); !errors.Is(err, prompt.ErrTemplate) {
 		t.Errorf("a followup that fails: %v", err)
 	}
 
@@ -137,7 +138,7 @@ func TestPrompts(t *testing.T) {
 	long := `{"l":[` + strings.Repeat("1,", 1023) + `1],"t":"` + strings.Repeat("x", 1024) + `"}`
 	loop := `{{ range .body.l }}{{ range $.body.l }}{{ range $.body.l }}{{ range $.body.l }}` +
 		`{{ $.body.t }}{{ end }}{{ end }}{{ end }}{{ end }}`
-	if _, _, err := prompts(loop, "", long); !errors.Is(err, ErrTooLarge) {
+	if _, _, err := prompts(loop, "", long); !errors.Is(err, prompt.ErrTooLarge) {
 		t.Errorf("a loop: %v", err)
 	}
 	full := strings.Repeat("x", 256<<10)

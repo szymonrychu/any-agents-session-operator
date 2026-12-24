@@ -98,10 +98,18 @@ func (q *Postgres) GetTrigger(ctx context.Context, id uuid.UUID) (TriggerEntry, 
 	return e, nil
 }
 
-// EraseTriggers leaves an entry that is being changed to the next sweep: Forget changes several
-// in an order of its own, so waiting for one could block both.
+// EraseTriggers also removes the chat messages whose time is over. It leaves an entry that is
+// being changed to the next sweep: Forget changes several in an order of its own, so waiting for
+// one could block both.
 func (q *Postgres) EraseTriggers(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, `DELETE FROM triggers WHERE id IN
-		(SELECT id FROM triggers WHERE erase_at <= now() FOR UPDATE SKIP LOCKED)`)
-	return err
+	for _, sql := range []string{
+		`DELETE FROM triggers WHERE id IN
+			(SELECT id FROM triggers WHERE erase_at <= now() FOR UPDATE SKIP LOCKED)`,
+		`DELETE FROM chat_messages WHERE erase_at <= now()`,
+	} {
+		if _, err := q.db.Exec(ctx, sql); err != nil {
+			return err
+		}
+	}
+	return nil
 }

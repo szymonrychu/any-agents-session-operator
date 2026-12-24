@@ -22,10 +22,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -164,6 +167,7 @@ type kubelet struct {
 	t               *testing.T
 	k8s             client.Client
 	wrapper, claude string
+	chat            string // URL of the chat port
 	dir             string
 	running         map[string]*process // by Job
 	next            int
@@ -288,6 +292,14 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 	if list := env["WRAPPER_SELF_COMMAND"]; list != "" {
 		cmd.Env = append(cmd.Env, "WRAPPER_SELF_COMMAND="+list)
 	}
+	if env["WRAPPER_CHAT_URL"] != "" {
+		sidecar, err := k.sidecar(ctx, job)
+		if err != nil {
+			k.t.Error(err)
+			return
+		}
+		cmd.Env = append(cmd.Env, "WRAPPER_CHAT_URL="+sidecar+"/v1/chat/")
+	}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		k.t.Error(err)
@@ -308,6 +320,34 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 	if err := k.k8s.Status().Update(ctx, job); err != nil {
 		k.t.Log(err)
 	}
+}
+
+// sidecar is that of one pod, for the chat port only: it puts the key of the run, from the Secret
+// that the run got, into the header.
+func (k *kubelet) sidecar(ctx context.Context, job *batchv1.Job) (string, error) {
+	var session v1alpha1.Session
+	if err := k.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: job.Labels[render.LabelSession]}, &session); err != nil {
+		return "", err
+	}
+	run, err := strconv.ParseInt(job.Labels[render.LabelRun], 10, 32)
+	if err != nil {
+		return "", err
+	}
+	var secret corev1.Secret
+	name := render.RunName(session.Name, session.UID, int32(run)) + render.SuffixMCPKey
+	if err := k.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &secret); err != nil {
+		return "", err
+	}
+	target, err := url.Parse(k.chat)
+	if err != nil {
+		return "", err
+	}
+	proxy := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Header.Set("Authorization", "Bearer "+string(secret.Data["key"]))
+	}})
+	k.t.Cleanup(proxy.Close)
+	return proxy.URL, nil
 }
 
 type event struct {
@@ -432,13 +472,24 @@ func operate(ctx context.Context, t *testing.T, subnet int) stack {
 		Backoff: time.Second, ContinueBackoff: time.Second,
 		DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 		Gateway: render.Gateway{Service: "mcp-gateway", Port: 8080, Key: gatewayKey},
+		Chat:    render.Gateway{Service: "chat", Port: 8070, Key: gatewayKey},
 	}))
 	hooks := webhook.New(webhook.Options{Client: mgr.GetClient(), Secrets: k8s, Queue: store, PublicURL: "http://hooks"})
 	check(t, hooks.Setup(ctx, mgr))
 	stopped := make(chan error, 1)
 	go func() { stopped <- mgr.Start(ctx) }()
 
+	tokenFile := filepath.Join(tmp, "token")
+	check(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+	backend := &api.Server{
+		Client: mgr.GetClient(), Queue: store, Archive: history,
+		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns}, Poll: 200 * time.Millisecond,
+	}
+	chat := httptest.NewServer(backend.ChatHandler(gatewayKey))
+	t.Cleanup(chat.Close)
+
 	pods := &kubelet{t: t, k8s: k8s, wrapper: wrapper, claude: claude, dir: tmp, running: map[string]*process{},
+		chat:   chat.URL,
 		subnet: subnet,
 		kill:   make(chan string)}
 	played := make(chan struct{})
@@ -455,12 +506,7 @@ func operate(ctx context.Context, t *testing.T, subnet int) stack {
 	}
 	kill := func(session string) { pods.kill <- session }
 
-	tokenFile := filepath.Join(tmp, "token")
-	check(t, os.WriteFile(tokenFile, []byte(token), 0o600))
-	server := httptest.NewServer((&api.Server{
-		Client: mgr.GetClient(), Queue: store, Archive: history,
-		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns}, Poll: 200 * time.Millisecond,
-	}).Handler())
+	server := httptest.NewServer(backend.Handler())
 	t.Cleanup(server.Close)
 
 	return stack{k8s: k8s, mgr: mgr, queue: store, history: history, s3: s3, prefix: prefix, wrappers: wrappers,

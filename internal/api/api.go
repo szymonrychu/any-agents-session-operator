@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/semaphore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -104,8 +103,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		})
 	}
-	bodies := semaphore.NewWeighted(maxBodies)
-	var shares sync.Map // of *semaphore.Weighted by queue.PoolRef
+	bodies := newBudget[queue.PoolRef](maxBodies, maxPoolBodies)
 	// withBody is v1 for a request with a body. The login comes before the body, and a request
 	// takes its share by the size it declares, so small ones pass beside large ones.
 	withBody := func(pattern string, h func(http.ResponseWriter, *http.Request, Caller) error) {
@@ -114,22 +112,11 @@ func (s *Server) Handler() http.Handler {
 			if err != nil {
 				return err
 			}
-			n := r.ContentLength
-			if n < 0 || n > maxBody {
-				n = maxBody
-			}
-			if pool != (queue.PoolRef{}) {
-				v, _ := shares.LoadOrStore(pool, semaphore.NewWeighted(maxPoolBodies))
-				share := v.(*semaphore.Weighted)
-				if !share.TryAcquire(n) {
-					return errBusy
-				}
-				defer share.Release(n)
-			}
-			if !bodies.TryAcquire(n) {
+			release, ok := bodies.take(pool, declared(r))
+			if !ok {
 				return errBusy
 			}
-			defer bodies.Release(n)
+			defer release()
 			return h(w, r, c)
 		})
 	}
@@ -179,6 +166,9 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
 	v1("GET /v1/triggers", s.listTriggers)
 	v1("GET /v1/triggers/{id}", s.getTrigger)
+	v1("GET /v1/chats", s.listChats)
+	v1("GET /v1/chats/{ns}/{chat}/messages", s.listChatMessages)
+	v1("GET /v1/chats/{ns}/{chat}/messages/{id}", s.getChatMessage)
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -190,6 +180,47 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	return mux
+}
+
+// budget bounds what the requests in work take together, and the share of one holder.
+type budget[K comparable] struct {
+	total, share int64
+
+	mu   sync.Mutex
+	used int64
+	held map[K]int64
+}
+
+func newBudget[K comparable](total, share int64) *budget[K] {
+	return &budget[K]{total: total, share: share, held: map[K]int64{}}
+}
+
+// take reserves n for holder until release is called; the zero holder has no share of its own.
+func (b *budget[K]) take(holder K, n int64) (release func(), ok bool) {
+	var none K
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.used+n > b.total || holder != none && b.held[holder]+n > b.share {
+		return nil, false
+	}
+	b.used += n
+	b.held[holder] += n
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.used -= n
+		if b.held[holder] -= n; b.held[holder] == 0 {
+			delete(b.held, holder)
+		}
+	}, true
+}
+
+// declared is the size a request says its body has, maxBody if it says none or more.
+func declared(r *http.Request) int64 {
+	if n := r.ContentLength; n >= 0 && n <= maxBody {
+		return n
+	}
+	return maxBody
 }
 
 func reply(w http.ResponseWriter, code int, v any) error {

@@ -38,8 +38,8 @@ func page[T any](entries iter.Seq2[T, error], room int, key func(T) string) (sho
 	return shown, "", nil
 }
 
-// fit is the entry as sent. One larger than room comes without its labels and with its message
-// and prompt cut.
+// fit is the entry as sent. One larger than room comes without its labels and with its message,
+// prompt and text cut.
 func fit(entry any, room int) (json.RawMessage, error) {
 	out, err := history.Encode(entry)
 	if err != nil || len(out) <= room {
@@ -50,7 +50,7 @@ func fit(entry any, room int) (json.RawMessage, error) {
 		return nil, err
 	}
 	delete(fields, "labels")
-	for _, name := range []string{"message", "prompt"} {
+	for _, name := range []string{"message", "prompt", "text"} {
 		if text, ok := fields[name].(string); ok {
 			fields[name], _ = history.Preview(text, cutChars)
 		}

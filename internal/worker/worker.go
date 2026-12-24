@@ -57,6 +57,8 @@ type Options struct {
 	GVisorImage       string
 	SessionPullSecret string
 	Gateway           render.Gateway
+	// Chat is the chat port of the API; empty: the chat is off.
+	Chat render.Gateway
 
 	// Namespaces the manager is limited to; empty means all.
 	Namespaces   []string
@@ -140,6 +142,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		GVisorImage:       o.GVisorImage,
 		SessionPullSecret: o.SessionPullSecret,
 		Gateway:           o.Gateway,
+		Chat:              o.Chat,
 		StartTimeout:      o.StartTimeout,
 		StartRetries:      o.StartRetries,
 		Workers:           o.SessionWorkers,
@@ -153,7 +156,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	return errors.Join(
 		registered,
 		sessions.SetupWithManager(mgr),
-		controller.SetupConditions(mgr, o.OperatorLabels),
+		controller.SetupConditions(mgr, o.OperatorLabels, o.Chat.Service != ""),
 		(&controller.PoolTokens{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr),
 		setupCleanup(mgr, o),
 		schedule.Setup(mgr, o.Queue),

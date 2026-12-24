@@ -94,6 +94,23 @@ spec:
   ports:
     # An egress rule may point here, as at the gateway: keep targetPort a number.
     - {name: http, port: {{ .Values.api.port }}, targetPort: {{ .Values.api.port }}}
+{{- if .Values.chat.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aaso.fullname" . }}-chat
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  selector:
+    {{- include "aaso.selector" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    # The network policy of a session pod names this port: keep targetPort the same number.
+    - {name: http, port: {{ .Values.chat.port }}, targetPort: {{ .Values.chat.port }}}
+{{- end }}
 {{- if .Values.mcpServer.enabled }}
 ---
 apiVersion: v1

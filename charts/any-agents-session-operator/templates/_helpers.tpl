@@ -143,7 +143,7 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- .Values.checksumSalt -}}
 {{- end -}}
 
-{{/* The key that signs what a session pod shows the MCP gateway: controller and gateway. */}}
+{{/* The key that signs what a session pod shows the MCP gateway: controller, gateway and, for the chat, API. */}}
 {{- define "aaso.mcpKeyEnv" -}}
 {{- $s := include "aaso.secrets" . | fromJson -}}
 - name: MCP_GATEWAY_KEY
@@ -259,6 +259,9 @@ spec:
             - --namespaces={{ include "aaso.namespaces" $root }}
             {{- if $api }}
             - --listen=:{{ $c.port }}
+            {{- if $v.chat.enabled }}
+            - --chat-listen=:{{ $v.chat.port }}
+            {{- end }}
             {{- if $mcpServer }}
             - --mcp-listen=:{{ $v.mcpServer.port }}
             {{- if $s.mcpToken }}
@@ -281,6 +284,9 @@ spec:
             - {{ printf "--public-url=%s" ($c.publicURL | default (printf "http://%s.%s.svc:%v" $name $root.Release.Namespace $c.port)) | quote }}
             {{- else }}
             - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
+            {{- if $v.chat.enabled }}
+            - --chat={{ include "aaso.fullname" $root }}-chat:{{ $v.chat.port }}
+            {{- end }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
             - --gvisor-image={{ $c.gvisorImage.repository }}:{{ $c.gvisorImage.tag | default $root.Chart.AppVersion }}
             {{- with $s.pull }}
@@ -318,7 +324,7 @@ spec:
             {{- end }}
             {{- else }}
             {{- include "aaso.env" $root | nindent 12 }}
-            {{- if not $api }}
+            {{- if or (not $api) $v.chat.enabled }}
             {{- include "aaso.mcpKeyEnv" $root | nindent 12 }}
             {{- end }}
             {{- end }}
@@ -329,6 +335,9 @@ spec:
           ports:
             {{- if or $api $gateway $webhook }}
             - {name: http, containerPort: {{ $c.port }}}
+            {{- end }}
+            {{- if and $api $v.chat.enabled }}
+            - {name: chat, containerPort: {{ $v.chat.port }}}
             {{- end }}
             {{- if $mcpServer }}
             - {name: mcp, containerPort: {{ $v.mcpServer.port }}}

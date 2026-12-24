@@ -23,6 +23,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpauth"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpkey"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpserver"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -32,6 +33,7 @@ func runAPI(args []string) error {
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", ":8080", "API listener")
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to serve; empty serves all")
+	chatListen := flags.String("chat-listen", "", "chat listener of the session pods; empty serves no chat")
 	mcpListen := flags.String("mcp-listen", "", "MCP listener; empty serves no MCP")
 	var login mcpauth.Config
 	flags.StringVar(&login.TokenFile, "mcp-token-file", "", "file with the static token of the MCP server")
@@ -52,6 +54,10 @@ func runAPI(args []string) error {
 	}
 	if err := limitMemory(os.Getenv("MEMORY_LIMIT")); err != nil {
 		return err
+	}
+	key := []byte(os.Getenv("MCP_GATEWAY_KEY"))
+	if *chatListen != "" && len(key) < mcpkey.MinSecretLen {
+		return fmt.Errorf("MCP_GATEWAY_KEY must hold at least %d characters", mcpkey.MinSecretLen)
 	}
 	namespaces := strings.FieldsFunc(*namespaceList, func(r rune) bool { return r == ',' })
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -95,7 +101,7 @@ func runAPI(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, o := range []client.Object{&v1alpha1.Session{}, &v1alpha1.SessionPool{}} {
+	for _, o := range []client.Object{&v1alpha1.Session{}, &v1alpha1.SessionPool{}, &v1alpha1.AgentsChat{}} {
 		if _, err := kube.GetCache().GetInformer(ctx, o, cache.BlockUntilSynced(false)); err != nil {
 			return err
 		}
@@ -103,7 +109,7 @@ func runAPI(args []string) error {
 	// The cache is read by the requests that finish after the signal.
 	alive, end := context.WithCancel(context.WithoutCancel(ctx))
 	defer end()
-	failed := make(chan error, 3)
+	failed := make(chan error, 4)
 	go func() {
 		if err := kube.Start(alive); err != nil {
 			failed <- err
@@ -137,6 +143,17 @@ func runAPI(args []string) error {
 			// A call may wait for a place and then run for the time of a tool.
 			WriteTimeout:   90 * time.Second,
 			MaxHeaderBytes: 64 << 10,
+		})
+	}
+	if *chatListen != "" {
+		servers = append(servers, &http.Server{
+			Addr:              *chatListen,
+			Handler:           backend.ChatHandler(key),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      time.Minute,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    64 << 10,
 		})
 	}
 	for _, s := range servers {

@@ -12,13 +12,23 @@ spec:
       {{- include "aaso.selector" . | nindent 6 }}
       app.kubernetes.io/component: api
   policyTypes: [Ingress]
-  {{- if or .Values.networkPolicy.apiIngressFrom .Values.mcpServer.enabled }}
+  {{- if or .Values.networkPolicy.apiIngressFrom .Values.mcpServer.enabled .Values.chat.enabled }}
   ingress:
     {{- with .Values.networkPolicy.apiIngressFrom }}
     - from:
         {{- toYaml . | nindent 8 }}
       ports:
         - {port: {{ $.Values.api.port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.chat.enabled }}
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: {{ toJson .Values.namespaces }}}
+          podSelector:
+            matchLabels: {any-agents.io/role: agent}
+      ports:
+        - {port: {{ .Values.chat.port }}, protocol: TCP}
     {{- end }}
     {{- if .Values.mcpServer.enabled }}
     - from:

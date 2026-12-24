@@ -51,6 +51,7 @@ var (
 	secondID  = uuid.MustParse("00000000-0000-0000-0000-000000000002")
 	runningID = uuid.MustParse("00000000-0000-0000-0000-000000000003")
 	triggerID = uuid.MustParse("00000000-0000-0000-0000-000000000004")
+	chatID    = uuid.MustParse("00000000-0000-0000-0000-000000000005")
 	started   = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
@@ -61,7 +62,28 @@ type fakeQueue struct {
 	messages []queue.Message
 	runs     []queue.Run // newest first
 	triggers []queue.TriggerEntry
-	fail     error // of Enqueue
+	chat     []queue.ChatMessage // newest first
+	fail     error               // of Enqueue
+}
+
+func (q *fakeQueue) ListChat(_ context.Context, f queue.ChatFilter) ([]queue.ChatMessage, bool, error) {
+	all := q.chat
+	if f.After.ID != uuid.Nil {
+		all = all[slices.IndexFunc(all, func(m queue.ChatMessage) bool { return m.ID == f.After.ID })+1:]
+	}
+	n := len(all)
+	if f.Limit > 0 {
+		n = min(n, f.Limit)
+	}
+	return all[:n], n < len(all), nil
+}
+
+func (q *fakeQueue) GetChat(_ context.Context, _, _ string, id uuid.UUID) (queue.ChatMessage, error) {
+	n := slices.IndexFunc(q.chat, func(m queue.ChatMessage) bool { return m.ID == id })
+	if n < 0 {
+		return queue.ChatMessage{}, queue.ErrNotFound
+	}
+	return q.chat[n], nil
 }
 
 func (q *fakeQueue) Session(context.Context, queue.SessionRef) (queue.Session, error) {
@@ -224,7 +246,7 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 	objects = append(objects, object("team", "s"), &v1alpha1.SessionPool{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "p"},
 		Spec:       v1alpha1.SessionPoolSpec{MaxSessions: 2},
-	})
+	}, &v1alpha1.AgentsChat{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "room"}})
 	e := &env{t: t, archive: &fakeArchive{}, wrapper: &fakeWrapper{}, queue: &fakeQueue{}}
 	e.kube = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(funcs).Build()
 	pool := queue.PoolRef{Namespace: "team", Name: "p"}
@@ -243,6 +265,8 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 		Trigger: queue.Trigger{Kind: "webhook", Name: "gh", ID: triggerID.String(), At: started}, EraseAt: started,
 		Headers: map[string]string{"x-event": "issues"}, Body: []byte(`{"action":"<opened>"}`),
 	}}
+	side := queue.ChatSide{Session: "s", SessionUID: "uid-s", Run: 1, Pool: "p"}
+	e.queue.chat = []queue.ChatMessage{{ID: chatID, At: started, From: side, To: []queue.ChatSide{side}, Text: "<hi>"}}
 	e.queue.runs = []queue.Run{{UID: "uid-gone", Namespace: "team", Session: "gone", Run: 1, Agent: "agent", EndedAt: started}}
 	e.archive.events = []archive.Event{
 		{Run: 1, Seq: 1, Data: json.RawMessage(`{"type":"user.message","text":"<hi>"}`)},
@@ -365,6 +389,10 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 		{"queue_get", "GET", "/v1/queue/" + waitingID.String(), "", map[string]any{"item": waitingID}, nil},
 		{"trigger_list", "GET", "/v1/triggers", "", map[string]any{}, nil},
 		{"trigger_get", "GET", "/v1/triggers/" + triggerID.String(), "", map[string]any{"id": triggerID}, nil},
+		{"chat_list", "GET", "/v1/chats", "", map[string]any{}, nil},
+		{"chat_message_list", "GET", "/v1/chats/team/room/messages", "", map[string]any{"namespace": "team", "chat": "room"}, nil},
+		{"chat_message_get", "GET", "/v1/chats/team/room/messages/" + chatID.String(), "",
+			map[string]any{"namespace": "team", "chat": "room", "id": chatID}, nil},
 		{"message_send", "POST", "/v1/messages", `{"id":"m1","namespace":"team","pool":"p","text":"go"}`,
 			map[string]any{"id": "m1", "namespace": "team", "pool": "p", "text": "go"},
 			func(e *env) bool { return len(e.queue.items) == 4 && e.queue.items[3].Prompt == "go" }},
@@ -520,6 +548,14 @@ func TestAnswersFit(t *testing.T) {
 	for i := range 2000 {
 		e.queue.messages = append(e.queue.messages, queue.Message{ID: uuid.New(), DedupID: fmt.Sprintf("%s%d", strings.Repeat("m", 100), i)})
 	}
+	e.queue.chat = nil
+	for i := range 300 {
+		m := queue.ChatMessage{ID: uuid.New(), At: started.Add(-time.Duration(i) * time.Second), Text: text}
+		if i == 150 {
+			m.Text = strings.Repeat("é", 30000)
+		}
+		e.queue.chat = append(e.queue.chat, m)
+	}
 	for _, c := range []struct {
 		tool, field, key string
 		args             map[string]any
@@ -530,6 +566,7 @@ func TestAnswersFit(t *testing.T) {
 		{"queue_list", "items", "item", map[string]any{"namespace": "team", "pool": "p"}, 300, "prompt"},
 		{"message_list", "messages", "id", map[string]any{"namespace": "team", "name": "s"}, 2000, ""},
 		{"history_list", "runs", "uid", map[string]any{"limit": 200}, 300, "prompt"},
+		{"chat_message_list", "messages", "id", map[string]any{"namespace": "team", "chat": "room", "limit": 200}, 300, "text"},
 	} {
 		entries := e.all(c.tool, c.field, c.args)
 		seen := map[any]bool{}
@@ -552,6 +589,10 @@ func TestAnswersFit(t *testing.T) {
 	// A single entry is held to the same limit.
 	if got := e.object("session_get", map[string]any{"namespace": "team", "name": "s150"}); got["cut"] != true {
 		t.Errorf("session_get: %v", got)
+	}
+	got := e.object("chat_message_get", map[string]any{"namespace": "team", "chat": "room", "id": e.queue.chat[150].ID})
+	if got["cut"] != true || utf8.RuneCountInString(got["text"].(string)) != 4000 {
+		t.Errorf("chat_message_get: %.200v", got)
 	}
 }
 

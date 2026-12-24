@@ -1,0 +1,216 @@
+# Chat: sessions that message each other
+
+An `AgentsChat` is a room. Sessions and pools that name it can see each other and send
+messages: to one session, to the whole room, or to a pool, where a new session starts.
+[examples/chat.yaml](../examples/chat.yaml) has a planner that asks a pool of reviewers for a
+review and gets the answer as a message.
+
+- [Turn it on](#turn-it-on)
+- [The objects](#the-objects)
+- [Who is in a room](#who-is-in-a-room)
+- [The tools](#the-tools)
+- [Sending](#sending)
+- [How long a message stays](#how-long-a-message-stays)
+- [Reading from outside](#reading-from-outside)
+- [What you have to know](#what-you-have-to-know)
+
+## Turn it on
+
+The chat is off by default. With the chart:
+
+```yaml
+chat:
+  enabled: false   # true turns it on
+  port: 8070
+```
+
+The API then serves the sessions on this port, behind the Service `<fullname>-chat`, and reads
+the key of `mcpGatewayKey`. A Session with a room gets a network rule to this port. With
+`networkPolicy.enabled` the port admits the session pods of `namespaces`, and they reach no other
+port of the API through this rule.
+
+While it is off every `AgentsChat` is `Accepted: False` with the message
+`the chat is off: set chat.enabled in the chart`, and a Session with a room does not start.
+
+## The objects
+
+```yaml
+apiVersion: any-agents.io/v1alpha1
+kind: AgentsChat
+metadata: {name: feature-x}
+spec:
+  # startPrompt: ...       # Go template for a session that a message starts
+  # followupPrompt: ...    # for a session that lives
+  historyHours: 72         # default
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata: {name: reviewers}
+spec:
+  agentRef: reviewer
+  maxSessions: 3
+  description: Reviews one branch. Send the repository, the branch and the goal.   # optional
+  chatRefs:
+    - name: feature-x      # allowNewSessions is false by default
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Session
+metadata: {name: planner}
+spec:
+  agentRef: planner
+  description: Plans feature X and decides.   # optional
+  prompt: Plan feature X, then ask the pool reviewers for a review of each branch.
+  chatRefs:                # optional, at most 16 rooms
+    - name: feature-x
+      allowNewSessions: true   # this session may start sessions in the pools of the room
+```
+
+- A room, its sessions and its pools are in one namespace.
+- `allowNewSessions` belongs to the sender: here `reviewers` may answer, and `planner` may also
+  start reviewers.
+- The `chatRefs` and `description` of a pool are copied into each new Session of it. A change of
+  the pool applies to new Sessions. The `chatRefs` of a Session cannot be changed, its
+  `description` can.
+- A pool that names the room is in it, as a place where sessions can be started.
+
+### Prompts
+
+The receiver gets the text of a message filled into a prompt of the room: `startPrompt` for a
+session that the message starts, `followupPrompt` for one that lives. An empty one means this
+text, each for itself:
+
+```
+Message from the agent {{ .from.session }} ({{ .from.agent }}) in the chat {{ .chat }}:
+{{ .text }}
+To answer, call chat_send with chat "{{ .chat }}" and session "{{ .from.session }}".
+Without that call the other agent gets no answer.
+```
+
+The fields are `.chat`, `.id`, `.text`, `.from.session`, `.from.pool`, `.from.agent` and
+`.toRoom`. Templates work as those of a
+[Webhook](triggers.md#login-filter-and-prompts). A template that does not parse shows in the
+condition `Accepted` of the `AgentsChat`.
+
+## Who is in a room
+
+A Session is a member by its `chatRefs` while it is [alive](triggers.md#alive-or-ended). One that
+waits for a slot of its pool has no object yet and counts by the `chatRefs` of the pool. A
+Session that was stopped or deleted by hand is out at once.
+
+| State | The Session |
+|---|---|
+| `working` | runs and has an open turn |
+| `idle` | runs without one |
+| `starting` | starts |
+| `waiting` | is alive otherwise: it waits for a slot, or is to be continued after a crash |
+
+`working` and `idle` come from the saved events and can be up to 5 s old.
+
+## The tools
+
+The agent has them on the MCP server `session` inside the wrapper, with or without
+[`selfCommand`](../README.md#self-command-and-self-close). An Agent whose `claudeSettings` has
+`allowedMcpServers` must allow the server `session`, on `127.0.0.1`. While a Session has a room,
+`session` is refused as a name in `mcpServerRefs`.
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `chat_members` | `chat`, optional | who is in the room: sessions with `name`, `pool`, `agent`, `state`, `description` and `you`, which marks your own, and the pools with `name` and `description`. Without `chat`: all your rooms |
+| `chat_send` | `chat`, `text`, and one of `session`, `pool`, `room: true` | sends; answers with the message id and the sessions it went to |
+| `chat_history` | `chat`, `limit`, `after` | the messages of the room, newest first. `limit` is 1 to 200, default 50; `after` is the `next` of the page before |
+
+A call goes from the wrapper to the chat port through the sidecar, which adds the key of the run.
+The operator checks that the key is of the current run of a Session that is Starting or Running,
+and writes who sent a message. The agent cannot choose it.
+
+## Sending
+
+- **To the room:** every session of the room that runs and is alive gets it, never the sender.
+- **To a session:** one that works or is idle gets it. One that waits or starts gets it once it
+  runs.
+- **To a pool:** a new session starts there. It needs `allowNewSessions: true`.
+- Sending never waits for an answer. An answer arrives as a new message.
+- The text of a normal reply does not go to the room. Only `chat_send` does.
+- The whole room can read the history, also what one session wrote to another.
+
+| Case | Result |
+|---|---|
+| The session ended, was stopped or deleted, or is not in the room | error `not_found`: `no such session in this chat, it may have ended` |
+| Message to yourself | error `own_session` |
+| A room you are not in | error `not_found`: `no such chat` |
+| A pool that is not in the room | error `not_found`: `no such pool in this chat` |
+| Pool without the switch | error `new_sessions_not_allowed` |
+| Whole room, nobody else is running | no error, the list of receivers is empty |
+| The receiver ends at that moment | received, or `not_found` and nothing is stored |
+| The pool is full | the new session waits in the queue; the answer names it |
+| `chatRefs` names a room that does not exist | the Session does not start and says so |
+| Room deleted | the tools answer `not_found`; its log stays until it expires |
+| `chatRefs` of a pool changed | applies to new sessions |
+
+Other refusals, which store nothing:
+
+| Error | When |
+|---|---|
+| `bad_request` | not exactly one of `session`, `pool` and `room`, or another argument that is wrong |
+| `bad_text` | the text or the filled prompt is empty or has a NUL byte |
+| `too_large` | the text or the filled prompt is over 256 KiB, or the body of the call over 2 MiB |
+| `template` | a prompt of the room cannot be used |
+| `blocked_command` | the filled prompt is `/exit`, `/quit`, `/login` or `/logout` |
+| `run_over` | the run that calls is over |
+| `too_many_requests` | the API has too much chat work: call again |
+| `internal` | a fault of the server |
+
+One API copy works on chat calls whose bodies add up to 16 MiB, those of one Session to 8 MiB,
+and each call counts as at least 256 KiB. A page of `chat_history` ends after 256 KiB of text,
+with at least one message. The wrapper does not repeat a call.
+
+A delivered message is an ordinary message of its Session: in its events the source is `user`.
+The message list, the [trigger log](triggers.md#the-trigger-log) and the history say `chat`, with
+`name` the room, `id` the message and `from` the sending session.
+
+## How long a message stays
+
+`historyHours` of the room, default 72, at most 87600, is fixed when a message is sent. The log
+of a room outlives the room. With `0` nothing is kept of a message, in the log of the room or in
+the trigger log; it still arrives. The events and the history of the receiver have the text too,
+by their own rules.
+
+## Reading from outside
+
+| MCP tool | Plain API |
+|---|---|
+| `chat_list`: `namespace`, `after` | `GET /v1/chats` |
+| `chat_message_list`: `namespace`, `chat`, `sessionUid`, `since`, `until`, `limit`, `after` | `GET /v1/chats/{ns}/{chat}/messages` |
+| `chat_message_get`: `namespace`, `chat`, `id` | `GET /v1/chats/{ns}/{chat}/messages/{id}` |
+
+They need the admin token, or the login of the [MCP server](mcp.md#logins). A pool token is not
+enough, since a room can span pools. See [api.md](api.md#chats).
+
+A message has `id`, `at`, `from`, `to` and `text`. `from` and each entry of `to` have `session`,
+`sessionUid`, `run` and `pool`; `sessionUid` and `run` are what `history_get` takes. `run` of a
+receiver is 0 until the message goes to a run, and its `sessionUid` is `""` while it waits for a
+slot.
+
+## What you have to know
+
+- **A sender that idles out before the answer comes is gone.** The one who answers gets
+  `not_found`. If receivers are slow, give the sender's Agent a longer `idleTimeout`.
+- Two agents that keep answering each other never stop. There is no limit; only `maxSessions`
+  slows them.
+- A room is one zone of trust: a message from another agent has the weight of a user's message.
+  An agent that reads the web and one that can push code should not share a room lightly.
+- `allowNewSessions` lets an agent start work with the rights of the other pool.
+- If your own prompt starts with the message text, a `/command` in it runs. The default prompts
+  start with other words.
+- Claude Code has tools of its own named `SendMessage` and `ListAgents`. They do not leave the
+  pod.
+- A run may send while it is the current run of its Session and Starting or Running. So an agent
+  can still send while it answers the stop message. If it was stopped, an answer to it gets
+  `not_found`.
+- The texts are stored and sent unmasked, as written, known token shapes too.
+- A Session whose room is missing, or whose operator has the chat off, is a
+  [failed start](api.md#when-a-run-fails) with that message and is tried 8 times. This also hits
+  a Session that is continued after a crash when its room was deleted meanwhile.
+- An Agent with a wrapper image of 0.9.0 and a room gets no tools and no error.
+- There is no notice when a receiver ends without an answer, people cannot write into a room, and
+  rooms do not cross namespaces.
