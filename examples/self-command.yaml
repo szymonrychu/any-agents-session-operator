@@ -1,0 +1,26 @@
+# An agent that compacts its own conversation and ends its own session (README, "Self-command and
+# self-close"), on top of quickstart.yaml, which has the AgentAuth claude. Set the wrapper image as
+# there.
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: self-command
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.9.0
+  selfCommand:
+    enabled: true
+    allowedCommands:        # the default, written out
+      - compact *
+      - reload-plugins
+      - reload-skills
+      - self-close
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata:
+  name: self-command
+spec:
+  agentRef: self-command
+  maxSessions: 1
