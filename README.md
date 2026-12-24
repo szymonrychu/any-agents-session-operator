@@ -159,6 +159,11 @@ query of that list that cannot be parsed is 400 too; it used to be ignored. The 
 ordered by namespace and name (see [docs/api.md](docs/api.md#sessions)). The
 [MCP server for data](#mcp-server-for-data) is off until you turn it on.
 
+The limit on running Sessions overall is gone, with the chart value `controller.maxSessions` and
+the flag `--max-sessions`. Take the flag out of `controller.extraArgs`: the controller does not
+start with it. Each pool now runs up to its own `maxSessions`, and all pools together have no
+limit, so check the [memory](#memory) of the controller.
+
 ## MCP servers
 
 A session pod reaches no MCP server itself. Claude gets one address of the MCP gateway per
