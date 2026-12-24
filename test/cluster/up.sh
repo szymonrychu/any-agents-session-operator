@@ -41,9 +41,11 @@ if [[ $KC != /* || $KC -ef ${HOME:-}/.kube/config || $KC == "${HOME:-}/.kube/con
   exit 2
 fi
 
-k() { kubectl --kubeconfig "$KC" --request-timeout=60s "$@"; }
+# The context of the kind cluster, so that the kubeconfig of another cluster reaches nothing.
+context=kind-$CLUSTER_NAME
+k() { kubectl --kubeconfig "$KC" --context "$context" --request-timeout=60s "$@"; }
 # Without the repositories of the user: helm 4 fails on any of them whose index is not cached.
-h() { HELM_REPOSITORY_CONFIG=/dev/null helm --kubeconfig "$KC" "$@"; }
+h() { HELM_REPOSITORY_CONFIG=/dev/null helm --kubeconfig "$KC" --kube-context "$context" "$@"; }
 rollout() { # namespace, object, seconds
   k -n "$1" rollout status "$2" --timeout="$3s" --request-timeout=0 || {
     echo "not ready within $3 s: $2 in $1" >&2
@@ -252,7 +254,11 @@ operator)
   trap diagnose EXIT
   operator
   ;;
-run) KUBECONFIG=$KC exec bash "$root/test/cluster/run.sh" "${@:2}" ;;
+run) # run.sh takes the current context
+  [[ $(kubectl --kubeconfig "$KC" config current-context) == "$context" ]] ||
+    { echo "the current context of $KC is not $context" >&2; exit 2; }
+  KUBECONFIG=$KC exec bash "$root/test/cluster/run.sh" "${@:2}"
+  ;;
 down)
   # The volumes of the Sessions are root's: emptied from a node, then the Docker volume goes.
   docker exec "$CLUSTER_NAME-control-plane" find /shared -mindepth 1 -delete 2>/dev/null || true
