@@ -73,14 +73,14 @@ spec:
 YAML
     k wait --for=condition=Ready "pod/$1" --timeout=180s >&2 || fail "pod $1 is not ready"
   }
-  sender() { k exec aaso-test-send -- python3 -B /aaso-test/sender.py "$@"; }
+  sender() { k exec "aaso-test-$case-send" -- python3 -B /aaso-test/sender.py "$@"; }
   reaches() { [[ $(sender send "$WEBHOOK/hooks/aaso-test-tr-none" grafana none reach) == '404 -' ]]; }
   sender_up() {
     check 'the release has no webhook' test -n "$WEBHOOK"
-    openssl rand -hex 32 | tr -d '\n' | k create secret generic aaso-test-tr-hook --from-file=secret=/dev/stdin --dry-run=client -o json |
+    openssl rand -hex 32 | tr -d '\n' | k create secret generic "aaso-test-$case-hook" --from-file=secret=/dev/stdin --dry-run=client -o json |
       jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'the webhook secret was not applied'
-    py_pod aaso-test-send aaso-test-tr-hook
-    wait_for 90 'webhook (does the network policy admit the pod aaso-test-send?)' reaches
+    py_pod "aaso-test-$case-send" "aaso-test-$case-hook"
+    wait_for 90 "webhook (does the network policy admit the pod aaso-test-$case-send?)" reaches
   }
   mk_hook() { # name; stdin: the rest of the spec
     {
@@ -96,7 +96,7 @@ YAML
     } | apply || fail "Webhook $1 was not applied"
     k wait --for=condition=Accepted "webhook/aaso-test-tr-$1" --timeout=120s >&2 || fail "Webhook $1 is not accepted"
   }
-  auth_yaml() { echo "auth: {$1: {${2:+header: $2, }secretKeyRef: {name: aaso-test-tr-hook, key: secret}}}"; } # hmac|token [header]
+  auth_yaml() { echo "auth: {$1: {${2:+header: $2, }secretKeyRef: {name: aaso-test-$case-hook, key: secret}}}"; } # hmac|token [header]
 
   # --- tr-payloads
 
@@ -110,12 +110,14 @@ YAML
     send_event "$1" "$2:no" right "$3"
     check "$2: a filtered event got $code" test "$code" = 202
     check "$2: the filter did not say no" entry_is "$id" '.outcome == "filtered"'
+    # The first entry of the case, by the server's clock: earlier runs left theirs in the log.
+    [[ -n $since ]] || since=$(api_call "/triggers/$id" | jq -r .trigger.at)
     send_event "$1" "$2" right "$3"
     check "$2: an event got $code" test "$code" = 202
     check "$2: the event was not taken" entry_is "$id" --arg h "aaso-test-tr-$1" \
       '.outcome == "started" and .trigger.kind == "webhook" and .trigger.name == $h'
     check "$2: the entry holds a login header" entry_is "$id" \
-      '[.event.headers // {} | keys[] | select(test("authorization|token|signature"))] == []'
+      '(.event.headers | has("content-type")) and ([.event.headers | keys[] | select(test("authorization|token|signature"))] == [])'
   }
   answered() { # uid words: its first run ended idle and holds an answer with them
     history_runs "pool=$pool" | jq -se --arg u "$1" 'any(.[]; .uid == $u and .run == 1 and .reason == "idle")' >/dev/null &&
@@ -128,11 +130,11 @@ YAML
   }
   outcomes() { # hook want
     local got
-    got=$(api_call "/triggers?namespace=$NAMESPACE&name=aaso-test-tr-$1" | jq -r '[.triggers[].outcome] | sort | join(" ")')
+    got=$(api_call "/triggers?namespace=$NAMESPACE&name=aaso-test-tr-$1&since=$since" | jq -r '[.triggers[].outcome] | sort | join(" ")')
     check "the entries of $1: $got" test "$got" = "$2"
   }
   case_tr_payloads() {
-    local t="kiwi$RANDOM" comment="plum$RANDOM" code id github gitlab grafana custom followup big
+    local since='' t="kiwi$RANDOM" comment="plum$RANDOM" code id github gitlab grafana custom followup big
     own_agent pay aaso-test <<<'idleTimeout: 30s'
     k patch sessionpool "$pool" --type=merge -p '{"spec":{"maxSessions":4}}' >&2 || fail 'the pool was not changed'
     sender_up
@@ -271,7 +273,9 @@ YAML
       [$sent[] | . as $m | ([$got[] | select(contains($m.id))] | length) as $k |
         select($k != (if $m.code == "202" then 1 else 0 end)) | "\($m.id) \($m.code) processed \($k) times"] | .[:5] | join(", ")')
     check "taken once and refused never: $bad" test -z "$bad"
-    bad=$(history_runs "pool=$pool" | jq -rs 'group_by(.uid) | map(max_by(.run) | select(.reason != "idle") | "\(.session) \(.reason)") | join(", ")')
+    # Of the Sessions of this run only: the history also holds those of earlier ones.
+    bad=$(history_runs "pool=$pool" | jq -rs --rawfile mine "$tmp/$case.sessions" '($mine | split("\n") | map(split(" ")[1])) as $uids
+      | map(select(.uid | IN($uids[]))) | group_by(.uid) | map(max_by(.run) | select(.reason != "idle") | "\(.session) \(.reason)") | join(", ")')
     check "Sessions that did not end idle: $bad" test -z "$bad"
   }
 

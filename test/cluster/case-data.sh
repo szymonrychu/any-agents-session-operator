@@ -34,6 +34,11 @@ else
   there() { [[ -n $(k get session "$1" --ignore-not-found -o name) ]]; }
   gone() { local o && o=$(k get session "$1" --ignore-not-found -o name) && [[ -z $o ]]; }
 
+  gateway_logged() { # tool: the gateway's line of a call of $session
+    op logs -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=mcp-gateway" --all-containers --since=15m --tail=-1 |
+      jq -es --arg s "$session" --arg t "$1" 'any(.[]; .msg == "tool call" and .session == $s and .server == "aaso-test-data" and .tool == $t)' >/dev/null
+  }
+
   case_data_read_static() {
     local service secret key static service_ip pod_ip victim got
     data_server
@@ -48,6 +53,7 @@ else
     start "data read $NAMESPACE $victim $source_session $service.$OPERATOR_NAMESPACE.svc.cluster.local $service_ip,$pod_ip" 4
     got=$(reported)
     check "the reading Agent: $got" test "$got" = "tools=event_get,history_get,history_list,message_list,queue_get,queue_list,session_get,session_list read=[word $run-data] delete=[tool not allowed: session_delete] name=blocked service=blocked pod=blocked control=open"
+    check 'the gateway logged no tool call of history_get by the session' gateway_logged history_get
     check 'the reading Agent deleted the Session' there "$victim"
     agent_holds_none "$static" "$(token_of)"
     data_agent data-writer '[session_list, session_delete, message_send, queue_move]'
@@ -100,10 +106,11 @@ else
   }
   undo_rotate() {
     local status=$?
+    trap '' INT TERM # a second interrupt would end the restore half way
     # shellcheck disable=SC2086 # a list of processes
     [[ -z $forwards ]] || kill $forwards 2>/dev/null || true
     [[ -z $old ]] || set_token "$secret" "$key" "$old" || {
-      echo "FAIL $case: the token in $OPERATOR_NAMESPACE/$secret is NOT restored" >"$tmp/$case"
+      echo "FAIL $case: the token in $OPERATOR_NAMESPACE/$secret is NOT restored" | tee "$tmp/$case" >&2
       status=1
     }
     exit "$status"

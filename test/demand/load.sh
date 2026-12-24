@@ -73,9 +73,11 @@ YAML
   check 'the load did not finish' test -n "$out"
   echo "load on $pod: $out"
   check '8 readers in full: a request failed' test "$(jq -r .readers.failed <<<"$out")" = 0
-  check 'not every reader read each run whole' test "$(jq -r '[.readers.done >= 8, ([.readers.events[] | length] | . == [1, 1])] | all' <<<"$out")" = true
+  check 'not every reader read each run whole' jq -e --argjson n $((2 * LOAD_RECORDS)) \
+    '.readers | .done >= 8 and ([.events[] | length] == [1, 1]) and all(.events[][]; . >= $n)' <<<"$out"
   check '32 streams: one failed' test "$(jq -r .streams.failed <<<"$out")" = 0
-  check 'not every stream read each Session whole' test "$(jq -r '[.streams.done >= 32, ([.streams.events[] | length] | . == [1, 1])] | all' <<<"$out")" = true
+  check 'not every stream read each Session whole' jq -e --argjson n $((2 * LOAD_RECORDS)) \
+    '.streams | .done >= 32 and ([.events[] | length] == [1, 1]) and all(.events[][]; . >= $n)' <<<"$out"
   check 'the API restarted' test "$(restarts)" = "$before"
   peak=$(sort -n "$tmp/memory" | tail -1)
   echo "peak working set of $pod: $((peak / 1048576)) MiB"

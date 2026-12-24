@@ -332,11 +332,8 @@ YAML
   check "the Webhook $1 is not accepted" k wait --for=condition=Accepted "webhook/$1" --timeout=120s
 }
 check_tr_model() {
-  local title alert service e1 e2 e3 first second
-  service=$(service_of webhook)
-  check 'the release has no webhook' test -n "$service"
-  forward "$service" "$(op get svc "$service" -o jsonpath='{.spec.ports[0].port}')"
-  WEBHOOK=$FORWARDED
+  local title alert e1 e2 e3 first second
+  check 'the release has no webhook' test -n "$WEBHOOK"
   hook_secret=$(openssl rand -hex 32)
   printf %s "$hook_secret" | k create secret generic aaso-test-hook --from-file=secret=/dev/stdin --dry-run=client -o json |
     jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'the hook secret was not applied'

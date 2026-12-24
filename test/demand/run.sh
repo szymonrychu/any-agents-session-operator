@@ -134,14 +134,6 @@ YAML
   k wait --for=condition=TokenReady "sessionpool/$pool" --timeout=90s >&2 || fail "$pool has no token"
 }
 
-# The agent container; with GVISOR=1 through runsc into the sandbox, as a plain exec lands beside it.
-# shellcheck disable=SC2016
-IN_SANDBOX='e=(); while IFS= read -r -d "" v; do e+=("-env=$v"); done < <(env -0); exec /aaso/gvisor/runsc --root=/aaso/run exec "-user=$(id -u):$(id -g)" "-cwd=$PWD" "${e[@]}" agent bash -c "$1"'
-in_agent() { # script
-  local pod
-  pod=$(session_pod) || return
-  if [[ -n $GVISOR ]]; then k exec "$pod" -c agent -- bash -c "$IN_SANDBOX" sandbox "$1"; else k exec "$pod" -c agent -- bash -c "$1"; fi
-}
 dump_agent() {
   in_agent 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null
     find /home/agent /workspace /tmp /var/tmp /dev/shm /run /etc -type f -exec cat {} + 2>/dev/null; true'
@@ -149,7 +141,7 @@ dump_agent() {
 # What the command prints holds no token shape and not the pool's token; a failed or empty read fails.
 clean() { # command...
   "$@" >"$tmp/$case.scan" && [[ -s $tmp/$case.scan ]] || return 1
-  ! grep -qaE "$SHAPES" "$tmp/$case.scan" && ! grep -qaF -e "$(token_of)" "$tmp/$case.scan"
+  ! grep -qaE "$SHAPES" "$tmp/$case.scan" && ! grep -qaF -f <(printf '%s\n' "$(token_of)") "$tmp/$case.scan"
 }
 transcript_and_events() { api_call "/sessions/$NAMESPACE/$session/transcript" && events; }
 tool_used() { has ".type == \"agent.tool_use\" and (((.name // \"\") + ((.input // {}) | tostring)) | contains(\"$1\"))"; } # text
@@ -221,7 +213,7 @@ service_of() { # component
 }
 
 setup() {
-  local operator file files=()
+  local operator file service files=()
   k delete schedule -l aaso-test=true --ignore-not-found --timeout=60s >&2 && cleanup >&2 || return
   if [[ -z $WRAPPER_IMAGE ]]; then
     operator=$(op get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
@@ -255,6 +247,12 @@ YAML
   api_service=$(service_of api) || return
   forward "$api_service" 8080 || return
   API=$FORWARDED/v1
+  # Here and not in the check: finish() ends only the port-forwards of this shell.
+  if [[ $case == tr-model ]] && service=$(service_of webhook) && [[ -n $service ]]; then
+    forward "$service" "$(op get svc "$service" -o jsonpath='{.spec.ports[0].port}')" || return
+    # shellcheck disable=SC2034 # for claude.sh
+    WEBHOOK=$FORWARDED
+  fi
 }
 
 # shellcheck source=/dev/null

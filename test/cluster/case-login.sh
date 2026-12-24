@@ -152,6 +152,6 @@ YAML
     own_agent missing aaso-test-missing <<<'idleTimeout: 20s'
     start 'login send'
     wait_for 60 'status.message that names the Secret' names_secret
-    check 'it runs without its Secret' test "$(k get session "$session" -o jsonpath='{.status.phase}')" != Running
+    check 'it runs without its Secret' test "$(k get session "$session" -o jsonpath='{.status.phase}' || echo Running)" != Running
   }
 fi

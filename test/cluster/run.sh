@@ -15,7 +15,7 @@
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
 # mcpIngressFrom admitting MCP_CLIENT_LABEL (data-network) and two API copies (data-rotate, which
 # changes the release's token for a while and runs after the others).
-# tr-payloads and tr-memory: a webhook that admits the pod aaso-test-send (label aaso-test=true).
+# tr-payloads and tr-memory: a webhook that admits their pods aaso-test-*-send (label aaso-test=true).
 # tr-idle-race: the clock of this machine agrees with the cluster's.
 # tr-bad-image: controller.extraArgs [--start-timeout=60s, --start-backoff=1s, --start-backoff-max=5s].
 # history-load: apiIngressFrom as above, and nodes/proxy for the memory (also tr-memory).
@@ -256,9 +256,11 @@ YAML
 # placeholder, which they do hold, shows that they were read.
 agent_holds_none() { # value...
   local v
-  k exec "$(session_pod)" -c agent -- bash -c 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null
-    find /home/agent /workspace /tmp /var/tmp /dev/shm /run /etc -type f -exec cat {} + 2>/dev/null; true' >"$tmp/$case.dump"
+  in_agent 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null; true' >"$tmp/$case.dump"
+  in_agent 'find /home/agent /workspace /tmp /var/tmp /dev/shm /run /etc -type f -exec cat {} + 2>/dev/null; true' >"$tmp/$case.files"
+  check 'control: the placeholder is not in a file of the agent container' grep -aqF aaso-egress-placeholder "$tmp/$case.files"
   check 'control: the placeholder is not in the agent container' grep -aqF aaso-egress-placeholder "$tmp/$case.dump"
+  cat "$tmp/$case.files" >>"$tmp/$case.dump"
   for v; do
     check 'a value to search for is empty' test -n "$v"
     check 'a secret is in the agent container' lacks "$v" "$tmp/$case.dump"

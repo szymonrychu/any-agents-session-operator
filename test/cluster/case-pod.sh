@@ -124,18 +124,21 @@ YAML
     wait_for 120 'idle end beside the sidecar' entry idle
   }
 
+  # The pods of a component of the release, without those wrapper-port makes beside it.
+  component() { echo "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$1,aaso-test!=true"; }
   case_logs() {
     local word=slate$RANDOM$RANDOM since got c bad
     since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     start "pod logs $word"
     got=$(reported)
     check 'the script did not answer' test "$got" = "$(tr '[:lower:]' '[:upper:]' <<<"$word")"
-    {
-      k logs "$(session_pod)" --all-containers
-      for c in api controller mcp-gateway; do
-        op logs -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$c" --all-containers --since-time="$since" --tail=-1
-      done
-    } >"$tmp/$case.log"
+    k logs "$(session_pod)" --all-containers >"$tmp/$case.log"
+    for c in api controller mcp-gateway; do
+      check "no pod of the $c, its logs were not read" test -n "$(op get pod -l "$(component "$c")" -o name)"
+      op logs -l "$(component "$c")" --all-containers --since-time="$since" --tail=-1 >>"$tmp/$case.log"
+    done
+    # The controller logs its start. The API logs warnings and errors only, so it may have no line at all.
+    check 'no log line of the controller' test -n "$(op logs -l "$(component controller)" --all-containers --tail=1)"
     check 'hardly any log lines' test "$(grep -c . "$tmp/$case.log")" -ge 5
     bad=$(jq -rR 'select(length > 0) | select((try (fromjson | type) catch "text") != "object")' "$tmp/$case.log" | grep -c . || true)
     check "$bad log lines are no JSON" test "$bad" = 0

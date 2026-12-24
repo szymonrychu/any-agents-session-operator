@@ -24,7 +24,7 @@ cleanup() {
   local sessions failed=0 # every step is tried
   k delete sessionpool,webhook -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | startswith("aaso-test")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
+  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | test("^aaso-test(-|$)")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
   # shellcheck disable=SC2086 # a list of names
   [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
   k delete agent,agentauth,agenthttpegress,agentmcpserver,pod,service,configmap,secret -l aaso-test=true \
@@ -74,7 +74,15 @@ reported() { # [run]
   wait_for 150 'report of the script' has "$said"
   events | jq -rs "first(.[] | select($said)).text[7:]"
 }
-lacks() { ! grep -aqiF -e "$1" "$2"; } # value file
+# The agent container; with GVISOR=1 through runsc into the sandbox, as a plain exec lands beside it.
+# shellcheck disable=SC2016
+IN_SANDBOX='e=(); while IFS= read -r -d "" v; do e+=("-env=$v"); done < <(env -0); exec /aaso/gvisor/runsc --root=/aaso/run exec "-user=$(id -u):$(id -g)" "-cwd=$PWD" "${e[@]}" agent bash -c "$1"'
+in_agent() { # script
+  local pod
+  pod=$(session_pod) || return
+  if [[ -n $GVISOR ]]; then k exec "$pod" -c agent -- bash -c "$IN_SANDBOX" sandbox "$1"; else k exec "$pod" -c agent -- bash -c "$1"; fi
+}
+lacks() { ! grep -aqiF -f <(printf '%s\n' "$1") "$2"; } # value file; the value in no argument list
 # A pod of the test outside the Sessions, and what its curl gets: "<http code> <exit code>".
 outside_pod() { # name
   apply <<YAML || fail "pod $1 was not applied"

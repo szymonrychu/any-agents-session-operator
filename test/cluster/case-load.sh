@@ -74,10 +74,11 @@ else
       "http://$address:8080" "$NAMESPACE" "$LOAD_SECONDS" "${uids[0]}" "${sessions[0]}" "${uids[1]}" "${sessions[1]}") ||
       fail 'the load did not finish'
     echo "$case: $out" >&2
-    check 'the readers in full: a request failed, or a run was not read whole' \
-      jq -e '.readers | .failed == 0 and .done >= 8 and ([.events[] | length] == [1, 1])' <<<"$out"
-    check 'the streams: one failed, or a Session was not read whole' \
-      jq -e '.streams | .failed == 0 and .done >= 32 and ([.events[] | length] == [1, 1])' <<<"$out"
+    # Each result is a tool_use and a tool_result.
+    check 'the readers in full: a request failed, or a run was not read whole' jq -e --argjson n $((2 * LOAD_RESULTS)) \
+      '.readers | .failed == 0 and .done >= 8 and ([.events[] | length] == [1, 1]) and all(.events[][]; . >= $n)' <<<"$out"
+    check 'the streams: one failed, or a Session was not read whole' jq -e --argjson n $((2 * LOAD_RESULTS)) \
+      '.streams | .failed == 0 and .done >= 32 and ([.events[] | length] == [1, 1]) and all(.events[][]; . >= $n)' <<<"$out"
     check 'the API restarted' test "$(copies api)" = "$before"
     peak_below api
   }
