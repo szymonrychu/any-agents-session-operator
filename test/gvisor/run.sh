@@ -57,8 +57,11 @@ is 'seccomp on: exit code' "$code" 128
 is 'seccomp on: reason' "$(cat "$tmp/reason")" '*cannot create gofer process*seccomp*'
 if docker info -f '{{.SecurityOptions}}' | grep -q apparmor; then
   run --security-opt seccomp=unconfined -- true
-  is 'AppArmor on: reason' "$(cat "$tmp/reason")" '*the sandbox exited before the container started*AppArmor*'
+  is 'AppArmor on: reason' "$(cat "$tmp/reason")" '*AppArmor profile * is on, gVisor needs appArmorProfile Unconfined*'
 fi
+run "${open[@]}" --tmpfs /sealed:mode=0700 -- true
+is 'unreadable volume: exit code' "$code" 128
+is 'unreadable volume: reason' "$(cat "$tmp/reason")" '*opening /sealed*the sandbox exited before the container started (see the sandbox logs)'
 run "${open[@]}" -- /not/there
 is 'no command: reason' "$(cat "$tmp/reason")" '*failed to load /not/there*'
 

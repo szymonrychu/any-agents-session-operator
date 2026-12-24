@@ -2,22 +2,32 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
-// lastError is the message of the last error in the log of runsc, "" without one.
+// lastError is what the log of runsc says went wrong, "" without an error: the first error, which
+// has the cause, and the last one. runsc writes no line break between its entries.
 func lastError(log []byte) string {
-	for _, line := range slices.Backward(bytes.Split(log, []byte("\n"))) {
+	var first, last string
+	entries := json.NewDecoder(bytes.NewReader(log))
+	for {
 		var entry struct{ Level, Msg string }
-		if json.Unmarshal(line, &entry) == nil && entry.Level == "error" {
-			return entry.Msg
+		// A broken tail ends the reading and keeps what came before.
+		if entries.Decode(&entry) != nil {
+			break
+		}
+		if entry.Level == "error" {
+			first, last = cmp.Or(first, entry.Msg), entry.Msg
 		}
 	}
-	return ""
+	if first == last {
+		return first
+	}
+	return first + "; " + last
 }
 
 // hint names what of this container and node keeps gVisor from starting, below root ("/"; a
