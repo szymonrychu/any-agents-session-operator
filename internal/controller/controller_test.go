@@ -597,9 +597,7 @@ func TestManager(t *testing.T) {
 		{Host: "x.example.com"},
 		{Host: "x.example.com", Action: v1alpha1.Deny, Paths: []v1alpha1.Path{"/a"}},
 	}}})
-	w.create(&v1alpha1.SessionPool{ObjectMeta: w.meta("p"), Spec: v1alpha1.SessionPoolSpec{
-		AgentRef: "a", MaxSessions: 1, AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "n", Key: "k"},
-	}})
+	w.create(&v1alpha1.SessionPool{ObjectMeta: w.meta("p"), Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}})
 	w.create(&v1alpha1.Session{ObjectMeta: w.meta("s"), Spec: v1alpha1.SessionSpec{AgentRef: "a", PoolRef: "p"}})
 	w.slots.grant("s-1")
 

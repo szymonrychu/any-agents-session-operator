@@ -1019,7 +1019,7 @@ func (w *world) get(name string, o client.Object) error {
 
 func (w *world) pool(name string, maxSessions int32, change ...func(*v1alpha1.SessionPool)) queue.PoolRef {
 	p := &v1alpha1.SessionPool{ObjectMeta: w.meta(name), Spec: v1alpha1.SessionPoolSpec{
-		AgentRef: "a", MaxSessions: maxSessions, AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "n", Key: "k"},
+		AgentRef: "a", MaxSessions: maxSessions,
 	}}
 	for _, f := range change {
 		f(p)

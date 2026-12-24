@@ -404,7 +404,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	tokenFile := filepath.Join(tmp, "token")
 	check(t, os.WriteFile(tokenFile, []byte(token), 0o600))
 	server := httptest.NewServer((&api.Server{
-		Client: mgr.GetClient(), Secrets: mgr.GetAPIReader(), Queue: store, Archive: history,
+		Client: mgr.GetClient(), Queue: store, Archive: history,
 		Wrapper: wrappers, AdminTokenFile: tokenFile, Namespaces: []string{ns}, Poll: 200 * time.Millisecond,
 	}).Handler())
 	defer server.Close()
@@ -415,8 +415,7 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 		Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 3 * time.Second},
 			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: `{"turns": [{"match": "long", "steps": [{"tool": "Bash", "sleep": 30}]}]}`}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
-		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1,
-			AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "pool-token", Key: "token"}}}))
+		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
 
 	call := func(method, path, body string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
