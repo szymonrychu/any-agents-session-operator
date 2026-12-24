@@ -82,6 +82,10 @@ of the Session in the queue, and there is no `item`.
 A message to an ended Session is 404 `not_found`, at once, also while it closes. A stopped or
 deleted Session is ended as soon as that call answered.
 
+A message to a pool whose Agent, login, rooms or anything else it needs is missing is 202
+`queued`: it waits, the pool says why, and it starts when the object is there. See
+[references.md](references.md).
+
 ### Keys
 
 For the target `pool`:

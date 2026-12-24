@@ -24,7 +24,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
   mcpServerRefs:
     - name: sessions-data
       allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get]
