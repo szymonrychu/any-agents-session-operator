@@ -88,8 +88,9 @@ func TestFilters(t *testing.T) {
 
 func TestPrompts(t *testing.T) {
 	prompts := func(start, followup, raw string) (string, string, error) {
-		return compile(t, v1alpha1.WebhookSpec{StartPrompt: start, FollowupPrompt: followup}).
+		s, f, startErr, followupErr := compile(t, v1alpha1.WebhookSpec{StartPrompt: start, FollowupPrompt: followup}).
 			Prompts(parse(t, raw), map[string]string{"x-github-event": "issues"})
+		return s, f, errors.Join(startErr, followupErr)
 	}
 
 	start, followup, err := prompts(`Issue #{{ .body.issue.number }} in {{ .body.repository.full_name }} was opened.

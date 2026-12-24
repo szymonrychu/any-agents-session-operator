@@ -3,6 +3,7 @@
 package webhook
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -22,19 +23,12 @@ func Authorized(a *v1alpha1.WebhookAuth, secret string, h http.Header, body []by
 	case secret == "":
 		return false
 	case a.HMAC != nil:
-		value := h.Get(headerName(a.HMAC, "X-Hub-Signature-256"))
-		if rest, ok := cutPrefixFold(value, "sha256="); ok {
-			value = rest
-		}
-		signature, err := hex.DecodeString(value)
-		if err != nil {
-			return false
-		}
+		got := signature(a, h)
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write(body)
-		return hmac.Equal(signature, mac.Sum(nil))
+		return hmac.Equal(got, mac.Sum(nil))
 	case a.Token != nil:
-		name := headerName(a.Token, "Authorization")
+		name := loginHeader(a)
 		value := h.Get(name)
 		if strings.EqualFold(name, "Authorization") {
 			rest, ok := cutPrefixFold(value, "Bearer ")
@@ -50,11 +44,30 @@ func Authorized(a *v1alpha1.WebhookAuth, secret string, h http.Header, body []by
 	return false
 }
 
-func headerName(s *v1alpha1.WebhookSecret, fallback string) string {
-	if s.Header == "" {
-		return fallback
+// signature is what the request says the HMAC of its body is; nil if it says nothing that could
+// be one.
+func signature(a *v1alpha1.WebhookAuth, h http.Header) []byte {
+	value := h.Get(loginHeader(a))
+	if rest, ok := cutPrefixFold(value, "sha256="); ok {
+		value = rest
 	}
-	return s.Header
+	sum, err := hex.DecodeString(value)
+	if err != nil || len(sum) != sha256.Size {
+		return nil
+	}
+	return sum
+}
+
+// loginHeader is the header that carries the login; empty without one.
+func loginHeader(a *v1alpha1.WebhookAuth) string {
+	switch {
+	case a == nil:
+	case a.HMAC != nil:
+		return cmp.Or(a.HMAC.Header, "X-Hub-Signature-256")
+	case a.Token != nil:
+		return cmp.Or(a.Token.Header, "Authorization")
+	}
+	return ""
 }
 
 func cutPrefixFold(s, prefix string) (string, bool) {

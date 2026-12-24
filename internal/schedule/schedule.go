@@ -169,27 +169,19 @@ func (r *reconciler) run(ctx context.Context, s *v1alpha1.Schedule, a accepted, 
 	p := queue.PoolRef{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}
 	trigger := queue.Trigger{Kind: "schedule", Name: s.Name, ID: id.String(), At: at}
 	entry := queue.Log{ID: id, Hours: ptr.Deref(s.Spec.HistoryHours, 72)}
-	notRun := func(outcome queue.Outcome, reason string) error {
+	if !s.Spec.QueueMissed && r.now().Sub(at) > late {
 		return r.queue.LogTrigger(ctx, queue.TriggerEntry{
-			Trigger: trigger, Namespace: p.Namespace, Pool: p.Name, Outcome: outcome, Reason: reason,
+			Trigger: trigger, Namespace: p.Namespace, Pool: p.Name, Outcome: queue.OutcomeMissed, Reason: "operator_down",
 		}, entry)
 	}
-	if !s.Spec.QueueMissed && r.now().Sub(at) > late {
-		return notRun(queue.OutcomeMissed, "operator_down")
-	}
 	e := queue.Event{
-		Pool: p, DedupID: "aaso:" + id.String(), Prompt: s.Spec.StartPrompt, Trigger: trigger, Log: entry,
+		Pool: p, DedupID: "aaso:" + id.String(), Trigger: trigger, Log: entry,
+		Prompt: s.Spec.StartPrompt, PromptReason: session.CheckText(s.Spec.StartPrompt),
 	}
-	texts := []string{e.Prompt}
 	if s.Spec.Reuse {
 		e.Key, e.Followup = "schedule/"+s.Name, s.Spec.FollowupPrompt
 		if e.Followup != "" {
-			texts = append(texts, e.Followup)
-		}
-	}
-	for _, text := range texts {
-		if reason := session.CheckText(text); reason != "" {
-			return notRun(queue.OutcomeFailed, reason)
+			e.FollowupReason = session.CheckText(e.Followup)
 		}
 	}
 	if !s.Spec.QueueMissed {

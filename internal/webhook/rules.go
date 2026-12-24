@@ -110,23 +110,21 @@ func (r *Rules) Match(ctx context.Context, body any, header map[string]string) (
 	return ok, ""
 }
 
-// Prompts fills both templates. They see the body without its null fields, so that a field
-// below a null prints as a missing one does.
-func (r *Rules) Prompts(body any, header map[string]string) (start, followup string, err error) {
+// Prompts fills both templates, each with its own error, as only the one that is used may fail
+// the event. They see the body without its null fields, so that a field below a null prints as a
+// missing one does. The nulls are dropped from body itself, so Match comes first.
+func (r *Rules) Prompts(body any, header map[string]string) (start, followup string, startErr, followupErr error) {
 	data := map[string]any{"header": header}
 	if body != nil {
-		data["body"] = withoutNulls(body)
+		dropNulls(body)
+		data["body"] = body
 	}
-	if start, err = fill(r.start, data); err != nil {
-		return "", "", err
-	}
+	start, startErr = fill(r.start, data)
 	if r.followup == r.start {
-		return start, start, nil
+		return start, start, startErr, startErr
 	}
-	if followup, err = fill(r.followup, data); err != nil {
-		return "", "", err
-	}
-	return start, followup, nil
+	followup, followupErr = fill(r.followup, data)
+	return start, followup, startErr, followupErr
 }
 
 func fill(t *template.Template, data any) (string, error) {
@@ -151,23 +149,20 @@ func (c *capped) Write(p []byte) (int, error) {
 	return c.b.Write(p)
 }
 
-// withoutNulls copies: the filter and the log keep the event as it came.
-func withoutNulls(v any) any {
+// dropNulls removes the null fields in place: a copy of a large body costs too much memory.
+func dropNulls(v any) {
 	switch t := v.(type) {
 	case map[string]any:
-		m := make(map[string]any, len(t))
 		for k, e := range t {
-			if e != nil {
-				m[k] = withoutNulls(e)
+			if e == nil {
+				delete(t, k)
+			} else {
+				dropNulls(e)
 			}
 		}
-		return m
 	case []any:
-		l := make([]any, len(t))
-		for i, e := range t {
-			l[i] = withoutNulls(e)
+		for _, e := range t {
+			dropNulls(e)
 		}
-		return l
 	}
-	return v
 }

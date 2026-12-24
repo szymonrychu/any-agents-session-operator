@@ -1,12 +1,17 @@
 package webhook
 
 import (
+	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,6 +193,13 @@ func TestAWebhook(t *testing.T) {
 		hook("unused", v1alpha1.WebhookSpec{FollowupPrompt: "{{ .body.n.name }}"}),
 		hook("forgetful", v1alpha1.WebhookSpec{HistoryHours: &none}),
 		hook("lost", v1alpha1.WebhookSpec{PoolRef: "gone"}),
+		hook("unparsed", v1alpha1.WebhookSpec{Filter: "body.("}),
+		hook("keyless", v1alpha1.WebhookSpec{Auth: &v1alpha1.WebhookAuth{
+			Token: &v1alpha1.WebhookSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "none", Key: "key"}}}}),
+		hook("startonly", v1alpha1.WebhookSpec{Reuse: true, FollowupPrompt: "{{ .body.n.name }}"}),
+		hook("followonly", v1alpha1.WebhookSpec{Reuse: true, StartPrompt: "{{ .body.n.name }}", FollowupPrompt: "again"}),
+		hook("moved", v1alpha1.WebhookSpec{}),
+		&v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "other"}},
 	)
 
 	code, first := post(w.h, "plain", `{"n":1}`, secret)
@@ -238,6 +250,46 @@ func TestAWebhook(t *testing.T) {
 		t.Errorf("historyHours 0: %d %q", code, id)
 	}
 
+	// With reuse only the prompt that is used can fail an event.
+	for _, c := range []struct {
+		path, body string
+		outcome    queue.Outcome
+		reason     string
+	}{
+		{"startonly", `{"n":"text"}`, queue.OutcomeStarted, ""},
+		{"startonly", `{"n":"text"}`, queue.OutcomeFailed, "template"},
+		{"followonly", `{"n":"text"}`, queue.OutcomeFailed, "template"},
+		{"followonly", `{"n":{"name":1}}`, queue.OutcomeStarted, ""},
+		{"followonly", `{"n":"text"}`, queue.OutcomeSent, ""},
+	} {
+		code, id := post(w.h, c.path, c.body, "")
+		if e := w.entry(id); code != http.StatusAccepted || e.Outcome != c.outcome || e.Reason != c.reason {
+			t.Errorf("%s %s: %d %+v", c.path, c.body, code, e)
+		}
+	}
+
+	var moved v1alpha1.Webhook
+	key := types.NamespacedName{Namespace: ns, Name: "moved"}
+	_, before := post(w.h, "moved", `{"n":1}`, "")
+	if err := w.kube.Get(t.Context(), key, &moved); err != nil {
+		t.Fatal(err)
+	}
+	moved.Spec.PoolRef = "other"
+	moved.Generation++
+	if err := w.kube.Update(t.Context(), &moved); err != nil {
+		t.Fatal(err)
+	}
+	_, after := post(w.h, "moved", `{"n":2}`, "")
+	if a, b := w.entry(before).Pool, w.entry(after).Pool; a != "events" || b != "other" {
+		t.Errorf("changed poolRef: %q then %q", a, b)
+	}
+	if err := w.kube.Delete(t.Context(), &moved); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := post(w.h, "moved", `{"n":3}`, ""); code != http.StatusNotFound {
+		t.Errorf("deleted Webhook: %d", code)
+	}
+
 	logged := len(w.entries())
 	large := httptest.NewRequest(http.MethodPost, "/hooks/filtered", strings.NewReader("{}"))
 	large.ContentLength = maxBody + 1
@@ -254,6 +306,8 @@ func TestAWebhook(t *testing.T) {
 		"declared size": {large, http.StatusRequestEntityTooLarge},
 		"size":          {chunked, http.StatusRequestEntityTooLarge},
 		"not accepted":  {httptest.NewRequest(http.MethodPost, "/hooks/lost", strings.NewReader("{}")), http.StatusServiceUnavailable},
+		"bad filter":    {httptest.NewRequest(http.MethodPost, "/hooks/unparsed", strings.NewReader("{}")), http.StatusServiceUnavailable},
+		"no Secret":     {httptest.NewRequest(http.MethodPost, "/hooks/keyless", strings.NewReader("{}")), http.StatusServiceUnavailable},
 	} {
 		if code, _ := serveOne(w.h, c.r); code != c.want {
 			t.Errorf("%s: %d, want %d", name, code, c.want)
@@ -291,6 +345,75 @@ func TestAWebhook(t *testing.T) {
 		if code, _ := post(w.h, path, `{"n":1}`, ""); code != http.StatusServiceUnavailable {
 			t.Errorf("database down, %s: %d", path, code)
 		}
+	}
+}
+
+func signedHook() *v1alpha1.Webhook {
+	return hook("signed", v1alpha1.WebhookSpec{Auth: &v1alpha1.WebhookAuth{
+		HMAC: &v1alpha1.WebhookSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "login", Key: "key"}}}})
+}
+
+func sign(body string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(body))
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+type unread struct{ t *testing.T }
+
+func (u unread) Read([]byte) (int, error) {
+	u.t.Error("the body of a request without a signature was read")
+	return 0, io.EOF
+}
+
+func TestNoSignatureNoBody(t *testing.T) {
+	w := newWorld(t, signedHook())
+	for _, header := range []string{"", "sha256=nothex", "sha256=abcd"} {
+		r := httptest.NewRequest(http.MethodPost, "/hooks/signed", unread{t})
+		if header != "" {
+			r.Header.Set("X-Hub-Signature-256", header)
+		}
+		if code, _ := serveOne(w.h, r); code != http.StatusUnauthorized {
+			t.Errorf("%q: %d", header, code)
+		}
+	}
+}
+
+func TestStalledSenders(t *testing.T) {
+	w := newWorld(t, signedHook())
+	server := httptest.NewServer(w.h.Handler())
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	for range 8 {
+		c, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(time.Minute))
+		_, _ = fmt.Fprintf(c, "POST /hooks/signed HTTP/1.1\r\nHost: h\r\nContent-Length: %d\r\nExpect: 100-continue\r\n"+
+			"X-Hub-Signature-256: sha256=%s\r\n\r\n", 8<<20, strings.Repeat("ab", 32))
+		// The server says so when it starts to read the body, or says why it will not.
+		if _, err := bufio.NewReader(c).ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write([]byte("{")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `{"n":1}`
+	r, err := http.NewRequest(http.MethodPost, server.URL+"/hooks/signed", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("X-Hub-Signature-256", sign(body))
+	answer, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = answer.Body.Close()
+	if answer.StatusCode != http.StatusAccepted {
+		t.Errorf("a signed event beside 8 stalled senders: %d", answer.StatusCode)
 	}
 }
 
