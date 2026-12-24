@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -12,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
@@ -22,7 +25,12 @@ import (
 
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;delete
 
-const cleanupFinalizer = "any-agents.io/cleanup"
+const (
+	cleanupFinalizer = "any-agents.io/cleanup"
+	// expiredNote holds the number of the last run of a Session the operator is about to
+	// expire. A deletion without it is one by hand, which erases the history too.
+	expiredNote = "any-agents.io/expired"
+)
 
 // cleaner deletes expired Sessions and everything they left.
 type cleaner struct {
@@ -32,9 +40,13 @@ type cleaner struct {
 }
 
 func setupCleanup(mgr ctrl.Manager, o Options) error {
-	return ctrl.NewControllerManagedBy(mgr).Named("cleanup").For(&v1alpha1.Session{}).
-		WithOptions(crcontroller.Options{MaxConcurrentReconciles: max(o.Workers, 1)}).
-		Complete(&cleaner{Options: o, client: mgr.GetClient(), reader: mgr.GetAPIReader()})
+	c := &cleaner{Options: o, client: mgr.GetClient(), reader: mgr.GetAPIReader()}
+	return errors.Join(
+		ctrl.NewControllerManagedBy(mgr).Named("cleanup").For(&v1alpha1.Session{}).
+			WithOptions(crcontroller.Options{MaxConcurrentReconciles: max(o.Workers, 1)}).
+			Complete(c),
+		mgr.Add(manager.RunnableFunc(c.sweep)),
+	)
 }
 
 func (c *cleaner) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -45,26 +57,55 @@ func (c *cleaner) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 	if !s.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, c.remove(ctx, s)
 	}
+	due, after, err := c.due(ctx, s)
+	if !due || err != nil {
+		return ctrl.Result{RequeueAfter: after}, errors.Join(err, c.unmark(ctx, s))
+	}
+	return ctrl.Result{}, c.expire(ctx, s)
+}
+
+// due reports that s has expired; if not, after is when to look again, 0 for at its next change.
+func (c *cleaner) due(ctx context.Context, s *v1alpha1.Session) (due bool, after time.Duration, err error) {
 	if s.Status.Phase != v1alpha1.PhaseFinished && s.Status.Phase != v1alpha1.PhaseFailed {
-		return ctrl.Result{}, nil
+		return false, 0, nil
 	}
 	ttl, err := c.ttl(ctx, s)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, 0, err
 	}
 	since := s.CreationTimestamp.Time
 	if s.Status.LastActivity != nil {
 		since = s.Status.LastActivity.Time
 	}
 	if left := time.Until(since.Add(ttl)); left > 0 {
-		return ctrl.Result{RequeueAfter: left}, nil
+		return false, left, nil
 	}
 	busy, err := c.busy(ctx, s)
 	if err != nil || busy {
-		return ctrl.Result{RequeueAfter: 5 * c.Poll}, err
+		return false, 5 * c.Poll, err
+	}
+	return true, 0, nil
+}
+
+// unmark takes the note of an expiry that did not happen off s.
+func (c *cleaner) unmark(ctx context.Context, s *v1alpha1.Session) error {
+	if _, noted := s.Annotations[expiredNote]; !noted {
+		return nil
+	}
+	delete(s.Annotations, expiredNote)
+	return client.IgnoreNotFound(c.client.Update(ctx, s))
+}
+
+// expire notes on s that the operator deletes it, then does, unless s changed in between.
+func (c *cleaner) expire(ctx context.Context, s *v1alpha1.Session) error {
+	if run := strconv.Itoa(int(s.Status.Run)); s.Annotations[expiredNote] != run {
+		metav1.SetMetaDataAnnotation(&s.ObjectMeta, expiredNote, run)
+		if err := c.client.Update(ctx, s); err != nil {
+			return client.IgnoreNotFound(err)
+		}
 	}
 	unchanged := client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}
-	return ctrl.Result{}, client.IgnoreNotFound(c.client.Delete(ctx, s, unchanged))
+	return client.IgnoreNotFound(c.client.Delete(ctx, s, unchanged))
 }
 
 func (c *cleaner) ttl(ctx context.Context, s *v1alpha1.Session) (time.Duration, error) {
@@ -91,13 +132,26 @@ func (c *cleaner) busy(ctx context.Context, s *v1alpha1.Session) (bool, error) {
 	return c.resumes(ctx, c.client, s)
 }
 
-// remove deletes the history, volumes and queue rows of a deleted Session, after its pod.
+// remove deletes what the archive holds, the volumes and the queue rows of a deleted Session,
+// after its pod. Of an expired one the events of the runs that still have time stay.
 func (c *cleaner) remove(ctx context.Context, s *v1alpha1.Session) error {
 	if !controllerutil.ContainsFinalizer(s, cleanupFinalizer) || controllerutil.ContainsFinalizer(s, controller.SlotFinalizer) {
 		return nil
 	}
 	k := archive.SessionKey{Namespace: s.Namespace, Name: s.Name, UID: string(s.UID)}
-	if err := c.Archive.Delete(ctx, k); err != nil {
+	var keep []int
+	var err error
+	// A note of an earlier run is that of an expiry that failed: this deletion is by hand.
+	if s.Annotations[expiredNote] == strconv.Itoa(int(s.Status.Run)) {
+		keep, err = c.Queue.KeptRuns(ctx, k.UID)
+	} else {
+		// The rows first: from then on nothing of the Session is listed.
+		err = c.Queue.EraseRuns(ctx, k.UID)
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.Archive.Delete(ctx, k, keep...); err != nil {
 		return err
 	}
 	var claims corev1.PersistentVolumeClaimList

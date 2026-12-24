@@ -80,9 +80,14 @@ func runController(args []string) error {
 	startRetries := flags.Int("start-retries", 8, "such runs in a row before only a newer message or a changed Agent tries again")
 	saveInterval := flags.Duration("save-interval", 30*time.Second, "how often the transcript of a running turn is saved")
 	defaultTTL := flags.Duration("default-ttl", 168*time.Hour, "keep a Session without a pool this long after its last activity")
+	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	retention := flags.Duration("dedup-retention", 720*time.Hour, "refuse a repeated event this long after its Session is gone")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	// The bounds of SessionPool.spec.historyHours.
+	if *historyHours < 0 || *historyHours > 87600 {
+		return fmt.Errorf("default-history-hours: want 0 to 87600, got %d", *historyHours)
 	}
 	namespace := os.Getenv("POD_NAMESPACE")
 	if namespace == "" {
@@ -144,8 +149,9 @@ func runController(args []string) error {
 			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
 			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),
-			SessionPullSecret: *pullSecret,
-			Registry:          ctrlmetrics.Registry,
+			SessionPullSecret:   *pullSecret,
+			DefaultHistoryHours: int32(*historyHours),
+			Registry:            ctrlmetrics.Registry,
 		}),
 		mgr.AddHealthzCheck("healthz", healthz.Ping),
 		mgr.AddReadyzCheck("readyz", healthz.Ping),

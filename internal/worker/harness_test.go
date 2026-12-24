@@ -854,6 +854,12 @@ func (c *cluster) step(ctx context.Context) {
 		var running corev1.Pod
 		if k8s.Get(ctx, types.NamespacedName{Namespace: c.ns, Name: podName}, &running) == nil {
 			running.Status.Phase = corev1.PodSucceeded
+			// A pod that fails to boot ends while the run is Starting: nothing follows it, and
+			// only its status says why.
+			if p.bootFails {
+				running.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "agent", State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: wrapperclient.ExitBootFailed}}}}
+			}
 			_ = k8s.Status().Update(ctx, &running)
 		}
 		now := metav1.Now()
