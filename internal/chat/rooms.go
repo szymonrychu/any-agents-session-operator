@@ -17,6 +17,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/prompt"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
+	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 )
 
 const (
@@ -239,6 +240,10 @@ func (r *Rooms) Send(ctx context.Context, sender *v1alpha1.Session, req SendRequ
 	}
 	if req.Text == "" || strings.ContainsRune(req.Text, 0) {
 		return SendAnswer{}, Error{"bad_text", "the text is empty or holds a NUL byte"}
+	}
+	// The prompt may leave the text out, and the log stores it all the same.
+	if len(req.Text) > session.MaxText {
+		return SendAnswer{}, Error{"too_large", "the text is over 256 KiB"}
 	}
 	send := queue.ChatSend{
 		Message: queue.ChatMessage{

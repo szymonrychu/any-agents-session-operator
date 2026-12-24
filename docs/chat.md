@@ -153,7 +153,7 @@ Other refusals, which store nothing:
 |---|---|
 | `bad_request` | not exactly one of `session`, `pool` and `room`, or another argument that is wrong |
 | `bad_text` | the text or the filled prompt is empty or has a NUL byte |
-| `too_large` | the filled prompt is over 256 KiB, or the body of the call over 2 MiB |
+| `too_large` | the text or the filled prompt is over 256 KiB, or the body of the call over 2 MiB |
 | `template` | a prompt of the room cannot be used |
 | `blocked_command` | the filled prompt is `/exit`, `/quit`, `/login` or `/logout` |
 | `run_over` | the run that calls is over |

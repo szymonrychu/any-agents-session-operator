@@ -280,3 +280,28 @@ func TestSendRefusals(t *testing.T) {
 		}
 	}
 }
+
+// The limit holds for the text itself, also where the prompt of the room leaves it out.
+func TestSendTooLong(t *testing.T) {
+	w := newWorld(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(w.rooms.Client.Create(t.Context(), &v1alpha1.AgentsChat{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "bare"},
+		Spec:       v1alpha1.AgentsChatSpec{StartPrompt: "ping", FollowupPrompt: "ping"},
+	}))
+	w.me.Spec.ChatRefs = append(w.me.Spec.ChatRefs, refs("bare")...)
+	send := func(n int) error {
+		_, err := w.rooms.Send(t.Context(), w.me, chat.SendRequest{Chat: "bare", Text: strings.Repeat("a", n), Room: true})
+		return err
+	}
+	var refused chat.Error
+	if err := send(256<<10 + 1); !errors.As(err, &refused) || refused.Code != "too_large" || len(w.queue.sent) != 0 {
+		t.Fatalf("one byte over: %v, stored %d", err, len(w.queue.sent))
+	}
+	check(send(256 << 10))
+}
