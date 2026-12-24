@@ -47,6 +47,25 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              chatRefs:
+                items:
+                  properties:
+                    allowNewSessions:
+                      type: boolean
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              description:
+                type: string
               labels:
                 additionalProperties:
                   maxLength: 256
@@ -135,6 +154,9 @@ spec:
             - message: poolRef is immutable
               rule: has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef)
                 || self.poolRef == oldSelf.poolRef)
+            - message: chatRefs is immutable
+              rule: has(self.chatRefs) == has(oldSelf.chatRefs) && (!has(self.chatRefs)
+                || self.chatRefs == oldSelf.chatRefs)
           status:
             properties:
               claudeSessionID:
