@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -68,6 +69,11 @@ func (r *PoolTokens) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.found(ctx, &pool, secret.Name)
 	}
 	if err != nil {
+		// Without a condition nothing tells the user; a pool that is ready stays so.
+		if meta.FindStatusCondition(pool.Status.Conditions, v1alpha1.ConditionTokenReady) == nil {
+			setTokenReady(&pool, metav1.ConditionFalse, "Failed", notMade(secret.Name, err))
+			return ctrl.Result{}, errors.Join(err, r.Client.Status().Update(ctx, &pool))
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -86,10 +92,18 @@ func (r *PoolTokens) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.found(ctx, &pool, secret.Name)
 	}
 	if err != nil {
-		return ctrl.Result{}, errors.Join(err, r.settle(ctx, &pool, hash, metav1.ConditionFalse, "Failed", err.Error()))
+		// The text of this error is dropped: a webhook may quote the token in it.
+		message := notMade(secret.Name, err)
+		return ctrl.Result{}, errors.Join(errors.New(message), r.settle(ctx, &pool, hash, metav1.ConditionFalse, "Failed", message))
 	}
 	return ctrl.Result{RequeueAfter: time.Minute},
 		r.settle(ctx, &pool, hash, metav1.ConditionTrue, "Made", "")
+}
+
+// notMade says why there is no Secret without the text of the error, which may quote it.
+func notMade(secret string, err error) string {
+	return fmt.Sprintf("Secret %s could not be made (%s): check the admission webhooks, quotas and rights of the namespace",
+		secret, cmp.Or(apierrors.ReasonForError(err), "Unknown"))
 }
 
 // found handles a Secret that is already there. Its token is known only if it was made here.
@@ -113,6 +127,7 @@ func (r *PoolTokens) found(ctx context.Context, pool *v1alpha1.SessionPool, secr
 }
 
 // settle sets the condition of the token with this hash, unless the pool has another one by now.
+// A token that failed is in no Secret, so its hash goes.
 // Others write the same status, and a lost condition would close the pool on the next pass.
 func (r *PoolTokens) settle(ctx context.Context, pool *v1alpha1.SessionPool, hash string,
 	status metav1.ConditionStatus, reason, message string) error {
@@ -126,6 +141,9 @@ func (r *PoolTokens) settle(ctx context.Context, pool *v1alpha1.SessionPool, has
 			return nil
 		}
 		setTokenReady(&now, status, reason, message)
+		if reason == "Failed" {
+			now.Status.TokenHash = ""
+		}
 		return r.Client.Status().Update(ctx, &now)
 	})
 }

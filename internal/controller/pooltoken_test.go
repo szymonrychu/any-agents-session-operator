@@ -2,7 +2,9 @@ package controller_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,11 +185,12 @@ func TestAPoolTokenSurvivesNoCrashOpen(t *testing.T) {
 			}
 			return errDown
 		}})
-		if !errors.Is(err, errDown) {
-			t.Fatal(err)
+		// The text of the error is not passed on: it can quote the token.
+		if err == nil {
+			t.Fatal("no error")
 		}
-		if w.pool().Status.TokenHash == old {
-			t.Fatal("the old token still opens the pool")
+		if got := w.pool().Status.TokenHash; got == old || got != "" {
+			t.Fatalf("the pool has the hash %q", got)
 		}
 		if c := w.ready(); c.Status != metav1.ConditionFalse || c.Reason != "Failed" || c.Message == "" {
 			t.Fatalf("condition %+v", c)
@@ -223,6 +226,56 @@ func TestAPoolTokenSurvivesNoCrashOpen(t *testing.T) {
 		w.reconcilePool()
 		w.open()
 	})
+}
+
+// quoting refuses the real create of a Secret with a text that quotes it, as a webhook may.
+type quoting struct {
+	client.Client
+	token *string
+}
+
+func (q quoting) Create(ctx context.Context, o client.Object, opts ...client.CreateOption) error {
+	if len((&client.CreateOptions{}).ApplyOptions(opts).DryRun) > 0 {
+		return q.Client.Create(ctx, o, opts...)
+	}
+	*q.token = string(o.(*corev1.Secret).Data["token"])
+	return apierrors.NewBadRequest("refused: " + *q.token)
+}
+
+func TestARefusedPoolSecretDoesNotShowItsToken(t *testing.T) {
+	w := newWorld(t)
+	w.newPool()
+	var token string
+	_, err := w.makeToken(quoting{Client: k8s, token: &token})
+	if err == nil || token == "" || strings.Contains(err.Error(), token) {
+		t.Fatalf("error %v", err)
+	}
+	pool := w.pool()
+	if pool.Status.TokenHash != "" {
+		t.Error("the refused token still opens the pool")
+	}
+	if c := w.ready(); c.Reason != "Failed" || !strings.Contains(c.Message, "BadRequest") {
+		t.Errorf("condition %+v", c)
+	}
+	raw, err := json.Marshal(pool.Status)
+	must(t, err)
+	if strings.Contains(string(raw), token) {
+		t.Errorf("status %s", raw)
+	}
+}
+
+func TestAPoolWhoseSecretCannotBeMadeSaysSo(t *testing.T) {
+	w := newWorld(t)
+	w.newPool()
+	_, err := w.makeToken(failing{Client: k8s, create: func(bool) error { return errDown }})
+	if !errors.Is(err, errDown) {
+		t.Fatal(err)
+	}
+	if c := w.ready(); c.Status != metav1.ConditionFalse || c.Reason != "Failed" || c.Message == "" {
+		t.Fatalf("condition %+v", c)
+	}
+	w.reconcilePool()
+	w.open()
 }
 
 func TestAForeignPoolSecretIsLeftAlone(t *testing.T) {
