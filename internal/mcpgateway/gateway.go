@@ -532,6 +532,12 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	upstream, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Laid over the static headers and the login by send; only requests of agents pass here.
+	if c.server.Spec.SessionHeaders {
+		x.header.Set("X-Aaso-Namespace", c.claims.Namespace)
+		x.header.Set("X-Aaso-Session", c.claims.Session)
+		x.header.Set("X-Aaso-Session-Uid", c.claims.UID)
+	}
 	resp, err := g.send(upstream, c.server, x.method, x.header, x.body, x.check)
 	x.body = nil
 	x.sent()

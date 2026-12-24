@@ -158,6 +158,8 @@ grant `ClientCredentials`. See [examples/data-mcp.yaml](../examples/data-mcp.yam
 [examples/dream.yaml](../examples/dream.yaml) for a daily agent that reads the finished runs
 and writes down what it learned.
 
+With `sessionHeaders: true` in an `AgentMcpServer` the gateway tells that server the namespace, name and uid of the calling Session in the headers `X-Aaso-Namespace`, `X-Aaso-Session` and `X-Aaso-Session-Uid`; set it only for servers that need it: it tells them the names of your sessions.
+
 ## What is logged
 
 - A call of a tool that changes something: how the caller logged in (`token`, or `oidc` with the
