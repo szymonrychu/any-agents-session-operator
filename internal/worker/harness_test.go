@@ -139,8 +139,8 @@ func newMemory() *memory {
 	return &memory{transcripts: map[archive.SessionKey][2]string{}, events: map[archive.SessionKey][]archive.Event{}, subagents: map[string]string{}}
 }
 
-func (a *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, id string, r io.Reader) error {
-	raw, err := io.ReadAll(r)
+func (a *memory) PutTranscript(_ context.Context, k archive.SessionKey, _ int, id string, r io.ReaderAt, size int64) error {
+	raw, err := io.ReadAll(io.NewSectionReader(r, 0, size))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failPuts > 0 {
@@ -1007,7 +1007,7 @@ func (w *world) operate() func() {
 	o := worker.Options{
 		Queue: w.queue, Archive: w.archive, Wrapper: w.wrapper,
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
-		Namespaces: []string{w.ns}, MaxSessions: 10, StartTimeout: 20 * time.Second, Workers: 2,
+		Namespaces: []string{w.ns}, StartTimeout: 20 * time.Second, Workers: 2,
 		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 	}
 	if w.options != nil {

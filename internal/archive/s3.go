@@ -26,7 +26,7 @@ const (
 	eventsDir      = "events/"
 	subagentsDir   = "subagents/"
 	sessionIDMeta  = "Claude-Session-Id"
-	// partSize bounds the memory of an upload of unknown length.
+	// partSize is the largest transcript that goes up in one request.
 	partSize = 16 << 20
 	// subagentsPartSize is smaller: such an upload runs beside everything else of an ending run.
 	subagentsPartSize = 5 << 20
@@ -43,8 +43,8 @@ type Config struct {
 	PathStyle bool
 }
 
-// S3 is the Archive on minio-go: it streams uploads of unknown length with
-// bounded memory and needs far fewer modules than the AWS SDK.
+// S3 is the Archive on minio-go: it streams uploads with bounded memory and needs far fewer
+// modules than the AWS SDK.
 type S3 struct {
 	s3     *minio.Client
 	bucket string
@@ -122,12 +122,37 @@ func (s sourceReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (a *S3) PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.Reader) error {
+// whole fails a read of a source that does not hold exactly size bytes, so that a file that
+// shrank or grew is not stored as a whole one.
+type whole struct {
+	r    io.ReaderAt
+	size int64
+}
+
+func (w whole) ReadAt(p []byte, off int64) (int, error) {
+	n, err := w.r.ReadAt(p, off)
+	end := off + int64(n)
+	if err != nil && end < w.size {
+		// %v: minio-go takes io.ErrUnexpectedEOF for the end of the data.
+		return n, fmt.Errorf("source truncated at %d of %d bytes: %v", end, w.size, err)
+	}
+	if end == w.size {
+		if more, _ := w.r.ReadAt(make([]byte, 1), w.size); more > 0 {
+			// No bytes with the error: what reads a full chunk drops the error that comes with it.
+			return 0, fmt.Errorf("source grew over %d bytes", w.size)
+		}
+	}
+	return n, err
+}
+
+func (a *S3) PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.ReaderAt, size int64) error {
 	if err := k.valid(); err != nil {
 		return err
 	}
 	// One object: S3 shows it, with its metadata, only once it is complete.
-	_, err := a.s3.PutObject(ctx, a.bucket, a.dir(k)+transcriptName, sourceReader{r}, -1, minio.PutObjectOptions{
+	// With a known size and ReadAt, minio-go buffers no part, neither in one request nor in several.
+	body := io.NewSectionReader(whole{r, size}, 0, size)
+	_, err := a.s3.PutObject(ctx, a.bucket, a.dir(k)+transcriptName, body, size, minio.PutObjectOptions{
 		PartSize:     partSize,
 		UserMetadata: map[string]string{sessionIDMeta: claudeSessionID, "Run": strconv.Itoa(run)},
 		ContentType:  "application/x-ndjson",

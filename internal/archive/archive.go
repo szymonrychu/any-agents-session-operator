@@ -54,7 +54,7 @@ type Cursor struct {
 
 type Archive interface {
 	// PutTranscript replaces the transcript; the last completed write wins.
-	PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.Reader) error
+	PutTranscript(ctx context.Context, k SessionKey, run int, claudeSessionID string, r io.ReaderAt, size int64) error
 	// Transcript returns the latest transcript and its Claude session id.
 	Transcript(ctx context.Context, k SessionKey) (io.ReadCloser, string, error)
 	// AppendEvents stores a chunk of at most MaxChunkEvents with consecutive Seq. The run argument applies, not Event.Run.

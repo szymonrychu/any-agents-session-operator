@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -80,22 +79,9 @@ func (s *gatewayServer) Start(ctx context.Context) error {
 		Handler: s.gateway, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
 	}
 	server.RegisterOnShutdown(s.gateway.Close)
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(listener) }()
 	s.up.Store(true)
-	select {
-	case err := <-failed:
-		return err
-	case <-ctx.Done():
-	}
-	s.up.Store(false)
-	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := server.Shutdown(shutdown); err != nil {
-		slog.Warn("calls cut off by the shutdown", "err", err)
-		return server.Close()
-	}
-	return nil
+	defer context.AfterFunc(ctx, func() { s.up.Store(false) })()
+	return serve(ctx, server, listener, drainTime)
 }
 
 func (s *gatewayServer) ready(*http.Request) error {
@@ -161,7 +147,12 @@ func runGateway(args []string) error {
 		serviceNamespaces = append(strings.FieldsFunc(*serviceList, comma), namespaces...)
 	}
 	ctx := ctrl.SetupSignalHandler()
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
+	cfg := ctrl.GetConfigOrDie()
+	lock, err := elect(&options, cfg)
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(cfg, options)
 	if err != nil {
 		return err
 	}
@@ -197,5 +188,5 @@ func runGateway(args []string) error {
 	); err != nil {
 		return err
 	}
-	return mgr.Start(ctx)
+	return runManager(ctx, mgr, lock)
 }

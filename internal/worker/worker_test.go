@@ -92,7 +92,6 @@ func TestCrashBetweenClaimAndCreate(t *testing.T) {
 		claimed, err = w.queue.Claim(context.Background(), queue.Limits{Pools: map[queue.PoolRef]int{p: 1}})
 		must(t, err)
 	}
-	w.options = func(o *worker.Options) { o.MaxSessions = 1 }
 	w.operate()
 	w.eventually("the session", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseFinished })
 	if _, jobs, _ := w.ran(); !slices.Equal(w.done(name(one)), []string{"one"}) || len(jobs) != 1 {

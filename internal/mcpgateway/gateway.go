@@ -256,13 +256,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go func() {
-		select {
-		case <-g.closing:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	// Only a GET is a stream that may stay open for ever; a DELETE in flight finishes.
+	if r.Method == http.MethodGet {
+		go func() {
+			select {
+			case <-g.closing:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	g.forward(ctx, w, r, c, &exchange{header: protocolHeaders(r.Header), method: r.Method, sent: func() {}})
 }
 

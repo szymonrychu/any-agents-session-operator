@@ -249,12 +249,6 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 	}
 	var claimed *Item
 	err := q.locked(ctx, func(tx pgx.Tx) error {
-		if l.Overall > 0 {
-			var running int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM items WHERE state = 'claimed'`).Scan(&running); err != nil || running >= l.Overall {
-				return err
-			}
-		}
 		// A session holds one slot at most: its resume waits for the open item.
 		i, err := scanItem(tx.QueryRow(ctx, `SELECT `+itemColumns+` FROM items i WHERE state = 'queued'
 			AND NOT EXISTS (SELECT 1 FROM items c WHERE c.state = 'claimed'

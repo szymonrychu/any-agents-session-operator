@@ -32,6 +32,31 @@ spec:
     matchLabels:
       {{- include "aaso.selector" . | nindent 6 }}
       app.kubernetes.io/component: mcp-gateway
+{{- with .Values.mcpGateway.autoscaling }}
+{{- if .enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "aaso.fullname" $ }}-mcp-gateway
+  labels:
+    {{- include "aaso.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "aaso.fullname" $ }}-mcp-gateway
+  minReplicas: {{ .minReplicas }}
+  maxReplicas: {{ .maxReplicas }}
+  metrics:
+    {{- toYaml .metrics | nindent 4 }}
+  {{- with .behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
