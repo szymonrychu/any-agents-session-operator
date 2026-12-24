@@ -66,6 +66,7 @@ func runController(args []string) error {
 	health := flags.String("health-address", ":8082", "health listener")
 	leader := flags.Bool("leader-elect", true, "elect one active controller")
 	proxyImage := flags.String("proxy-image", render.DefaultProxyImage, "iron-proxy image of the sidecar")
+	gvisorImage := flags.String("gvisor-image", "", "image with gVisor and its launcher, for Agents with gVisor")
 	pullSecret := flags.String("session-pull-secret", "", "image pull secret added to every session pod")
 	selector := flags.String("operator-labels", "app.kubernetes.io/name=any-agents-session-operator",
 		"labels of the operator's pods; only they may reach session pods")
@@ -145,7 +146,7 @@ func runController(args []string) error {
 		worker.Setup(mgr, worker.Options{
 			Queue: store, Archive: history, Wrapper: &wrapperclient.Client{},
 			OperatorNamespace: namespace, OperatorLabels: operatorLabels, ProxyImage: *proxyImage,
-			Gateway:    gateway,
+			Gateway: gateway, GVisorImage: *gvisorImage,
 			Namespaces: namespaces, MaxSessions: *maxSessions, StartTimeout: *startTimeout,
 			Workers: *workers, DefaultTTL: *defaultTTL, DedupRetention: *retention,
 			SessionWorkers: *sessionWorkers, SaveInterval: *saveInterval, Backoff: *backoff, BackoffMax: *backoffMax, StartRetries: int32(*startRetries),

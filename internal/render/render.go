@@ -2,6 +2,7 @@
 package render
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -50,6 +51,8 @@ type Input struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// GVisorImage holds gVisor and the launcher for Agents that name none.
+	GVisorImage string
 	// PullSecret, when set, is added to the image pull secrets of every session pod.
 	PullSecret string
 	// Gateway serves the MCP servers; a run without any needs none.
@@ -92,6 +95,9 @@ func Run(in Input) (Objects, error) {
 	var out Objects
 	if err := ValidateAgent(in.Agent.Spec, in.OperatorLabels); err != nil {
 		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
+	}
+	if g := in.Agent.Spec.GVisor; g.Enabled && cmp.Or(g.Image, in.GVisorImage) == "" {
+		return out, fmt.Errorf("agent %s: gVisor.image: required, the operator has no default", in.Agent.Name)
 	}
 	if err := validateMounts(in); err != nil {
 		return out, fmt.Errorf("session %s: %w", in.Session.Name, err)

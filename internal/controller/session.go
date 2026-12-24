@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,6 +56,9 @@ const (
 	notSaved            = "the last history was not saved: the next run resumes from older history"
 	neverReady          = "the run ended before claude was ready"
 
+	// exitNoSandbox is the code of the launcher and of the runtime for gVisor that did not start.
+	exitNoSandbox = 128
+
 	queuedRequeue = 10 * time.Second
 	// bootRequeue looks again while claude boots: it may not wait long for its first message.
 	bootRequeue     = 300 * time.Millisecond
@@ -86,6 +90,8 @@ type SessionReconciler struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	// GVisorImage is mounted into the agent container of Agents with gVisor.
+	GVisorImage string
 	// SessionPullSecret is an image pull secret every session pod gets.
 	SessionPullSecret string
 	// Gateway serves the MCP servers of the Agents.
@@ -359,9 +365,11 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 			return err
 		}
 	}
+	// why is what gVisor said when it did not start.
+	var why string
 	if report.Code < 0 {
 		var err error
-		if report.Code, err = r.exitCode(ctx, s); err != nil {
+		if report.Code, why, err = r.agentEnd(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -401,6 +409,7 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 			return err
 		}
 		phase = v1alpha1.PhaseFailed
+		message = cmp.Or(why, message)
 		if message == "" {
 			message = neverReady
 		}
@@ -451,20 +460,25 @@ func timedOut(s *v1alpha1.Session) bool {
 	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == "StartTimeout"
 }
 
-// exitCode of the wrapper as the pod of the current run shows it, -1 when it does not.
-func (r *SessionReconciler) exitCode(ctx context.Context, s *v1alpha1.Session) (int, error) {
+// agentEnd is the exit code of the agent container as the pod of the current run shows it, -1
+// when it does not. why is its termination message with exitNoSandbox.
+func (r *SessionReconciler) agentEnd(ctx context.Context, s *v1alpha1.Session) (code int, why string, err error) {
 	var pods corev1.PodList
 	if err := r.Reader.List(ctx, &pods, client.InNamespace(s.Namespace), client.MatchingLabels{"job-name": s.Status.JobName}); err != nil {
-		return -1, err
+		return -1, "", err
 	}
 	for _, p := range pods.Items {
 		for _, c := range p.Status.ContainerStatuses {
 			if t := c.State.Terminated; t != nil && c.Name == "agent" {
-				return int(t.ExitCode), nil
+				if t.ExitCode == exitNoSandbox {
+					// Without gVisor the agent can write it: cut, and only shown.
+					why = strings.ToValidUTF8(t.Message[:min(len(t.Message), 1024)], "")
+				}
+				return int(t.ExitCode), why, nil
 			}
 		}
 	}
-	return -1, nil
+	return -1, "", nil
 }
 
 // interruption says why a run was cut.
@@ -822,7 +836,8 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 	in := render.Input{
 		Session: s, Agent: &v1alpha1.Agent{}, Run: s.Status.Run, Services: map[string]render.Service{},
 		OperatorNamespace: r.OperatorNamespace, OperatorLabels: r.OperatorLabels, ProxyImage: r.ProxyImage, PullSecret: r.SessionPullSecret,
-		Gateway: r.Gateway,
+		GVisorImage: r.GVisorImage,
+		Gateway:     r.Gateway,
 	}
 	get := func(name v1alpha1.ObjectName, o client.Object) error {
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(name)}, o)

@@ -54,6 +54,7 @@ type Options struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	GVisorImage       string
 	SessionPullSecret string
 	Gateway           render.Gateway
 
@@ -139,6 +140,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		OperatorNamespace: o.OperatorNamespace,
 		OperatorLabels:    o.OperatorLabels,
 		ProxyImage:        o.ProxyImage,
+		GVisorImage:       o.GVisorImage,
 		SessionPullSecret: o.SessionPullSecret,
 		Gateway:           o.Gateway,
 		StartTimeout:      o.StartTimeout,

@@ -292,7 +292,7 @@ func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 	maps.Copy(labels, own.Labels)
 	maps.Copy(labels, in.labels())
 
-	return &batchv1.Job{
+	job := &batchv1.Job{
 		ObjectMeta: in.meta(name),
 		Spec: batchv1.JobSpec{
 			BackoffLimit:         ptr.To[int32](0),
@@ -336,6 +336,10 @@ func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 			},
 		},
 	}
+	if own.GVisor.Enabled {
+		in.sandbox(&job.Spec.Template.Spec)
+	}
+	return job
 }
 
 // pullSecrets are those of the Agent and then the operator's.
