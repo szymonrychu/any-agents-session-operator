@@ -1,0 +1,70 @@
+{{- /* One file, so that one certificate serves the Secret and the configuration. */}}
+{{- $full := include "aaso.fullname" . }}
+{{- $name := printf "%s-admission" $full }}
+{{- $data := get (lookup "v1" "Secret" .Release.Namespace $name | default dict) "data" }}
+{{- if not $data }}
+{{- $host := printf "%s.%s.svc" $name .Release.Namespace }}
+{{- $ca := genCA $name 3650 }}
+{{- $cert := genSignedCert $host nil (list $host) 3650 $ca }}
+{{- $data = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($cert.Cert | b64enc) "tls.key" ($cert.Key | b64enc) }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  {{- toYaml $data | nindent 2 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  selector:
+    {{- include "aaso.selector" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - {name: admission, port: 443, targetPort: admission}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ .Release.Namespace }}-{{ $full }}
+  labels:
+    {{- include "aaso.labels" . | nindent 4 }}
+webhooks:
+  {{- $controller := printf "system:serviceaccount:%s:%s-controller" .Release.Namespace $full }}
+  {{- $hooks := list
+    (dict "name" "sessions.any-agents.io" "operation" "CREATE" "resources" (list "sessions")
+      "condition" "not-the-controller" "expression" (printf "request.userInfo.username != '%s'" $controller))
+    (dict "name" "references.any-agents.io" "operation" "DELETE"
+      "resources" (list "agents" "agentauths" "agentmcpservers" "agentmcpservertooloverrides" "agenthttpegresses" "agentschats" "sessionpools")
+      "condition" "not-a-namespace-deletion" "expression" "!(request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager'])")
+  }}
+  {{- range $hooks }}
+  - name: {{ .name }}
+    clientConfig:
+      service: {name: {{ $name }}, namespace: {{ $.Release.Namespace }}, port: 443}
+      caBundle: {{ index $data "ca.crt" }}
+    rules:
+      - apiGroups: [any-agents.io]
+        apiVersions: [v1alpha1]
+        operations: [{{ .operation }}]
+        resources: {{ toJson .resources }}
+        scope: Namespaced
+    failurePolicy: Fail
+    sideEffects: None
+    admissionReviewVersions: [v1]
+    namespaceSelector:
+      matchExpressions:
+        - {key: kubernetes.io/metadata.name, operator: In, values: {{ toJson $.Values.namespaces }}}
+    matchConditions:
+      - name: {{ .condition }}
+        expression: {{ .expression | quote }}
+  {{- end }}

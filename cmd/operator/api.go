@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +19,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
@@ -35,6 +38,8 @@ func runAPI(args []string) error {
 	namespaceList := flags.String("namespaces", "", "comma separated namespaces to serve; empty serves all")
 	chatListen := flags.String("chat-listen", "", "chat listener of the session pods; empty serves no chat")
 	mcpListen := flags.String("mcp-listen", "", "MCP listener; empty serves no MCP")
+	admissionListen := flags.String("admission-listen", "", "TLS listener of the admission webhook; empty serves none")
+	admissionCerts := flags.String("admission-cert-dir", "", "directory with tls.crt and tls.key of that listener")
 	var login mcpauth.Config
 	flags.StringVar(&login.TokenFile, "mcp-token-file", "", "file with the static token of the MCP server")
 	flags.StringVar(&login.Issuer, "mcp-oidc-issuer", "", "issuer of the access tokens of the MCP server")
@@ -109,7 +114,7 @@ func runAPI(args []string) error {
 	// The cache is read by the requests that finish after the signal.
 	alive, end := context.WithCancel(context.WithoutCancel(ctx))
 	defer end()
-	failed := make(chan error, 4)
+	failed := make(chan error, 6)
 	go func() {
 		if err := kube.Start(alive); err != nil {
 			failed <- err
@@ -120,7 +125,7 @@ func runAPI(args []string) error {
 	}
 
 	backend := &api.Server{
-		Client: kube.GetClient(), Queue: store, Archive: history,
+		Client: kube.GetClient(), Reader: kube.GetAPIReader(), Queue: store, Archive: history,
 		Wrapper: &wrapperclient.Client{}, AdminTokenFile: tokenFile, Namespaces: namespaces,
 		DefaultHistoryHours: int32(*historyHours),
 	}
@@ -156,10 +161,34 @@ func runAPI(args []string) error {
 			MaxHeaderBytes:    64 << 10,
 		})
 	}
+	if *admissionListen != "" {
+		certificate, err := certwatcher.New(filepath.Join(*admissionCerts, "tls.crt"), filepath.Join(*admissionCerts, "tls.key"))
+		if err != nil {
+			return fmt.Errorf("admission certificate (--admission-cert-dir): %w", err)
+		}
+		go func() {
+			if err := certificate.Start(alive); err != nil {
+				failed <- fmt.Errorf("admission certificate: %w", err)
+			}
+		}()
+		servers = append(servers, &http.Server{
+			Addr:         *admissionListen,
+			Handler:      backend.AdmissionHandler(),
+			TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.GetCertificate},
+			ReadTimeout:  10 * time.Second,
+			WriteTimeout: 30 * time.Second,
+			// Above what the API server keeps an idle connection for: it repeats no POST.
+			IdleTimeout:    2 * time.Minute,
+			MaxHeaderBytes: 64 << 10,
+		})
+	}
 	for _, s := range servers {
 		listener, err := smallBuffers(ctx, s.Addr)
 		if err != nil {
 			return err
+		}
+		if s.TLSConfig != nil {
+			listener = tls.NewListener(listener, s.TLSConfig)
 		}
 		s.Handler = drained(s.Handler)
 		go func() { failed <- serve(ctx, s, listener, drainTime) }()
