@@ -44,6 +44,7 @@ rules:
 - apiGroups:
   - any-agents.io
   resources:
+  - agentauths
   - agenthttpegresses
   - agentmcpservers
   - agentmcpservertooloverrides
@@ -56,6 +57,7 @@ rules:
 - apiGroups:
   - any-agents.io
   resources:
+  - agentauths/status
   - agenthttpegresses/status
   - agentmcpservers/status
   - agents/status
