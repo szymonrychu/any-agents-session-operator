@@ -263,6 +263,7 @@ spec:
       scopes: [openid]
   headers:                    # extra headers, value or secretRef
     - {name: X-Client, value: sessions}
+  sessionHeaders: false       # true: the server is told which Session calls (X-Aaso- headers)
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: AgentMcpServerToolOverride
