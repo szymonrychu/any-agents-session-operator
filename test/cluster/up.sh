@@ -222,6 +222,7 @@ api: {replicas: $REPLICAS}
 mcpGateway: {replicas: $REPLICAS}
 webhook: {enabled: true, replicas: $REPLICAS}
 mcpServer: {enabled: true, auth: {token: {secretFrom: {name: stores, value: mcp}}}}
+chat: {enabled: true}
 networkPolicy:
   enabled: true
   apiIngressFrom:
