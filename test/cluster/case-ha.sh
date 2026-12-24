@@ -49,6 +49,7 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
       ((SECONDS < end)) || break
       sleep 2
     done
+    [[ $1 != s || $code != 202 ]] || echo "$2" >>accepted
     jq -nc --arg k "$1" --argjson n "$2" --arg c "$code" --argjson tries "$tries" --argjson at "$at" \
       --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" \
       '{k: "msg", t: $k, n: $n, code: $c, tries: $tries, at: $at, id: $id}'
@@ -93,6 +94,7 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
   }
   head -c 4194304 /dev/zero | tr '\0' a >pad
   : >stream
+  : >accepted
   follow &
   follower=$!
   jobs_=()
@@ -117,7 +119,13 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
     sleep 1
   done
   wait "${jobs_[@]}"
-  sleep 20 # the last events of the stream
+  # After an outage the Session types its backlog for a while: the stream is read until it has all.
+  end=$((SECONDS + 240))
+  until jq -es --slurpfile want accepted '$want - [.[] | select(.type == "user.message") | .text |
+    scan("say s-([0-9]+)[.]") | .[0] | tonumber] == []' stream >/dev/null 2>&1 || ((SECONDS >= end)); do
+    sleep 2
+  done
+  sleep 10 # for one that comes twice
   kill "$follower"
   jq -sc '{k: "stream", gaps: ([.[] | select(.type == "gap")] | length),
     got: [.[] | select(.type == "user.message") | .text | scan("say s-([0-9]+)[.]") | .[0] | tonumber]}' stream
