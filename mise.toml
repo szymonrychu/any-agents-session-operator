@@ -47,5 +47,5 @@ description = "Regenerate deepcopy, CRDs and RBAC"
 run = [
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 object paths=./api/...",
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd:maxDescLen=0 paths=./api/... output:crd:dir=config/crd",
-  "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
+  "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./internal/schedule/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
 ]

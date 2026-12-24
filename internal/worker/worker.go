@@ -19,6 +19,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
+	"github.com/szymonrychu/any-agents-session-operator/internal/schedule"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
@@ -156,6 +157,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		controller.SetupConditions(mgr, o.OperatorLabels),
 		(&controller.PoolTokens{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr),
 		setupCleanup(mgr, o),
+		schedule.Setup(mgr, o.Queue),
 		mgr.Add(manager.RunnableFunc(d.run)),
 		mgr.Add(manager.RunnableFunc(f.run)),
 	)
