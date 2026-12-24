@@ -19,7 +19,7 @@ The same data and actions are MCP tools on a port of their own, see [mcp.md](mcp
 | `PATCH /v1/queue/{item}` | `{"before": "<item>"}` or `{"first": true}`. 409 once claimed. |
 | `DELETE /v1/queue/{item}` | 204; 409 once claimed. |
 | `GET /v1/sessions?namespace=&pool=&agent=&phase=&label=k=v` | `sessions`, see [Sessions](#sessions). |
-| `GET /v1/sessions/{ns}/{name}` | `agent`, `labels`, `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
+| `GET /v1/sessions/{ns}/{name}` | `uid`, `agent`, `labels`, `phase`, `run`, `position`, `unread`, `lastActivity`, `message`. |
 | `GET /v1/sessions/{ns}/{name}/messages` | `messages` with `state` (`pending`, `delivered`, `unconfirmed`), `turnId` and, when a message was closed without running, `reason`. |
 | `GET /v1/events?namespace=&session=` | Server-sent events of a Session, see below. |
 | `GET /v1/sessions/{ns}/{name}/transcript` | The saved transcript (JSONL). |
@@ -35,8 +35,9 @@ The same data and actions are MCP tools on a port of their own, see [mcp.md](mcp
 ## Sessions
 
 Every entry of `GET /v1/sessions`, and the answer of `GET /v1/sessions/{ns}/{name}`, names the
-`agent` and, when there are any, the `labels` of the Session. The list is ordered by namespace
-and name.
+`uid`, the `agent` and, when there are any, the `labels` of the Session. The list is ordered by
+namespace and name. The history of a Session is at `GET /v1/history/{uid}/{run}`: runs count from 1
+and a run is there after it ended.
 
 Every filter is optional. `label` can be repeated and all must match. `pool=` with an empty
 value selects the Sessions without a pool. A `namespace` that is not served gives an empty

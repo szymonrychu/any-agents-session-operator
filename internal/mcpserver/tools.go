@@ -114,7 +114,7 @@ func from[T any](entries []T, after string, key func(T) string) ([]T, error) {
 
 func (s *server) tools() {
 	a := s.api
-	add(s, "session_list", "List Sessions. While there is a next, pass it as after.", false, nil,
+	add(s, "session_list", "List Sessions. The uid of one names its runs in history_get. While there is a next, pass it as after.", false, nil,
 		func(ctx context.Context, f api.SessionFilter) (any, error) {
 			return list("sessions", a.Sessions(ctx, api.Trusted, f),
 				func(v api.SessionView) string { return v.Namespace + "/" + v.Name }, "")

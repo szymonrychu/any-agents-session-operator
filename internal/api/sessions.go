@@ -24,6 +24,7 @@ import (
 type SessionView struct {
 	Namespace    string                `json:"namespace"`
 	Name         string                `json:"name"`
+	UID          types.UID             `json:"uid"`
 	Agent        string                `json:"agent"`
 	Labels       map[string]string     `json:"labels,omitempty"`
 	Pool         string                `json:"pool,omitempty"`
@@ -70,7 +71,8 @@ func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView,
 			labels[k] = string(v)
 		}
 	}
-	return SessionView{Namespace: sess.Namespace, Name: sess.Name, Agent: string(sess.Spec.AgentRef), Labels: labels,
+	return SessionView{Namespace: sess.Namespace, Name: sess.Name, UID: sess.UID,
+		Agent: string(sess.Spec.AgentRef), Labels: labels,
 		Pool: string(sess.Spec.PoolRef), Phase: phaseOf(sess), Run: st.Run, Position: st.QueuePosition, Unread: unread,
 		LastActivity: st.LastActivity, Message: st.Message}, err
 }
