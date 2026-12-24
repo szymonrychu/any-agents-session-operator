@@ -44,8 +44,8 @@ func goldenInput() render.Input {
 			Spec:       v1alpha1.SessionSpec{AgentRef: "a"},
 		},
 		Agent: &v1alpha1.Agent{Spec: v1alpha1.AgentSpec{
+			AuthRef:          "auth",
 			Harness:          v1alpha1.Harness{Image: "img:1"},
-			Envs:             []corev1.EnvVar{{Name: "CLAUDE_CODE_OAUTH_TOKEN", Value: "placeholder"}},
 			NodeSelector:     map[string]string{"example.com/sessions": "true"},
 			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry-credentials"}},
 			InitContainers:   []corev1.Container{{Name: "fetch", Image: "tools:1", Command: []string{"fetch"}}},
@@ -57,6 +57,10 @@ func goldenInput() render.Input {
 			StopHooks:   []v1alpha1.Hook{{Name: "push", Shell: "#!/bin/bash\ngit push"}},
 			StopMessage: "Wrap up.",
 		}},
+		Auth: &v1alpha1.AgentAuth{
+			ObjectMeta: metav1.ObjectMeta{Name: "auth"},
+			Spec:       v1alpha1.AgentAuthSpec{Subscription: &v1alpha1.AuthSecret{SecretKeyRef: secret("model-token", "token")}},
+		},
 		MCPServers: []*v1alpha1.AgentMcpServer{{
 			ObjectMeta: metav1.ObjectMeta{Name: "docs"},
 			Spec: v1alpha1.McpServerSpec{
@@ -65,11 +69,6 @@ func goldenInput() render.Input {
 			},
 		}},
 		Egresses: []*v1alpha1.AgentHttpEgress{
-			egress(v1alpha1.EgressRule{
-				Host: "api.anthropic.com", Methods: []v1alpha1.Method{"POST"},
-				Paths:  []v1alpha1.Path{"/v1/messages", "/v1/messages/*"},
-				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Bearer ", SecretKeyRef: secret("model-token", "CLAUDE_CODE_OAUTH_TOKEN")},
-			}),
 			egress(v1alpha1.EgressRule{
 				Host: "github.com", Methods: []v1alpha1.Method{"GET", "POST"}, Paths: repoPaths,
 				Inject: &v1alpha1.Header{Name: "Authorization", Prefix: "Basic ", SecretKeyRef: secret("git-credentials", "GIT_BASIC")},
@@ -480,6 +479,8 @@ func TestDenyWins(t *testing.T) {
 		for _, s := range c.Transforms[1].Config.Secrets {
 			rules = append(rules, s.Rules...)
 		}
+		// The rule of the login is the operator's own.
+		rules = slices.DeleteFunc(rules, func(r map[string]any) bool { return r["host"] == "api.anthropic.com" })
 		return canon(rules)
 	}
 
@@ -712,7 +713,7 @@ func TestNothingOfAnMcpServerReachesThePod(t *testing.T) {
 			t.Errorf("rendered: %s", s)
 		}
 	}
-	if got := out.AgentConfig.Data["mcp.json"]; !strings.Contains(got, `"Authorization": "Bearer placeholder"`) ||
+	if got := out.AgentConfig.Data["mcp.json"]; !strings.Contains(got, `"Authorization": "Bearer aaso-egress-placeholder"`) ||
 		!strings.Contains(got, `"http://aaso-mcp-gateway.aaso-system.svc.cluster.local:8080/v1/servers/docs"`) {
 		t.Errorf("mcp.json: %s", got)
 	}

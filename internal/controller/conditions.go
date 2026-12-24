@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
-// +kubebuilder:rbac:groups=any-agents.io,resources=agents;agentmcpservers;agentmcpservertooloverrides;agenthttpegresses;sessionpools,verbs=get;list;watch
-// +kubebuilder:rbac:groups=any-agents.io,resources=agents/status;agentmcpservers/status;agenthttpegresses/status;sessionpools/status,verbs=update
+// +kubebuilder:rbac:groups=any-agents.io,resources=agents;agentauths;agentmcpservers;agentmcpservertooloverrides;agenthttpegresses;sessionpools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=any-agents.io,resources=agents/status;agentauths/status;agentmcpservers/status;agenthttpegresses/status;sessionpools/status,verbs=update
 
 // accepted keeps the Accepted condition of one configuration kind.
 type accepted[T client.Object] struct {
@@ -54,7 +55,7 @@ func (a accepted[T]) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return result, a.client.Status().Update(ctx, o)
 }
 
-// SetupConditions registers the controllers of Agent, SessionPool, AgentMcpServer and
+// SetupConditions registers the controllers of Agent, AgentAuth, SessionPool, AgentMcpServer and
 // AgentHttpEgress.
 func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 	c := mgr.GetClient()
@@ -62,10 +63,20 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 		client: c, blank: func() *v1alpha1.Agent { return &v1alpha1.Agent{} },
 		conditions: func(o *v1alpha1.Agent) *[]metav1.Condition { return &o.Status.Conditions },
 		check: func(ctx context.Context, o *v1alpha1.Agent) error {
+			o.Status.Login = nil
 			if err := render.ValidateAgent(o.Spec, operatorLabels); err != nil {
 				return err
 			}
-			return linked(ctx, c, o)
+			var err error
+			o.Status.Login, err = linked(ctx, c, o)
+			return err
+		},
+	}
+	auths := accepted[*v1alpha1.AgentAuth]{
+		client: c, blank: func() *v1alpha1.AgentAuth { return &v1alpha1.AgentAuth{} },
+		conditions: func(o *v1alpha1.AgentAuth) *[]metav1.Condition { return &o.Status.Conditions },
+		check: func(_ context.Context, o *v1alpha1.AgentAuth) error {
+			return render.ValidateAuth(o)
 		},
 	}
 	mcps := accepted[*v1alpha1.AgentMcpServer]{
@@ -79,7 +90,7 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 		client: c, blank: func() *v1alpha1.AgentHttpEgress { return &v1alpha1.AgentHttpEgress{} },
 		conditions: func(o *v1alpha1.AgentHttpEgress) *[]metav1.Condition { return &o.Status.Conditions },
 		check: func(_ context.Context, o *v1alpha1.AgentHttpEgress) error {
-			_, err := render.ClusterHosts([]*v1alpha1.AgentHttpEgress{o})
+			_, err := render.ClusterHosts(nil, []*v1alpha1.AgentHttpEgress{o})
 			return err
 		},
 	}
@@ -91,7 +102,7 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 	for _, kind := range []struct {
 		object client.Object
 		r      reconcile.Reconciler
-	}{{&v1alpha1.AgentMcpServer{}, mcps}, {&v1alpha1.AgentHttpEgress{}, egresses}} {
+	}{{&v1alpha1.AgentAuth{}, auths}, {&v1alpha1.AgentMcpServer{}, mcps}, {&v1alpha1.AgentHttpEgress{}, egresses}} {
 		if err := ctrl.NewControllerManagedBy(mgr).For(kind.object).Complete(kind.r); err != nil {
 			return err
 		}
@@ -110,7 +121,7 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 	})
 	if err := ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Agent{}).
 		Watches(&v1alpha1.AgentMcpServer{}, links).Watches(&v1alpha1.AgentMcpServerToolOverride{}, links).
-		Watches(&v1alpha1.AgentHttpEgress{}, links).Complete(agents); err != nil {
+		Watches(&v1alpha1.AgentHttpEgress{}, links).Watches(&v1alpha1.AgentAuth{}, links).Complete(agents); err != nil {
 		return err
 	}
 	// What a pool refers to is checked again as soon as it changes.
@@ -127,7 +138,8 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.SessionPool{}).
 		Watches(&v1alpha1.Agent{}, refs).Watches(&v1alpha1.AgentMcpServer{}, refs).
-		Watches(&v1alpha1.AgentMcpServerToolOverride{}, refs).Watches(&v1alpha1.AgentHttpEgress{}, refs).Complete(pools)
+		Watches(&v1alpha1.AgentMcpServerToolOverride{}, refs).Watches(&v1alpha1.AgentHttpEgress{}, refs).
+		Watches(&v1alpha1.AgentAuth{}, refs).Complete(pools)
 }
 
 func poolCheck(c client.Client) func(context.Context, *v1alpha1.SessionPool) error {
@@ -136,12 +148,13 @@ func poolCheck(c client.Client) func(context.Context, *v1alpha1.SessionPool) err
 		if err := c.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: string(p.Spec.AgentRef)}, &agent); err != nil {
 			return err
 		}
-		return linked(ctx, c, &agent)
+		_, err := linked(ctx, c, &agent)
+		return err
 	}
 }
 
-// linked reports the first object an Agent links that cannot be read.
-func linked(ctx context.Context, c client.Client, a *v1alpha1.Agent) error {
+// linked returns the login of an Agent, or why what it links cannot be used.
+func linked(ctx context.Context, c client.Client, a *v1alpha1.Agent) (*v1alpha1.AgentLogin, error) {
 	var err error
 	check := func(name v1alpha1.ObjectName, o client.Object) {
 		if err == nil {
@@ -154,8 +167,21 @@ func linked(ctx context.Context, c client.Client, a *v1alpha1.Agent) error {
 	for _, name := range a.Spec.McpToolOverrideRefs {
 		check(name, &v1alpha1.AgentMcpServerToolOverride{})
 	}
+	var egresses []*v1alpha1.AgentHttpEgress
 	for _, name := range a.Spec.EgressRefs {
-		check(name, &v1alpha1.AgentHttpEgress{})
+		e := &v1alpha1.AgentHttpEgress{}
+		check(name, e)
+		egresses = append(egresses, e)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	auth := &v1alpha1.AgentAuth{}
+	if err = c.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: string(a.Spec.AuthRef)}, auth); err == nil {
+		err = render.ValidateAuth(auth)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authRef: %w", err)
+	}
+	return render.AgentLogin(a.Spec, auth, egresses)
 }

@@ -29,12 +29,12 @@ spec:
       - {port: "53", protocol: TCP}
       rules:
         dns:
-        - matchName: api.anthropic.com
         - matchName: github.com
+        - matchName: api.anthropic.com
         - matchName: aaso-mcp-gateway.aaso-system.svc.cluster.local
   - toFQDNs:
-    - matchName: api.anthropic.com
     - matchName: github.com
+    - matchName: api.anthropic.com
     toPorts:
     - ports:
       - {port: "443", protocol: TCP}

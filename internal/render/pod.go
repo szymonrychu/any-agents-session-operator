@@ -67,7 +67,22 @@ func reservedEnv(name string) bool {
 		slices.Contains(noProxy, name) || slices.Contains(caEnv, name) || slices.Contains(otherEnv, name)
 }
 
-func (in Input) env() []corev1.EnvVar {
+// routeEnv leads the agent through the sidecar, with plain values.
+func routeEnv() []corev1.EnvVar {
+	var out []corev1.EnvVar
+	add := func(value string, names []string) {
+		for _, n := range names {
+			out = append(out, corev1.EnvVar{Name: n, Value: value})
+		}
+	}
+	add("http://127.0.0.1:"+strconv.Itoa(tunnelPort), proxyEnv)
+	add("127.0.0.1,localhost", noProxy)
+	// Whatever uses the proxy sees certificates of this CA only.
+	add(dirCACert+"/ca.crt", caEnv)
+	return out
+}
+
+func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 	spec := in.Agent.Spec
 	var out []corev1.EnvVar
 	add := func(value string, names ...string) {
@@ -75,10 +90,9 @@ func (in Input) env() []corev1.EnvVar {
 			out = append(out, corev1.EnvVar{Name: n, Value: value})
 		}
 	}
-	add("http://127.0.0.1:"+strconv.Itoa(tunnelPort), proxyEnv...)
-	add("127.0.0.1,localhost", noProxy...)
-	// Whatever uses the proxy sees certificates of this CA only.
-	add(dirCACert+"/ca.crt", caEnv...)
+	for _, v := range routeEnv() {
+		add(literal(v.Value), v.Name)
+	}
 	add(wrapperclient.Protocol, "WRAPPER_PROTOCOL")
 	add(wrapperclient.RunID(string(in.Session.UID), in.Run), "WRAPPER_RUN_ID")
 	add(spec.IdleTimeout.Duration.String(), "WRAPPER_IDLE_TIMEOUT")
@@ -89,12 +103,17 @@ func (in Input) env() []corev1.EnvVar {
 		add(dirAgent+"/"+dirHooks, "WRAPPER_HOOK_DIR")
 	}
 	if spec.StopMessage != "" {
-		// The kubelet expands $(NAME) in values.
-		add(strings.ReplaceAll(spec.StopMessage, "$", "$$"), "WRAPPER_STOP_MESSAGE")
+		add(literal(spec.StopMessage), "WRAPPER_STOP_MESSAGE")
 	}
 	add((time.Duration(in.grace()) * time.Second).String(), "WRAPPER_STOP_GRACE")
+	for _, v := range login {
+		add(literal(v.Value), v.Name)
+	}
 	return append(out, spec.Envs...)
 }
+
+// literal keeps a value as written: the kubelet expands $(NAME) in values.
+func literal(value string) string { return strings.ReplaceAll(value, "$", "$$") }
 
 func (in Input) grace() int64 {
 	return ptr.Deref(in.Agent.Spec.TerminationGracePeriodSeconds, defaultGrace)
@@ -209,7 +228,7 @@ func (in Input) initContainers(proxyMounts []corev1.VolumeMount) []corev1.Contai
 	return out
 }
 
-func (in Input) job(egress egressSet) *batchv1.Job {
+func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 	own := in.Agent.Spec
 	name := RunName(in.Session.Name, in.Session.UID, in.Run)
 
@@ -308,7 +327,7 @@ func (in Input) job(egress egressSet) *batchv1.Job {
 						},
 						SecurityContext: in.agentSecurityContext(),
 						Resources:       resources,
-						Env:             in.env(),
+						Env:             in.env(loginVars),
 						VolumeMounts:    agentMounts,
 					}},
 					Volumes: volumes,

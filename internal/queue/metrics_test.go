@@ -33,7 +33,7 @@ func count(t *testing.T, q *Postgres, run metrics.Run, s metrics.RunState, all [
 	for n := from; n < to; n++ {
 		e := all[n]
 		e.Seq = uint64(n + 1)
-		samples = append(samples, metrics.Fold(&s, run, nil, e)...)
+		samples = append(samples, metrics.Fold(&s, run, nil, nil, e)...)
 	}
 	if err := q.CountEvents(t.Context(), run, int64(to), s, samples); err != nil {
 		t.Error(err)

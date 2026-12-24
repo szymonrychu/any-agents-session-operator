@@ -41,9 +41,17 @@ func clusterHost(r rule) (ClusterHost, error) {
 	return ClusterHost{Host: r.host, Port: r.port, Name: parts[0], Namespace: parts[1]}, nil
 }
 
-// ClusterHosts lists the destinations whose Services Run needs.
-func ClusterHosts(egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
-	set, err := compileEgress(egresses)
+// ClusterHosts lists the destinations whose Services Run needs; a may be nil.
+func ClusterHosts(a *v1alpha1.AgentAuth, egresses []*v1alpha1.AgentHttpEgress) ([]ClusterHost, error) {
+	var operator []rule
+	if a != nil {
+		r, _, err := login(a)
+		if err != nil {
+			return nil, err
+		}
+		operator = []rule{r}
+	}
+	set, err := compileEgress(egresses, operator...)
 	if err != nil {
 		return nil, err
 	}

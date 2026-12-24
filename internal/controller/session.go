@@ -830,6 +830,13 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 	if err := get(s.Spec.AgentRef, in.Agent); err != nil {
 		return in, err
 	}
+	// Without a reference render.Run says that one is required.
+	if ref := in.Agent.Spec.AuthRef; ref != "" {
+		in.Auth = &v1alpha1.AgentAuth{}
+		if err := get(ref, in.Auth); err != nil {
+			return in, err
+		}
+	}
 	for _, ref := range in.Agent.Spec.McpServerRefs {
 		o := &v1alpha1.AgentMcpServer{}
 		if err := get(ref.Name, o); err != nil {
@@ -844,7 +851,7 @@ func (r *SessionReconciler) input(ctx context.Context, s *v1alpha1.Session) (ren
 		}
 		in.Egresses = append(in.Egresses, o)
 	}
-	hosts, err := render.ClusterHosts(in.Egresses)
+	hosts, err := render.ClusterHosts(in.Auth, in.Egresses)
 	if err != nil {
 		return in, refusal{err}
 	}

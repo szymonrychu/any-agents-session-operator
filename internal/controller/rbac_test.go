@@ -15,7 +15,7 @@ import (
 )
 
 // The controller creates and deletes Secrets and never reads them: in a namespace shared with
-// others it would open every token there. The MCP gateway has to read them, so its roles may
+// others it would open every token there. The API has no right on them at all. The MCP gateway has to read them, so its roles may
 // only be bound to it.
 func TestTheControllerCannotReadSecrets(t *testing.T) {
 	chart := renderChart(t,
@@ -48,7 +48,7 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 					}
 				}
 			}
-			if !strings.HasSuffix(role.Kind, "Role") || strings.HasSuffix(role.Name, "-api") || strings.HasSuffix(role.Name, "-mcp-gateway") {
+			if !strings.HasSuffix(role.Kind, "Role") || strings.HasSuffix(role.Name, "-mcp-gateway") {
 				continue
 			}
 			checked++
@@ -57,6 +57,10 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 					continue
 				}
 				for _, verb := range rule.Verbs {
+					if strings.HasSuffix(role.Name, "-api") {
+						t.Errorf("%s %s/%s: %s on Secrets", role.Kind, role.Namespace, role.Name, verb)
+						continue
+					}
 					if slices.Contains([]string{"get", "list", "watch", "patch", "update", "*"}, verb) {
 						t.Errorf("%s %s/%s: %s on Secrets", role.Kind, role.Namespace, role.Name, verb)
 					}
@@ -64,8 +68,9 @@ func TestTheControllerCannotReadSecrets(t *testing.T) {
 			}
 		}
 	}
-	// Two namespaces, the services of a third, the leader election and the generated ones.
-	if checked < 6 {
+	// The controller and the API of two namespaces, the services of a third, the leader
+	// election and the two generated ones.
+	if checked < 8 {
 		t.Errorf("only %d roles checked", checked)
 	}
 }

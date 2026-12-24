@@ -41,6 +41,7 @@ type Service struct {
 type Input struct {
 	Session    *v1alpha1.Session
 	Agent      *v1alpha1.Agent
+	Auth       *v1alpha1.AgentAuth
 	MCPServers []*v1alpha1.AgentMcpServer
 	Egresses   []*v1alpha1.AgentHttpEgress
 	Run        int32
@@ -95,16 +96,23 @@ func Run(in Input) (Objects, error) {
 	if err := validateMounts(in); err != nil {
 		return out, fmt.Errorf("session %s: %w", in.Session.Name, err)
 	}
+	if _, err := AgentLogin(in.Agent.Spec, in.Auth, in.Egresses); err != nil {
+		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
+	}
+	loginRule, loginVars, err := login(in.Auth)
+	if err != nil {
+		return out, err
+	}
 	keySecret, gateway, err := in.gateway()
 	if err != nil {
 		return out, err
 	}
 	out.KeySecret = keySecret
-	egress, err := compileEgress(in.Egresses, gateway...)
+	egress, err := compileEgress(in.Egresses, append([]rule{loginRule}, gateway...)...)
 	if err != nil {
 		return out, err
 	}
-	settings, err := managedSettings(in.Agent.Spec.ClaudeSettings)
+	settings, err := managedSettings(in.Agent.Spec.ClaudeSettings, loginVars)
 	if err != nil {
 		return out, fmt.Errorf("agent %s: %w", in.Agent.Name, err)
 	}
@@ -141,7 +149,7 @@ func Run(in Input) (Objects, error) {
 		Data:       map[string][]byte{"ca.crt": certPEM, "ca.key": keyPEM},
 	}
 	out.PVCs = in.pvcs()
-	out.Job = in.job(egress)
+	out.Job = in.job(egress, loginVars)
 	return out, nil
 }
 

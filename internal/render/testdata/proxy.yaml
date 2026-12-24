@@ -25,24 +25,24 @@ data:
       - name: allowlist
         config:
           rules:
-            - {host: api.anthropic.com, methods: [CONNECT], ports: [443]}
-            - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443]}
             - {host: github.com, methods: [CONNECT], ports: [443]}
             # Smart HTTP only: the LFS batch endpoint would hand out credentials derived from ours.
             - {host: github.com, methods: [GET, POST], paths: ["/example/project.git/info/refs", "/example/project.git/git-upload-pack", "/example/project.git/git-receive-pack"], ports: [443]}
+            - {host: api.anthropic.com, methods: [CONNECT], ports: [443]}
+            - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443]}
             - {host: aaso-mcp-gateway.aaso-system.svc.cluster.local, methods: [CONNECT], ports: [8080]}
             - {host: aaso-mcp-gateway.aaso-system.svc.cluster.local, methods: [GET, POST, DELETE], paths: ["/v1/servers/docs"], ports: [8080]}
       - name: secrets
         config:
           secrets:
-            - source: {type: file, path: /creds/model/token}
-              inject: {header: Authorization, formatter: "Bearer {{ .Value }}"}
-              rules:
-                - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443], require_tls: true}
             - source: {type: file, path: /creds/git/basic}
               inject: {header: Authorization, formatter: "Basic {{ .Value }}"}
               rules:
                 - {host: github.com, methods: [GET, POST], paths: ["/example/project.git/info/refs", "/example/project.git/git-upload-pack", "/example/project.git/git-receive-pack"], ports: [443], require_tls: true}
+            - source: {type: file, path: /creds/model/token}
+              inject: {header: Authorization, formatter: "Bearer {{ .Value }}"}
+              rules:
+                - {host: api.anthropic.com, methods: [POST], paths: ["/v1/messages", "/v1/messages/*"], ports: [443], require_tls: true}
             # The gateway serves plain http inside the cluster, so require_tls cannot be set here.
             - source: {type: file, path: /creds/gateway/token}
               inject: {header: Authorization, formatter: "Bearer {{ .Value }}"}

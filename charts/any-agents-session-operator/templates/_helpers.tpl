@@ -86,24 +86,6 @@ the Secret to read, with "value" when the chart has to make it.
 {{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "mcp" $mcp "pull" $pull | toJson -}}
 {{- end -}}
 
-{{/* {"<namespace>": [{name, key, value?}]} of the SessionPool tokens. */}}
-{{- define "aaso.poolTokens" -}}
-{{- $out := dict -}}
-{{- $seen := dict -}}
-{{- range $i, $t := .Values.poolTokens -}}
-{{- $path := printf "poolTokens[%d]" $i -}}
-{{- if not (has $t.namespace $.Values.namespaces) }}{{ fail (printf "%s.namespace must be one of namespaces" $path) }}{{ end -}}
-{{- if and $t.value (not $t.name) }}{{ fail (printf "%s: a value needs name, the Secret to make" $path) }}{{ end -}}
-{{- if and $t.name (not $t.value) }}{{ fail (printf "%s: name goes with value; an existing Secret is secretFrom" $path) }}{{ end -}}
-{{- $ref := include "aaso.secretRef" (dict "path" $path "entry" $t "name" $t.name "key" "token") | fromJson -}}
-{{- $id := printf "%s/%s" $t.namespace $ref.name -}}
-{{- if hasKey $seen $id }}{{ fail (printf "%s: %s is listed twice" $path $id) }}{{ end -}}
-{{- $_ := set $seen $id true -}}
-{{- $_ := set $out $t.namespace (append (get $out $t.namespace | default list) $ref) -}}
-{{- end -}}
-{{- toJson $out -}}
-{{- end -}}
-
 {{/*
 The annotation that rolls the pods when a value they read only at start changes. Salted with a
 random string kept in a Secret, so that whoever reads pods cannot guess a value from the hash.

@@ -165,7 +165,9 @@ func newWorld(t *testing.T) *world {
 	must(t, k8s.Create(context.Background(), ns))
 	w := &world{t: t, ns: ns.Name, slots: &slots{}, saved: transcripts{}, pod: &pod{}}
 	w.restart(k8s)
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
+	w.create(&v1alpha1.AgentAuth{ObjectMeta: w.meta("auth"), Spec: v1alpha1.AgentAuthSpec{
+		Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	return w
 }
 
@@ -530,6 +532,7 @@ func TestDeletedSessionReleasesItsSlot(t *testing.T) {
 func TestASidecarWithPortsIsAccepted(t *testing.T) {
 	w := newWorld(t)
 	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("sidecar"), Spec: v1alpha1.AgentSpec{
+		AuthRef:           "auth",
 		Harness:           v1alpha1.Harness{Image: "img:1"},
 		SidecarContainers: []corev1.Container{{Name: "db", Image: "db:1", Ports: []corev1.ContainerPort{{ContainerPort: 5432}}}},
 		StartHooks:        []v1alpha1.Hook{{Name: "clone", Shell: "true"}},
@@ -594,9 +597,7 @@ func TestManager(t *testing.T) {
 		{Host: "x.example.com"},
 		{Host: "x.example.com", Action: v1alpha1.Deny, Paths: []v1alpha1.Path{"/a"}},
 	}}})
-	w.create(&v1alpha1.SessionPool{ObjectMeta: w.meta("p"), Spec: v1alpha1.SessionPoolSpec{
-		AgentRef: "a", MaxSessions: 1, AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "n", Key: "k"},
-	}})
+	w.create(&v1alpha1.SessionPool{ObjectMeta: w.meta("p"), Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}})
 	w.create(&v1alpha1.Session{ObjectMeta: w.meta("s"), Spec: v1alpha1.SessionSpec{AgentRef: "a", PoolRef: "p"}})
 	w.slots.grant("s-1")
 

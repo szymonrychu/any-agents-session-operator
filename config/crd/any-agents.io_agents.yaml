@@ -480,6 +480,10 @@ spec:
                 additionalProperties:
                   type: string
                 type: object
+              authRef:
+                maxLength: 253
+                minLength: 1
+                type: string
               backgroundMax:
                 default: 4h
                 type: string
@@ -3605,6 +3609,7 @@ spec:
                   type: object
                 type: array
             required:
+            - authRef
             - harness
             type: object
           status:
@@ -3648,6 +3653,24 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              login:
+                properties:
+                  header:
+                    type: string
+                  host:
+                    type: string
+                  paths:
+                    items:
+                      type: string
+                    type: array
+                  port:
+                    format: int32
+                    type: integer
+                required:
+                - host
+                - paths
+                - port
+                type: object
             type: object
         required:
         - spec

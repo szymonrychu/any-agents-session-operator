@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,8 +31,6 @@ const (
 	maxText = 256 << 10
 	// maxBody leaves room for the JSON escaping of maxText.
 	maxBody = 2 << 20
-	// secretTTL bounds how long a rotated pool token keeps working.
-	secretTTL = 30 * time.Second
 	// Each open event stream may hold a chunk of the archive.
 	maxStreams     = 32
 	maxPoolStreams = 16
@@ -49,9 +46,7 @@ type Wrapper interface {
 // Server serves the API. Zero durations take the defaults.
 type Server struct {
 	// Client reads Sessions and SessionPools, usually from a cache.
-	Client client.Client
-	// Secrets reads the pool tokens past any cache.
-	Secrets        client.Reader
+	Client         client.Client
 	Queue          queue.Queue
 	Archive        archive.Archive
 	Wrapper        Wrapper
@@ -63,18 +58,11 @@ type Server struct {
 	Heartbeat time.Duration // 15s
 	GapWait   time.Duration // wait for the archive to fill what a pod dropped (30s)
 	RunWait   time.Duration // wait for a run to be marked complete before it is given up (2m)
-	Now       func() time.Time
 
-	mu      sync.Mutex
-	secrets map[string]cached
+	mu sync.Mutex
 	// streams counts the open event streams, poolStreams those opened with a pool's token.
 	streams     int
 	poolStreams map[queue.PoolRef]int
-}
-
-type cached struct {
-	token string
-	at    time.Time
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -197,6 +185,12 @@ func equal(a, b string) bool {
 	return subtle.ConstantTimeCompare(x[:], y[:]) == 1 && a != ""
 }
 
+// opens tells whether token is the pool's; a pool without a hash is closed.
+func opens(p *v1alpha1.SessionPool, token string) bool {
+	hash := p.Status.TokenHash
+	return hash != "" && subtle.ConstantTimeCompare([]byte(hash), []byte(v1alpha1.HashToken(token))) == 1
+}
+
 func (s *Server) admin(token string) bool {
 	raw, err := os.ReadFile(s.AdminTokenFile)
 	if err != nil {
@@ -208,38 +202,6 @@ func (s *Server) admin(token string) bool {
 
 func (s *Server) served(namespace string) bool {
 	return len(s.Namespaces) == 0 || slices.Contains(s.Namespaces, namespace)
-}
-
-func (s *Server) poolToken(ctx context.Context, p *v1alpha1.SessionPool) (string, error) {
-	ref := p.Spec.AccessTokenSecretRef
-	id := p.Namespace + "/" + ref.Name + "/" + ref.Key
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
-	}
-	s.mu.Lock()
-	c, ok := s.secrets[id]
-	s.mu.Unlock()
-	if ok && now().Sub(c.at) < secretTTL {
-		return c.token, nil
-	}
-	secret := &corev1.Secret{}
-	err := s.Secrets.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: ref.Name}, secret)
-	if client.IgnoreNotFound(err) != nil {
-		return "", err
-	}
-	c = cached{token: strings.TrimSpace(string(secret.Data[ref.Key])), at: now()}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.secrets == nil {
-		s.secrets = map[string]cached{}
-	}
-	s.secrets[id] = c
-	return c.token, nil
-}
-
-func unreadable(p *v1alpha1.SessionPool, err error) {
-	slog.Error("pool token not readable", "namespace", p.Namespace, "pool", p.Name, "err", err)
 }
 
 // pool returns a served SessionPool.
@@ -263,12 +225,7 @@ func (s *Server) allow(ctx context.Context, token, namespace, pool string) error
 	if err != nil {
 		return err
 	}
-	want, err := s.poolToken(ctx, p)
-	if err != nil {
-		unreadable(p, err)
-		return errNotFound // as a pool that is not there
-	}
-	if !equal(want, token) {
+	if !opens(p, token) {
 		return errNotFound
 	}
 	return nil

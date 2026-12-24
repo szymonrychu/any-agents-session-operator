@@ -142,6 +142,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		registered,
 		sessions.SetupWithManager(mgr),
 		controller.SetupConditions(mgr, o.OperatorLabels),
+		(&controller.PoolTokens{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr),
 		setupCleanup(mgr, o),
 		mgr.Add(manager.RunnableFunc(d.run)),
 		mgr.Add(manager.RunnableFunc(f.run)),

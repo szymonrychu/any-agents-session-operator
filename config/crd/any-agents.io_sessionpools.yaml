@@ -43,21 +43,6 @@ spec:
             type: object
           spec:
             properties:
-              accessTokenSecretRef:
-                properties:
-                  key:
-                    maxLength: 253
-                    minLength: 1
-                    pattern: ^[-._a-zA-Z0-9]+$
-                    type: string
-                  name:
-                    maxLength: 253
-                    minLength: 1
-                    type: string
-                required:
-                - key
-                - name
-                type: object
               agentRef:
                 maxLength: 253
                 minLength: 1
@@ -119,7 +104,6 @@ spec:
                 default: 168h
                 type: string
             required:
-            - accessTokenSecretRef
             - agentRef
             - maxSessions
             type: object
@@ -170,6 +154,8 @@ spec:
               running:
                 format: int32
                 type: integer
+              tokenHash:
+                type: string
             required:
             - queued
             - running

@@ -11,11 +11,12 @@ This project is not made, endorsed or supported by Anthropic.
 
 | Kind | What it says |
 |---|---|
-| `Agent` | what a session pod looks like: image, resources, environment, containers, hooks, Claude settings; its MCP servers and egress |
+| `Agent` | what a session pod looks like: image, resources, environment, containers, hooks, Claude settings; its login, MCP servers and egress |
 | `AgentMcpServer` | an MCP server, its login and extra headers |
 | `AgentMcpServerToolOverride` | another name or description for one tool of a server |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
-| `SessionPool` | an Agent, mounts, a limit of running sessions and an access token |
+| `AgentAuth` | how Claude logs in: a subscription, an API key or your own endpoint |
+| `SessionPool` | an Agent, mounts and a limit of running sessions; the operator makes its access token |
 | `Session` | one conversation; the operator makes it from a prompt and runs it, again when needed |
 
 How a prompt travels:
@@ -31,8 +32,9 @@ How a prompt travels:
 ## Limits
 
 - It needs Cilium: the network boundary of a session is a `CiliumNetworkPolicy`.
-- Tokens an egress rule injects are not renewed. A token that expires stays expired until
-  someone updates its Secret. Only the logins of an `AgentMcpServer` with `oidc` are renewed.
+- Tokens an egress rule or an `AgentAuth` injects are not renewed. A token that expires stays
+  expired until someone updates its Secret. Only the logins of an `AgentMcpServer` with `oidc`
+  are renewed.
 - While the MCP gateway is down, sessions have no MCP tools.
 - The MCP gateway can read every Secret of the operator's namespaces, because Kubernetes rights
   cannot be limited to names that are not known in advance. The controller cannot.
@@ -87,20 +89,20 @@ $EDITOR helmfile.values.yaml
 
 kubectl create namespace sessions
 # Paste the output of `claude setup-token`, without a newline, then press Ctrl-D twice.
-kubectl -n sessions create secret generic claude-token --from-file=CLAUDE_CODE_OAUTH_TOKEN=/dev/stdin
+kubectl -n sessions create secret generic claude-login --from-file=token=/dev/stdin
 
-./scripts/make-secrets.sh --pool sessions/quickstart-pool-token   # writes secrets.yaml
+./scripts/make-secrets.sh                                         # writes secrets.yaml
 helmfile sync                                                     # or `apply`, with helm-diff
 kubectl -n sessions apply -f examples/quickstart.yaml
 ```
 
 The API group is `any-agents.io`; `kubectl get any-agents -n sessions` lists every object of it.
 
-Then ask something:
+Then ask something, with the token the operator made for the pool `quickstart`:
 
 ```sh
 kubectl -n any-agents-session-operator port-forward svc/aaso-any-agents-session-operator-api 8080 &
-auth() { printf 'Authorization: Bearer %s\n' "$(kubectl -n sessions get secret quickstart-pool-token -o jsonpath='{.data.token}' | base64 --decode)"; }
+auth() { printf 'Authorization: Bearer %s\n' "$(kubectl -n sessions get secret quickstart-token -o jsonpath='{.data.token}' | base64 --decode)"; }
 api=http://127.0.0.1:8080/v1
 
 curl -sS -H @<(auth) -d '{"id":"hello-1","namespace":"sessions","pool":"quickstart","text":"Say hello"}' $api/messages
@@ -115,8 +117,8 @@ copy a registry pull secret (`--pull-secret-from NAMESPACE/SECRET`). `helmfile s
 and `diff` need the file every time. Once installed you may delete it: Helm keeps the values
 in the release Secret in the cluster. To upgrade later, either
 
-- make it again (`make-secrets.sh` with the same flags), which gives new tokens to all
-  callers, or
+- make it again (`make-secrets.sh` with the same flags), which gives a new admin token and MCP
+  gateway key, or
 - keep the Secrets and name them with `secretFrom`. A Secret the release made is removed when
   its value is, unless it is told to stay first:
   `kubectl annotate secret NAME helm.sh/resource-policy=keep`. Then drop `secrets.yaml` from
@@ -127,44 +129,48 @@ in the release Secret in the cluster. To upgrade later, either
     secretFrom: {name: aaso-any-agents-session-operator-admin, value: token}
   mcpGatewayKey:
     secretFrom: {name: aaso-any-agents-session-operator-mcp-key, value: key}
-  poolTokens:
-    - namespace: sessions
-      secretFrom: {name: quickstart-pool-token, value: token}
   # only if you had one: {name: aaso-any-agents-session-operator-pull, value: .dockerconfigjson}
   ```
 
 Do not keep the output of `helmfile template`: it holds the Secrets.
 
-## Upgrading from 0.2.0
+### Pool tokens
+
+The operator makes the access token of each `SessionPool` and puts it into the Secret
+`<pool>-token` (key `token`) of the pool's namespace. The pool's status holds only its hash, and
+the API reads no Secret. The condition `TokenReady` says whether the pool is open.
+
+To replace a token, `kubectl -n sessions delete secret <pool>-token`. The operator makes a new
+one within a minute, and until then the old one may still work. Deleting the pool deletes the
+Secret.
+
+Do not put a Secret of your own in its place: the operator cannot see that, and the old token
+goes on working. A Secret of that name that was there before the pool keeps the pool closed
+until you delete it.
+
+## Upgrading from 0.3.0
 
 What changed:
 
-- `Agent`: `image` is `harness.image`, `env` is `envs` in the Pod form
-  (`valueFrom.secretKeyRef`), `scripts` are `startHooks`, `resumeHooks` and `stopHooks`, and the
-  fields of `pod` moved up into `spec` (`pod.resources` and `pod.securityContext` into
-  `harness`, `pod.podSecurityContext` to `securityContext`).
-- A stopping pod now types `stopMessage` to Claude. It has a default.
-- API: both ways to send are `POST /v1/messages`, `prompt` is `text`, the lane `regular` is
-  `next`, events are at `GET /v1/events?namespace=&session=`, and event types have dots
-  (`turn.completed`). The API no longer serves `/metrics`; see Metrics.
-- Chart: `networkPolicy.mcpGatewayMetricsFrom` is `networkPolicy.metricsFrom`.
-  `imagePullSecret` also reaches session pods, so with `secretFrom` the Secret must be in each
-  of `namespaces` too.
+- `Agent`: `authRef` names an `AgentAuth`, which replaces the placeholder variable and the
+  egress rule for the login. Some variables and Claude settings are now refused; see Login.
+- `SessionPool`: `accessTokenSecretRef` is gone, the operator makes the token.
+- Chart: `poolTokens` is gone, and the API has no right on Secrets.
 
 There is no conversion, so the order is:
 
-1. Stop senders.
-2. While 0.2.0 still runs, delete the `Session`s: its finalizers clear S3, volumes and rows.
-   Then delete the `SessionPool`s and `Agent`s.
-3. Upgrade the chart. It changes the CRDs, and the database is migrated at start.
-4. Apply the `Agent`s in the new form, with the `harness.image` of the same release, then the
-   pools.
-5. Move the clients to `POST /v1/messages` and `GET /v1/events`.
+1. Stop senders. While 0.3.0 still runs, delete the `Session`s, then the `SessionPool`s and
+   `Agent`s.
+2. Delete old pool token Secrets named `<pool>-token`: they would keep the new pools closed.
+3. Remove `poolTokens` from the values and upgrade the chart. It brings the CRDs.
+4. Apply the `AgentAuth`s, the `Agent`s in the new form with the `harness.image` of the same
+   release, then the pools.
+5. Give clients the new pool tokens.
 
-What is missed fails visibly: a leftover 0.2.0 `Agent` is not `Accepted`
-(`harness.image: required`), an image of another protocol fails the run, and a 0.2.0 pod that
-still runs is given up. After a failed upgrade go forward, not back: Helm would restore the old
-CRDs, but the database stays migrated. If 0.2.0 has to return, empty its database first.
+What is missed fails visibly: the chart refuses `poolTokens`, a leftover 0.3.0 `Agent` is not
+`Accepted` (`authRef: required`), and a pool with an old Secret of that name says so in
+`TokenReady`. After a failed upgrade go forward, not back: 0.3.0 needs its own CRDs and the old
+form of `Agent`s and pools.
 
 ## MCP servers
 
@@ -207,8 +213,8 @@ spec:
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
+  authRef: claude
   mcpToolOverrideRefs: [careful-close]
-  egressRefs: [anthropic]
 ```
 
 - **Tool lists.** Without `allowedTools` every tool is allowed, with an empty one none, and
@@ -238,6 +244,79 @@ pods need no admission there.
 Each session pod runs a wrapper that drives Claude Code and serves it to the operator over HTTP:
 [docs/wrapper.md](docs/wrapper.md). The API for clients is in [docs/api.md](docs/api.md).
 
+## Login
+
+Every `Agent` names an `AgentAuth` of its namespace in `authRef`, with exactly one of
+`subscription`, `apiKey` and `endpoint`:
+
+```yaml
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata: {name: claude}
+spec:
+  subscription:               # the token of `claude setup-token`
+    secretKeyRef: {name: claude-login, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata: {name: api-key}
+spec:
+  apiKey:                     # an Anthropic API key
+    secretKeyRef: {name: anthropic-key, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata: {name: own}
+spec:
+  endpoint:                   # your own server
+    url: http://llm.ai.svc:4000
+    header: Authorization     # default, sent as a bearer token; or x-api-key
+    secretKeyRef: {name: llm, key: token}   # optional
+    models:                   # optional
+      default: team/large
+      opus: team/large
+      sonnet: team/medium
+      haiku: team/small
+      subagent: team/medium
+```
+
+The operator makes the egress rule of the login: `POST` to `/v1/messages` and
+`/v1/messages/*` of `api.anthropic.com`, or of the endpoint under the path of its URL. No other
+path of the login host can be reached through the sidecar, and so with the credential, and an own
+`AgentHttpEgress` rule for its host and port is refused. The agent sees a placeholder, and the sidecar puts the value of the Secret in. An agent
+can still spend the credential through the allowed host. `status.login` of the `Agent` shows the
+rule. A missing Secret shows on the `Session` when it starts.
+
+An own endpoint:
+
+- It must speak the Anthropic Messages format. Anthropic does not support other models, and they
+  can break features of Claude Code.
+- Set all five models: Claude also uses the smaller ones, and an unset name asks your endpoint
+  for a Claude model. There is no field for the alias `fable`. `subagent` is a default that an
+  agent definition or Claude's own choice overrides. The suffix `[1m]` asks Claude Code for the
+  long context and is not sent.
+- Its host is a DNS name with a dot. A Service needs its namespace in `serviceNamespaces` or
+  `namespaces`, and its network policy must admit the session pods.
+- Over `http` the credential crosses the network unencrypted.
+- A private CA goes in with `proxy.envs` and `proxy.volumeMounts` of the `Agent`.
+- Without `secretKeyRef` nothing is put in, and the placeholder reaches the endpoint.
+
+The login comes only from the `AgentAuth`; a `.claude/settings.json` of a cloned project cannot
+change it. So these are refused in `envs` and in `claudeSettings.env`:
+
+- `ANTHROPIC_*`, except `ANTHROPIC_BETAS` and names ending in `_SUPPORTED_CAPABILITIES`
+- `CLAUDE_CODE_USE_*`, except `CLAUDE_CODE_USE_POWERSHELL_TOOL`
+- `CLAUDE_CODE_OAUTH_*`, `CLAUDE_CODE_SUBAGENT_MODEL*`, `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`,
+  `CLAUDE_CODE_EXTRA_BODY`
+
+The variables that lead the agent through the sidecar are refused there too: the proxy, no-proxy
+and CA variables of the operator. A cloned project can still change which model is asked, for
+example with `CLAUDE_CODE_EXTRA_BODY` or `availableModels`, but not the login.
+
+And these in `claudeSettings`: `apiKeyHelper`, `customHeadersHelper`, `policyHelper` and
+`forceLogin*`. With `endpoint.models` also `modelOverrides`, `availableModels` and
+`deniedModels`; with `models.default` also `model`.
+
 ## Agents
 
 An `Agent` describes its session pod with the names a Pod uses:
@@ -247,12 +326,13 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: builder}
 spec:
+  authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
     image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
-    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
+    - {name: GIT_AUTHOR_NAME, value: sessions}
   volumes: [{name: cache, emptyDir: {}}]
   volumeMounts: [{name: cache, mountPath: /cache}]
   proxy:                        # the sidecar: image, resources, securityContext, envs, volumeMounts
@@ -295,8 +375,8 @@ An Agent cannot change how its agent container is isolated. Its `annotations` mu
 `prometheus.io/`, `checksum/`, `cluster-autoscaler.kubernetes.io/` or `karpenter.sh/`
 (others select AppArmor and seccomp profiles, extra networks or injected sidecars), projected
 service account tokens are refused, and so are environment variables that override the proxy
-or the CA of the operator. An egress rule injects a credential over `http` only towards a
-Service of the cluster.
+or the CA of the operator. An `AgentHttpEgress` rule injects a credential over `http` only
+towards a Service of the cluster.
 
 ## Metrics
 
@@ -320,8 +400,8 @@ Prometheus scrape them.
 | `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
 | `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
 
-The pod reports what is counted, so the labels are bounded: `model` has at most 16 Claude models
-per agent, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and
+The pod reports what is counted, so the labels are bounded: `model` has at most 16 names per
+agent, Claude models and the own models of its `AgentAuth`, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and
 anything else is `other`.
 
 ## Operator start

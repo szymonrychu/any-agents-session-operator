@@ -957,7 +957,9 @@ func newWorld(t *testing.T) *world {
 			<-stopped
 		})
 	})
-	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}}})
+	w.create(&v1alpha1.AgentAuth{ObjectMeta: w.meta("auth"), Spec: v1alpha1.AgentAuthSpec{
+		Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}})
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("a"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	return w
 }
 
@@ -1017,7 +1019,7 @@ func (w *world) get(name string, o client.Object) error {
 
 func (w *world) pool(name string, maxSessions int32, change ...func(*v1alpha1.SessionPool)) queue.PoolRef {
 	p := &v1alpha1.SessionPool{ObjectMeta: w.meta(name), Spec: v1alpha1.SessionPoolSpec{
-		AgentRef: "a", MaxSessions: maxSessions, AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "n", Key: "k"},
+		AgentRef: "a", MaxSessions: maxSessions,
 	}}
 	for _, f := range change {
 		f(p)

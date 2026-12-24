@@ -209,12 +209,13 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 		map[string]any{"text": "did it"},
 	}}}})
 	check(t, err)
+	check(t, k8s.Create(ctx, &v1alpha1.AgentAuth{ObjectMeta: metav1.ObjectMeta{Name: "auth", Namespace: ns},
+		Spec: v1alpha1.AgentAuthSpec{Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: ns},
-		Spec: v1alpha1.AgentSpec{Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 8 * time.Second},
+		Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}, IdleTimeout: metav1.Duration{Duration: 8 * time.Second},
 			Envs: []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: string(scenario)}}}}))
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
-		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1,
-			AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: "pool-token", Key: "token"}}}))
+		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
 	item, _, err := store.Enqueue(ctx, queue.Event{Pool: queue.PoolRef{Namespace: ns, Name: "p"}, Prompt: "work", DedupID: "e1"})
 	check(t, err)
 	name := "session-" + item.ID.String()
