@@ -244,7 +244,7 @@ func TestSessionListFilters(t *testing.T) {
 	h.status("s-a", v1alpha1.PhaseRunning, 1, "192.0.2.1")
 	for _, s := range []*v1alpha1.Session{
 		{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "lab", Name: "s-c"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "lab", Name: "s-c", UID: "u-c"},
 			Spec:       v1alpha1.SessionSpec{AgentRef: "other", Labels: map[string]v1alpha1.LabelValue{"a": "b", "c": "d=e"}},
 		},
 		{
@@ -279,8 +279,8 @@ func TestSessionListFilters(t *testing.T) {
 	listed := h.want(200, adminToken, "GET", "/v1/sessions?namespace=lab", nil)["sessions"].([]any)[0].(map[string]any)
 	single := h.want(200, adminToken, "GET", "/v1/sessions/lab/s-c", nil)
 	for _, v := range []map[string]any{listed, single} {
-		if v["agent"] != "other" || !reflect.DeepEqual(v["labels"], map[string]any{"a": "b", "c": "d=e"}) {
-			t.Errorf("agent and labels: %v", v)
+		if v["uid"] != "u-c" || v["agent"] != "other" || !reflect.DeepEqual(v["labels"], map[string]any{"a": "b", "c": "d=e"}) {
+			t.Errorf("uid, agent and labels: %v", v)
 		}
 	}
 	for _, query := range []string{"ns=team", "ns=team&namespace=team", "label=x", "label=a=b&label=a=c", "label=a=50%"} {

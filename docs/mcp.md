@@ -32,6 +32,9 @@ The first eight only read and are marked read-only; the other seven change somet
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool.
 
+`session_list` and `session_get` give the `uid` of a Session: `history_get` with it and a `run`
+(runs count from 1) reads that run, which is there after it ended.
+
 ## Answers and pages
 
 An answer is one text block with the JSON the API gives. A list adds `next`: pass it as `after`
