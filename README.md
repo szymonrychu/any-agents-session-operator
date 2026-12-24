@@ -25,7 +25,7 @@ How a prompt travels:
 
 1. A client posts `{id, namespace, pool, text}` to `/v1/messages` of the API, or a `Webhook` or a
    `Schedule` makes the prompt. It is queued in PostgreSQL; the same `id` is taken once.
-2. When the pool and the operator have a free slot, the operator creates a `Session` and for it a
+2. When the pool has a free slot, the operator creates a `Session` and for it a
    Job: the pod holds the wrapper with Claude Code, the proxy sidecar and its own network policy.
 3. The wrapper types the prompt into Claude Code. The client follows the events through the API.
 4. The transcript is saved to S3 while the session runs. A run that is cut, for example by a lost
@@ -207,6 +207,25 @@ The limit on running Sessions overall is gone, with the chart value `controller.
 the flag `--max-sessions`. Take the flag out of `controller.extraArgs`: the controller does not
 start with it. Each pool now runs up to its own `maxSessions`, and all pools together have no
 limit, so check the [memory](#memory) of the controller.
+
+## Memory
+
+| Part | Memory | Default limit | Set with |
+|---|---|---|---|
+| controller | 128 MiB + 16 MiB per running session: 10 sessions `288Mi`, 25 `528Mi`, 50 `928Mi`, 100 `1728Mi` | `512Mi`, 24 sessions | `controller.resources.limits.memory` |
+| API, each copy | does not grow with running sessions: 20 MiB idle. Grows with Session objects (30 MiB with 2000), refused requests in a flood (60 MiB), open event streams (at most 32) and request bodies | `1Gi` | `api.resources.limits.memory` and `api.goMemLimit` |
+| MCP gateway, each copy | does not grow with running sessions: 25 MiB idle, 30 MiB with 2000 Session objects. Grows with the messages it works on, up to 352 MiB | `1Gi` | `mcpGateway.resources.limits.memory` |
+| session pod, agent container | what Claude Code and its tools need | `4Gi` (request `1Gi`) | `spec.harness.resources` of the `Agent` |
+| session pod, proxy container | the sidecar with the tokens | `256Mi` (request `96Mi`) | `spec.proxy.resources` of the `Agent` |
+
+- The figure of the controller is for the time when object storage fails: every session then
+  holds its unarchived events. While it works, 50 sessions took under 100 MiB. It was measured
+  with up to 50 sessions; 100 is the same sum, not a measurement.
+- `GOMEMLIMIT` of the controller and the gateway follows their limit by itself. That of the API
+  does not: raise `api.goMemLimit` with its limit.
+- The controller spools transcripts in `controller.tmpSizeLimit`: it has to fit the running
+  sessions times the size of their transcripts.
+- `resources` of an `Agent` replaces the default requests and limits as a whole.
 
 ## MCP servers
 
