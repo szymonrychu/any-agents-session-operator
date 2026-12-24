@@ -2,6 +2,7 @@
 go = "1.27.4"
 golangci-lint = "2.15.0"
 gitleaks = "8.30.1"
+pre-commit = "4.7.0"
 helm = "4.2.4"
 
 [env]
@@ -9,10 +10,15 @@ CGO_ENABLED = "0"
 
 [tasks.install]
 description = "Download Go module dependencies"
-run = "go mod download"
+run = ["go mod download", "pre-commit install --allow-missing-config"]
+
+[tasks.secrets]
+description = "Search the git history for secrets"
+run = "gitleaks git --redact --no-banner"
 
 [tasks.test]
 description = "Run all tests; the controller ones need setup-envtest"
+depends = ["secrets"]
 run = 'KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)" go test ./...'
 
 [tasks."test:race"]
