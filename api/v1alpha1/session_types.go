@@ -91,8 +91,6 @@ type SessionStatus struct {
 	ObservedGeneration int64              `json:"observedGeneration,omitempty"`
 	// StartFailures counts the runs in a row that ended before claude was ready.
 	StartFailures int32 `json:"startFailures,omitempty"`
-	// FailedAgentGeneration is the generation of the Agent the last of them used.
-	FailedAgentGeneration int64 `json:"failedAgentGeneration,omitempty"`
 	// Restarts counts the times in a row the operator continued the Session after a crash.
 	Restarts int32 `json:"restarts,omitempty"`
 }
@@ -128,8 +126,6 @@ type SessionPoolSpec struct {
 	Mounts []Mount `json:"mounts,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	MaxSessions int32 `json:"maxSessions"`
-	// +kubebuilder:default="168h"
-	TTLAfterLastActivity metav1.Duration `json:"ttlAfterLastActivity,omitempty"`
 	// HistoryHours is how long a finished run stays readable; 0: no history.
 	// A pointer: a 0 written by a Go client would turn into the default otherwise.
 	// +kubebuilder:default=72

@@ -39,8 +39,10 @@ func (q *Postgres) Bind(ctx context.Context, s SessionRef, run int32) (bool, err
 		return false, err
 	}
 	// The entry of what started the Session learns its first run.
-	_, err = q.db.Exec(ctx, `UPDATE triggers t SET session_uid = s.uid, run = $3 FROM sessions s
-		WHERE s.ns = $1 AND s.name = $2 AND t.id = s.log AND t.run = 0`, s.Namespace, s.Name, run)
+	// Only of the newest row: one of the name that was removed before it ran has no run.
+	_, err = q.db.Exec(ctx, `UPDATE triggers t SET session_uid = s.uid, run = $3 FROM
+		(SELECT uid, log FROM sessions WHERE ns = $1 AND name = $2`+lastFirst+`) s
+		WHERE t.id = s.log AND t.run = 0`, s.Namespace, s.Name, run)
 	return true, err
 }
 
@@ -69,21 +71,6 @@ func (q *Postgres) PendingSessions(ctx context.Context) ([]SessionRef, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[SessionRef])
 }
 
-// Resumes reports whether the session has pending messages that start it again. When its last
-// run could not start, or what it waited for was removed, they must be newer than that: all
-// times are the database's.
-func (q *Postgres) Resumes(ctx context.Context, s SessionRef, startFailed bool) (bool, error) {
-	var out bool
-	err := q.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM messages
-		WHERE session_ns = $1 AND session_name = $2 AND state = 'pending' AND created_at > coalesce((
-			SELECT finished_at FROM (
-				SELECT state, finished_at FROM items
-				WHERE session_ns = $1 AND session_name = $2 AND state IN ('done', 'removed')
-				ORDER BY finished_at DESC LIMIT 1) last
-			WHERE $3 OR state = 'removed'), '-infinity'))`, s.Namespace, s.Name, startFailed).Scan(&out)
-	return out, err
-}
-
 // Reject takes a message the wrapper will never accept out of the way, with the reason.
 func (q *Postgres) Reject(ctx context.Context, messageID uuid.UUID, reason string) error {
 	_, err := q.db.Exec(ctx, `WITH m AS (UPDATE messages SET state = 'delivered', reason = $2
@@ -102,15 +89,6 @@ func (q *Postgres) Drop(ctx context.Context, itemID uuid.UUID, reason string) er
 		}
 		return endItem(ctx, tx, itemID, reason)
 	})
-}
-
-// Removed reports whether the last thing the session waited for was removed from the queue.
-func (q *Postgres) Removed(ctx context.Context, s SessionRef) (bool, error) {
-	var out bool
-	err := q.db.QueryRow(ctx, `SELECT coalesce((SELECT state = 'removed' FROM items
-		WHERE session_ns = $1 AND session_name = $2 AND state IN ('done', 'removed')
-		ORDER BY finished_at DESC LIMIT 1), false)`, s.Namespace, s.Name).Scan(&out)
-	return out, err
 }
 
 // Sending records that a message is about to go to run, or with run 0 that it did not arrive.

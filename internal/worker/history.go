@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
@@ -22,7 +23,7 @@ const promptPreview = 200
 
 // Record puts a run that ended into the history, once: repeated, the first row stays.
 func (f *follower) Record(ctx context.Context, s *v1alpha1.Session, reason string) error {
-	hours, err := f.historyHours(ctx, s)
+	hours, err := historyHours(ctx, f.reader, f.DefaultHistoryHours, s)
 	if err != nil || hours == 0 {
 		return err
 	}
@@ -35,17 +36,18 @@ func (f *follower) Record(ctx context.Context, s *v1alpha1.Session, reason strin
 	return f.Queue.RecordRun(ctx, queue.Run{
 		UID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Run: s.Status.Run,
 		Agent: string(s.Spec.AgentRef), Pool: string(s.Spec.PoolRef),
-		Labels: labels, Prompt: prompt, Reason: reason,
+		Labels: labels, Prompt: prompt, Reason: reason, Message: s.Status.Message,
 	}, hours)
 }
 
-// historyHours is how long a run of s that ends now stays readable, 0 for no history.
-func (f *follower) historyHours(ctx context.Context, s *v1alpha1.Session) (int32, error) {
+// historyHours is how long what s does now stays readable, 0 for no history; def is that of a
+// Session without a pool.
+func historyHours(ctx context.Context, reader client.Reader, def int32, s *v1alpha1.Session) (int32, error) {
 	if s.Spec.PoolRef == "" {
-		return f.DefaultHistoryHours, nil
+		return def, nil
 	}
 	var pool v1alpha1.SessionPool
-	err := f.reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}, &pool)
+	err := reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}, &pool)
 	switch {
 	// Its 0 may have been what keeps the prompts from readers: deleting it must not undo that.
 	case apierrors.IsNotFound(err):
@@ -64,6 +66,9 @@ func (c *cleaner) sweep(ctx context.Context) error {
 	for {
 		if err := c.eraseDue(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("erasing the history failed", "err", err)
+		}
+		if err := c.Queue.EraseTriggers(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("erasing the trigger log failed", "err", err)
 		}
 		select {
 		case <-ctx.Done():

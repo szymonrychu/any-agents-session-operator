@@ -104,29 +104,3 @@ func TestRequeueReturnsADroppedMessage(t *testing.T) {
 		t.Fatalf("%d unread", n)
 	}
 }
-
-// After a run that never started, or a removed resume, only a newer message starts another.
-// The queue compares its own times, not the operator's.
-func TestWhatResumesASession(t *testing.T) {
-	q, _ := newQueue(t)
-	ctx := t.Context()
-	s := SessionRef{"ns", "s"}
-	resumes := func(startFailed, want bool) {
-		t.Helper()
-		if got := must(q.Resumes(ctx, s, startFailed))(t); got != want {
-			t.Fatalf("resumes(startFailed=%v) = %v", startFailed, got)
-		}
-	}
-	object(t, q, s, PoolRef{})
-	resumes(false, false) // no message
-	send(t, q, s, "1", "early")
-	claimed := must(q.Claim(ctx, wide))(t)
-	check(t, q.Release(ctx, claimed.ID, true))
-	resumes(true, false)
-	resumes(false, true)
-	send(t, q, s, "2", "late")
-	resumes(true, true)
-	resume := must(q.EnqueueResume(ctx, s, PoolRef{}, must(q.Finished(ctx, s))(t)))(t)
-	check(t, q.Remove(ctx, resume.ID))
-	resumes(false, false)
-}

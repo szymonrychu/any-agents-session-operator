@@ -4,24 +4,27 @@ import (
 	"context"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
 
-// decided runs then once, right after it said that a resume is due.
+// decided runs then once, between the decision that a resume is due and the insert.
 type decided struct {
 	worker.Queue
 	then func()
 }
 
-func (q *decided) Resumes(ctx context.Context, s queue.SessionRef, startFailed bool) (bool, error) {
-	due, err := q.Queue.Resumes(ctx, s, startFailed)
+func (q *decided) Session(ctx context.Context, s queue.SessionRef) (queue.Session, error) {
+	row, err := q.Queue.Session(ctx, s)
 	if q.then != nil {
 		q.then()
 		q.then = nil
 	}
-	return due, err
+	return row, err
 }
 
 // The open resume goes away between the decision that one is due and the insert.
@@ -33,7 +36,11 @@ func TestAResumeDecidedBeforeTheOpenOneEndedIsNotQueued(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			ctx := t.Context()
-			s := &v1alpha1.Session{ObjectMeta: w.meta("hand")}
+			// A cut run whose pause is over.
+			s := &v1alpha1.Session{ObjectMeta: w.meta("hand"), Status: v1alpha1.SessionStatus{
+				Phase:      v1alpha1.PhaseFailed,
+				Conditions: []metav1.Condition{{Type: controller.ConditionInterrupted, Status: metav1.ConditionTrue}},
+			}}
 			q := &decided{Queue: w.queue}
 			resume := func() []queue.Item {
 				must(t, worker.Resume(ctx, worker.Options{Queue: q}, s))
@@ -42,7 +49,6 @@ func TestAResumeDecidedBeforeTheOpenOneEndedIsNotQueued(t *testing.T) {
 				return items
 			}
 			w.row(s)
-			w.send("hand", "m1", "first")
 			open := resume()
 			if len(open) != 1 {
 				t.Fatalf("queued %+v", open)

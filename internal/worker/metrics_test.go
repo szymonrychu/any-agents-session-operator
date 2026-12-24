@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
@@ -73,7 +72,7 @@ func TestACrashBetweenStoreAndCount(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			w.cluster.idle = time.Hour
+			w.idle(0)
 			var fail atomic.Bool
 			w.options = func(o *worker.Options) { o.Queue = miscount{o.Queue, &fail} }
 			stop := w.operate()
@@ -119,7 +118,7 @@ func TestACrashBetweenStoreAndCount(t *testing.T) {
 // A run past its limit keeps no more of what the agent writes, but counts it.
 func TestDroppedEventsAreStillCounted(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.archive.past = 2 << 30
 	w.operate()
 	s, p := w.running("p")
@@ -135,7 +134,7 @@ func TestDroppedEventsAreStillCounted(t *testing.T) {
 
 func TestOwnModelNamesAreCounted(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	var auth v1alpha1.AgentAuth
 	must(t, w.get("auth", &auth))
 	auth.Spec = v1alpha1.AgentAuthSpec{Endpoint: &v1alpha1.AuthEndpoint{
@@ -179,7 +178,7 @@ func TestARunIsFollowedWithoutItsCounts(t *testing.T) {
 
 func followedWithoutItsCounts(t *testing.T, hangs bool) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	var fail atomic.Bool
 	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, hangs} }
 	stop := w.operate()
@@ -213,7 +212,7 @@ func followedWithoutItsCounts(t *testing.T, hangs bool) {
 
 func TestARunningSessionIsCountedAgain(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	var fail atomic.Bool
 	w.options = func(o *worker.Options) { o.Queue = uncounted{o.Queue, &fail, false} }
 	stop := w.operate()
@@ -248,7 +247,7 @@ func (b batches) CountEvents(ctx context.Context, run metrics.Run, upTo int64, s
 
 func TestManySamplesAreCountedInParts(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	var fail atomic.Bool
 	var calls, most atomic.Int64
 	w.options = func(o *worker.Options) {

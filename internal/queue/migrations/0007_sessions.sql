@@ -33,6 +33,12 @@ CREATE TABLE pool_ids (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (ns, pool, id)
 );
+-- A deleted row cascades: without these each delete reads the whole table.
+CREATE INDEX items_session_fk ON items (session);
+CREATE INDEX messages_session_fk ON messages (session);
+CREATE INDEX pool_ids_session_fk ON pool_ids (session);
+CREATE INDEX pool_ids_item_fk ON pool_ids (item);
+CREATE INDEX pool_ids_message_fk ON pool_ids (message);
 
 CREATE TABLE triggers (
     id uuid PRIMARY KEY,

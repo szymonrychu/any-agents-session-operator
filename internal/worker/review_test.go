@@ -50,7 +50,7 @@ func (w *world) typed(session string, run int32) {
 // Cut runs use up no delivery attempt: the message arrives however often they happen.
 func TestAMessageSurvivesMoreCutsThanClaudeMayDropIt(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) { o.ContinueBackoff = 50 * time.Millisecond }
 	var agent v1alpha1.Agent
 	must(t, w.get("a", &agent))
@@ -76,7 +76,7 @@ func TestAMessageSurvivesMoreCutsThanClaudeMayDropIt(t *testing.T) {
 // What claude records on its way out is not given to the resumed run again.
 func TestAMessageRecordedWhileStoppingRunsOnce(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) { o.ContinueBackoff, o.Poll = 50*time.Millisecond, 20*time.Second }
 	s := name(w.enqueue(w.pool("p", 1), "slow task"))
 	w.operate()
@@ -111,7 +111,7 @@ func (f *flaky) Requeue(ctx context.Context, id uuid.UUID, n int) error {
 
 func TestAnEventTheQueueDidNotTakeIsReplayed(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	w.options = func(o *worker.Options) {
 		f := &flaky{Queue: o.Queue}
 		f.fails.Store(1)
@@ -131,20 +131,22 @@ func TestAnEventTheQueueDidNotTakeIsReplayed(t *testing.T) {
 	w.clean()
 }
 
-// A pod that breaks the protocol is not tried again for what was already waiting.
-func TestAViolationWaitsForANewMessage(t *testing.T) {
+// A pod that breaks the protocol ends its Session: nothing that waited is tried again.
+func TestAViolationEndsTheSession(t *testing.T) {
 	w := newWorld(t)
-	w.cluster.idle = time.Hour
+	w.idle(0)
 	s := name(w.enqueue(w.pool("p", 1), "slow task"))
 	w.operate()
 	w.typed(s, 1)
 	w.pod(s).violate()
-	w.eventually("given up", func() bool { return w.session(s).Phase == v1alpha1.PhaseFailed })
+	w.eventually("given up", func() bool { return w.over(s) })
 	time.Sleep(time.Second)
-	if got := w.session(s); got.Run != 1 || got.Unread != 1 || !strings.Contains(got.Message, "protocol violation") {
+	if got := w.runsOf(s); len(got) != 1 || !strings.Contains(got[0].Message, "protocol violation") {
 		t.Fatalf("%+v", got)
 	}
-	w.send(s, "m", "try again")
-	// The one that waited goes first; the new one follows once claude has recorded it.
-	w.eventually("the next run", func() bool { return w.session(s).Run == 2 && slices.Equal(w.given(s), []string{"slow task"}) })
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: s}, "m", "try again",
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("a message: %v", err)
+	}
 }
