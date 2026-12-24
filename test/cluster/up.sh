@@ -11,6 +11,8 @@
 # that released chart and its images; without it the images are built from this working tree and
 # loaded into the nodes. EXTRA_VALUES is a further values file for the chart.
 export KUBECONFIG=/dev/null # every cluster access below names the kubeconfig of the kind cluster
+# A file of BASH_ENV could set another one for the scripts started from here.
+unset BASH_ENV
 set -euo pipefail
 
 CLUSTER_NAME=${CLUSTER_NAME:-aaso}
