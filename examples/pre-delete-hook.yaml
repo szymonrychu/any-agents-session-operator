@@ -1,0 +1,72 @@
+# For the templates/ of the chart that holds the Agents and pools, see docs/references.md. A pool
+# and what its Sessions use cannot be deleted while a Session lives: before Helm removes that
+# chart, this Job stops the pools from starting Sessions and ends those that live. The image needs
+# sh and kubectl. The arguments of the Job are the pools.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: end-sessions
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: end-sessions
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [any-agents.io]
+    resources: [sessions, sessionpools]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: end-sessions
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "2"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: end-sessions}
+# As a template of a chart: namespace: "{{ .Release.Namespace }}".
+subjects: [{kind: ServiceAccount, name: end-sessions, namespace: sessions}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: end-sessions
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "3"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  template:
+    spec:
+      serviceAccountName: end-sessions
+      restartPolicy: Never
+      containers:
+        - name: end-sessions
+          image: docker.io/alpine/k8s:1.34.1
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              sessions=
+              for pool in "$@"; do
+                # Without its Agent the pool starts nothing new.
+                kubectl patch sessionpool "$pool" --type=merge -p '{"spec":{"agentRef":"uninstalled"}}'
+                kubectl wait --for=condition=Accepted=false "sessionpool/$pool" --timeout=60s
+                sessions="$sessions $(kubectl get sessions -o jsonpath="{range .items[?(@.spec.poolRef==\"$pool\")]}session/{.metadata.name} {end}")"
+              done
+              for s in $sessions; do
+                kubectl patch "$s" --type=merge -p '{"spec":{"stop":true}}' || true # it may have ended just now
+              done
+              for s in $sessions; do kubectl wait --for=delete "$s" --timeout=10m; done
+            - sh
+          args: [quickstart]
