@@ -44,7 +44,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: operator controller|api|mcp-gateway [flags]")
+		return errors.New("usage: operator controller|api|mcp-gateway|webhook [flags]")
 	}
 	switch args[0] {
 	case "controller":
@@ -53,6 +53,8 @@ func run(args []string) error {
 		return runAPI(args[1:])
 	case "mcp-gateway":
 		return runGateway(args[1:])
+	case "webhook":
+		return runWebhook(args[1:])
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
