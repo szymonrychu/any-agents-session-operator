@@ -38,7 +38,8 @@ Session is not idle while a turn, a message or background work runs. A changed v
   (`--dedup-retention`). For the target `pool` an id counts once per pool. For the target
   `session` it belongs to that Session object: a new one of the same name starts afresh.
 - When a person stops or deletes a Session, or it fails for good, messages that still wait are
-  closed. The trigger log shows them as `failed`, `session_ended`.
+  closed. The trigger log shows them as `failed`, `session_ended`. What started a Session that
+  never had a run shows `failed` with the reason of the end.
 - A `Session` made with `kubectl` takes messages once the operator has seen it, usually within a
   second. Until then they get 404.
 
@@ -49,7 +50,8 @@ and queue entries.
 
 - Only the history stays, for its `historyHours`. Stopping does not erase it, deleting by hand
   does.
-- An open event stream gets everything up to `run.complete`.
+- An open event stream gets everything up to `run.complete`. Deleting a `Session` during a run is
+  the exception: the stream ends at once with what was saved by then, without `run.complete`.
 - A Session removed from the queue, or stopped before its first try, has no run. The trigger log
   shows why.
 - With `historyHours: 0` nothing stays. The reason is then only in the operator's log and the
@@ -100,7 +102,10 @@ The log has one entry per event, also for those that started nothing.
 | `bad_text` | The prompt is empty or has a NUL character. |
 | `template` | A prompt template cannot be filled with this event. |
 | `dropped` | Claude gave the message up three times. |
-| `removed` | Removed from the queue. |
+| `interrupted` | An interrupt took the message before Claude recorded it. |
+| `bad_message`, `bad_json`, `body_too_large`, `blocked_command` | The pod refused the message. |
+| `removed` | Removed from the queue, or the Session was deleted before its first run. |
+| `stopped`, `failed` | The Session was stopped, or failed for good, before its first run. |
 | `pool_deleted`, `namespace_not_watched`, `invalid_session` | The operator removed it from the queue. |
 | `session_ended` | The Session ended before the message ran. |
 
@@ -278,8 +283,8 @@ Past runs, the missed ones too, are in the [trigger log](#the-trigger-log): `tri
 ### Missed runs
 
 A run is missed when the operator was down at its time (more than 1 minute late), or when a new
-Session is needed and the pool has no free slot. A pool where something else waits has no free
-slot, and an idle Session still holds its slot.
+Session is needed and the pool has no free slot. Every Session that waits in the pool takes one
+of the free slots, and an idle Session still holds its slot.
 
 - `queueMissed: false`: the run is dropped. The log shows `missed`, with `operator_down` or
   `no_slot`.
