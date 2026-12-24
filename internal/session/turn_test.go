@@ -139,6 +139,18 @@ func TestInterruptSendsSecondEscWithoutTranscriptLine(t *testing.T) {
 	}
 }
 
+func TestFatalPatternAcrossChunksFailsTurn(t *testing.T) {
+	h := newHarness(t, scenario("", turnOf("boom", false, 0,
+		`{"print": "API Er"}`, `{"sleep": 0.05}`, `{"print": "ror\u001b[1C: 4"}`, `{"sleep": 0.05}`, `{"print": "01"}`, `{"sleep": 0.3}`)))
+	h.start()
+	h.submit("boom now")
+	ev := h.wait("failed", ofType(events.TurnFailed))
+	if ev.Reason != "API Error: 401" {
+		t.Fatalf("event = %+v", ev)
+	}
+	h.waitState(StateReady)
+}
+
 func TestClaudeExitDuringTurnFailsItAndRelaunchesWithResume(t *testing.T) {
 	h := newHarness(t, scenario("", turnOf("crash", false, 0, `{"text": "about to die"}`, `{"exit": 3}`)))
 	h.start()

@@ -5,7 +5,6 @@ package worker_test
 import (
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,22 +35,4 @@ func TestTheLogQuotesNoStatusMessage(t *testing.T) {
 	if !strings.Contains(line, "NeverReady") || strings.Contains(line, "absent") {
 		t.Errorf("%s", line)
 	}
-}
-
-// syncBuffer takes the log lines of every test that runs meanwhile.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
 }

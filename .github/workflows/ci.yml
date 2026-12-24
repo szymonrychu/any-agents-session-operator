@@ -73,6 +73,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - *gocache
+      # With the exact version in the folder, setup-envtest asks GitHub for nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/kubebuilder-envtest
+          key: envtest-1.37.0-${{ runner.arch }}
       - name: Tests with the race detector, no test may skip
         env:
           PART: ${{ matrix.part }}
@@ -86,7 +91,7 @@ jobs:
           services) pkgs="./internal/api/ ./internal/archive/ ./internal/queue/" ;;
           rest) pkgs=$(go list ./... | grep -vE '/internal/(controller|worker|api|archive|queue)$') ;;
           esac
-          KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.x -p path)"
+          KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.0 -p path)"
           export KUBEBUILDER_ASSETS
           # shellcheck disable=SC2086
           go test -race -count=1 -json $pkgs | tee "$RUNNER_TEMP/test.json" |

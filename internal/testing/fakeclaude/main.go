@@ -31,7 +31,7 @@
 // Steps (first turn whose regex matches the prompt runs; default: reply "echo: <prompt>"):
 //
 //	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
-//	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"exit": code}
+//	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"call": name, "input": {...}}  tools/call of the MCP server "session" of --mcp-config
 //	{"await_input": true}  holds the turn until a message was typed into it
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
@@ -92,6 +92,7 @@ type step struct {
 	AfterStop float64  `json:"after_stop"`
 	Thinking  *string  `json:"thinking"`
 	Sleep     *float64 `json:"sleep"`
+	Print     *string  `json:"print"`
 	Exit      *int     `json:"exit"`
 	APIError  *string  `json:"api_error"` // the turn ends with StopFailure, not Stop
 	// Background makes a tool step a background task running for that many seconds. It is listed
@@ -850,6 +851,8 @@ steps:
 			f.deaf.Store(true)
 		case s.Exit != nil:
 			os.Exit(*s.Exit)
+		case s.Print != nil:
+			f.emit(*s.Print)
 		case s.APIError != nil:
 			f.assistantLine(map[string]any{"type": "text", "text": *s.APIError})
 			f.hook("StopFailure", map[string]any{"error": "unknown", "last_assistant_message": *s.APIError})
