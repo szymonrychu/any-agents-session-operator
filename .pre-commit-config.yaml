@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks
+        language: system
+        entry: mise exec -- gitleaks git --pre-commit --staged --redact --no-banner
+        pass_filenames: false
+        always_run: true
