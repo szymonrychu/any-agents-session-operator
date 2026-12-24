@@ -98,7 +98,15 @@ func (q *Postgres) GetTrigger(ctx context.Context, id uuid.UUID) (TriggerEntry, 
 	return e, nil
 }
 
+// EraseTriggers also removes the chat messages whose time is over.
 func (q *Postgres) EraseTriggers(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, `DELETE FROM triggers WHERE erase_at <= now()`)
-	return err
+	for _, sql := range []string{
+		`DELETE FROM triggers WHERE erase_at <= now()`,
+		`DELETE FROM chat_messages WHERE erase_at <= now()`,
+	} {
+		if _, err := q.db.Exec(ctx, sql); err != nil {
+			return err
+		}
+	}
+	return nil
 }
