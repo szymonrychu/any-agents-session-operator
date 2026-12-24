@@ -96,6 +96,9 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 	if spec.GVisor.Enabled && ptr.Deref(spec.RuntimeClassName, "") != "" {
 		return errors.New("gVisor.enabled: not together with runtimeClassName")
 	}
+	if c := spec.SecurityContext; spec.GVisor.Enabled && c != nil && len(c.SupplementalGroups) > 0 {
+		return errors.New("securityContext.supplementalGroups: not together with gVisor, only one group exists inside")
+	}
 	var volumes []string
 	for i, v := range spec.Volumes {
 		if v.HostPath != nil {

@@ -445,6 +445,9 @@ func TestGuardrails(t *testing.T) {
 			a.StartHooks = []v1alpha1.Hook{{Name: "a", Shell: strings.Repeat("a", 256<<10)}}
 			a.StopHooks = []v1alpha1.Hook{{Name: "b", Shell: strings.Repeat("b", 256<<10+1)}}
 		}),
+		"securityContext.supplementalGroups": agent(func(a *v1alpha1.AgentSpec) {
+			a.GVisor.Enabled, a.SecurityContext = true, &corev1.PodSecurityContext{SupplementalGroups: []int64{3000}}
+		}),
 		"gVisor.enabled": agent(func(a *v1alpha1.AgentSpec) {
 			a.GVisor.Enabled, a.RuntimeClassName = true, new("kata")
 		}),
