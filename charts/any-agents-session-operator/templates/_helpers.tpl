@@ -61,6 +61,25 @@ the Secret to read, with "value" when the chart has to make it.
 {{- end -}}
 {{- end -}}
 
+{{/* Refuses an MCP server that would not start or could not be reached. */}}
+{{- define "aaso.mcpServerCheck" -}}
+{{- $m := .Values.mcpServer -}}
+{{- $oidc := $m.auth.oidc -}}
+{{- if ne (empty $oidc.issuer) (empty $oidc.audience) }}{{ fail "mcpServer.auth.oidc: issuer and audience go together" }}{{ end -}}
+{{- $token := $m.auth.token | default dict -}}
+{{- $from := $token.secretFrom | default dict -}}
+{{- if not (or $token.value $from.name $from.value $oidc.issuer) }}{{ fail "mcpServer.auth: set token, oidc or both" }}{{ end -}}
+{{- with $token.value }}{{ if lt (len (trim (toString .))) 32 }}{{ fail "mcpServer.auth.token.value: at least 32 characters, random" }}{{ end }}{{ end -}}
+{{- if and $m.publicURL (not (regexMatch "^https?://[^/?#@]+$" $m.publicURL)) }}{{ fail "mcpServer.publicURL: https://host, without a path or query" }}{{ end -}}
+{{- if and (or $m.ingress.enabled $m.httpRoute.enabled) (not $m.publicURL) }}{{ fail "mcpServer.publicURL: needed for the ingress and the HTTPRoute" }}{{ end -}}
+{{- if and $m.httpRoute.enabled (eq (empty $m.httpRoute.parentRefs) (not $m.gateway.enabled)) }}{{ fail "mcpServer.httpRoute: set one of parentRefs and mcpServer.gateway.enabled" }}{{ end -}}
+{{- if $m.gateway.enabled -}}
+{{- if not $m.httpRoute.enabled }}{{ fail "mcpServer.gateway: needs mcpServer.httpRoute.enabled" }}{{ end -}}
+{{- if not $m.gateway.className }}{{ fail "mcpServer.gateway.className is required" }}{{ end -}}
+{{- if and (hasPrefix "https:" $m.publicURL) (not $m.gateway.tlsSecret) }}{{ fail "mcpServer.gateway.tlsSecret is required with an https publicURL" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Every secret of the release namespace the pods read. */}}
 {{- define "aaso.secrets" -}}
 {{- $v := .Values -}}
@@ -83,7 +102,12 @@ the Secret to read, with "value" when the chart has to make it.
 {{- with $v.mcpGatewayKey.value }}{{ if lt (len (toString .)) 32 }}{{ fail "mcpGatewayKey.value: at least 32 characters, random" }}{{ end }}{{ end -}}
 {{- $pull := include "aaso.secretRef" (dict "path" "imagePullSecret" "entry" $v.imagePullSecret "name" (printf "%s-pull" $full) "key" ".dockerconfigjson" "optional" true) | fromJson -}}
 {{- if and $pull (ne $pull.key ".dockerconfigjson") }}{{ fail "imagePullSecret.secretFrom.value: a pull Secret has the key .dockerconfigjson" }}{{ end -}}
-{{- dict "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "mcp" $mcp "pull" $pull | toJson -}}
+{{- $mcpToken := dict -}}
+{{- if $v.mcpServer.enabled -}}
+{{- include "aaso.mcpServerCheck" . -}}
+{{- $mcpToken = include "aaso.secretRef" (dict "path" "mcpServer.auth.token" "entry" $v.mcpServer.auth.token "name" (printf "%s-mcp-token" $full) "key" "token" "optional" true) | fromJson -}}
+{{- end -}}
+{{- dict "mcpToken" $mcpToken "admin" $admin "database" $url "accessKey" $ak "secretKey" $sk "ca" $ca "mcp" $mcp "pull" $pull | toJson -}}
 {{- end -}}
 
 {{/*
@@ -167,6 +191,7 @@ random string kept in a Secret, so that whoever reads pods cannot guess a value 
 {{- $api := eq .component "api" -}}
 {{- $gateway := eq .component "mcp-gateway" -}}
 {{- $s := include "aaso.secrets" $root | fromJson -}}
+{{- $mcpServer := and $api $v.mcpServer.enabled -}}
 {{- $c := index $v (ternary "mcpGateway" .component $gateway) -}}
 {{- $name := printf "%s-%s" (include "aaso.fullname" $root) .component -}}
 apiVersion: apps/v1
@@ -211,6 +236,19 @@ spec:
             - --namespaces={{ include "aaso.namespaces" $root }}
             {{- if $api }}
             - --listen=:{{ $c.port }}
+            {{- if $mcpServer }}
+            - --mcp-listen=:{{ $v.mcpServer.port }}
+            {{- if $s.mcpToken }}
+            - --mcp-token-file=/etc/aaso/mcp/token
+            {{- end }}
+            {{- with $v.mcpServer.auth.oidc.issuer }}
+            - {{ printf "--mcp-oidc-issuer=%s" . | quote }}
+            - {{ printf "--mcp-oidc-audience=%s" $v.mcpServer.auth.oidc.audience | quote }}
+            {{- end }}
+            {{- with $v.mcpServer.publicURL }}
+            - {{ printf "--mcp-public-url=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- else if $gateway }}
             - --listen=:{{ $c.port }}
             - --service-namespaces={{ without $v.serviceNamespaces "" | join "," }}
@@ -258,6 +296,9 @@ spec:
             {{- if or $api $gateway }}
             - {name: http, containerPort: {{ $c.port }}}
             {{- end }}
+            {{- if $mcpServer }}
+            - {name: mcp, containerPort: {{ $v.mcpServer.port }}}
+            {{- end }}
             {{- if not $api }}
             - {name: metrics, containerPort: 8081}
             - {name: health, containerPort: 8082}
@@ -276,6 +317,9 @@ spec:
           volumeMounts:
             {{- if $api }}
             - {name: admin-token, mountPath: /etc/aaso/admin, readOnly: true}
+            {{- if $s.mcpToken }}
+            - {name: mcp-token, mountPath: /etc/aaso/mcp, readOnly: true}
+            {{- end }}
             {{- else }}
             # Transcripts are spooled here on their way to the object store.
             - {name: tmp, mountPath: /tmp}
@@ -295,6 +339,13 @@ spec:
             secretName: {{ $s.admin.name }}
             defaultMode: 0440
             items: [{key: {{ $s.admin.key }}, path: token}]
+        {{- if $s.mcpToken }}
+        - name: mcp-token
+          secret:
+            secretName: {{ $s.mcpToken.name }}
+            defaultMode: 0440
+            items: [{key: {{ $s.mcpToken.key }}, path: token}]
+        {{- end }}
         {{- end }}
         {{- if $v.s3.ca.configMap }}
         - name: s3-ca
