@@ -62,6 +62,12 @@ A network policy of an MCP server has to admit the gateway's pods: those of the 
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
 `app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`.
 
+## Chat
+
+`chat.enabled` lets the sessions of an `AgentsChat` message each other. The API serves them on
+`chat.port` behind the Service `<fullname>-chat` and reads the gateway key. It is off by default.
+With `networkPolicy.enabled` that port admits the session pods of `namespaces`.
+
 ## MCP server
 
 `mcpServer.enabled` makes the API serve sessions, history, messages and the queue as MCP tools at
