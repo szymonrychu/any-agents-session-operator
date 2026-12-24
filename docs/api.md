@@ -91,6 +91,8 @@ checked when the stream opens only: an open one goes on after the token changed.
 `agent=main` leaves out every event of a subagent (those with `agent_id`); they leave no gap,
 and a stream resumed by id neither misses nor repeats one. Another value of `agent` is 400.
 
+A stream also ends when its API copy stops, as in an upgrade: resume it the same way.
+
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
 heartbeats. A client that stops reading is disconnected.
