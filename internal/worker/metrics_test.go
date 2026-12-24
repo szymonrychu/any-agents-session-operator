@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/worker"
 )
@@ -130,6 +131,25 @@ func TestDroppedEventsAreStillCounted(t *testing.T) {
 	if w.archive.count(s, "agent.usage") != 0 || got["aaso_tokens_total a claude-a-1 input"] != 10 || got["aaso_tool_calls_total a Bash error"] != 1 {
 		t.Errorf("totals %v", got)
 	}
+}
+
+func TestOwnModelNamesAreCounted(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.idle = time.Hour
+	var auth v1alpha1.AgentAuth
+	must(t, w.get("auth", &auth))
+	auth.Spec = v1alpha1.AgentAuthSpec{Endpoint: &v1alpha1.AuthEndpoint{
+		URL: "https://llm.example.com", Models: &v1alpha1.AuthModels{Default: "team/large[1m]"}}}
+	must(t, k8s.Update(context.Background(), &auth))
+	w.operate()
+	_, p := w.running("p")
+	p.say("agent.usage", map[string]any{"model": "team/large", "usage": map[string]any{"input_tokens": 3}})
+	p.exit()
+	w.eventually("the end", func() bool { return w.totals()["aaso_runs_total p a idle"] == 1 })
+	if got := w.totals(); got["aaso_tokens_total a team/large input"] != 3 {
+		t.Errorf("totals %v", got)
+	}
+	w.clean()
 }
 
 // uncounted stands for a database that does not say what was counted: it refuses, or with hangs

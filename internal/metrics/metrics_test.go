@@ -35,7 +35,7 @@ func TestFoldOfAClosingRun(t *testing.T) {
 			turns int
 		)
 		for _, e := range c.events {
-			for _, x := range Fold(&s, run, nil, e) {
+			for _, x := range Fold(&s, run, nil, nil, e) {
 				if x.Name == Turns {
 					turns += int(x.Value)
 				}
@@ -55,7 +55,7 @@ func TestFoldOfAClosingRun(t *testing.T) {
 func TestFoldBoundsWhatThePodNames(t *testing.T) {
 	var s RunState
 	labels := func(e events.Event) (out [][]string, values []float64) {
-		for _, x := range Fold(&s, run, []string{"git.lab", "git.lab__x"}, e) {
+		for _, x := range Fold(&s, run, []string{"git.lab", "git.lab__x"}, []string{"team/large"}, e) {
 			out, values = append(out, x.Labels), append(values, x.Value)
 		}
 		return
@@ -74,9 +74,15 @@ func TestFoldBoundsWhatThePodNames(t *testing.T) {
 	if len(got) != 1 || !slices.Equal(got[0], []string{"ns/a", "other", "input"}) || values[0] != maxTokens {
 		t.Errorf("usage: %v %v", got, values)
 	}
+	for model, want := range map[string]string{"team/large": "team/large", "team/other": "other", "claude-a-1": "claude-a-1"} {
+		got, _ := labels(events.Event{Type: events.AgentUsage, Model: model, Usage: &transcript.TokenUsage{InputTokens: 1}})
+		if len(got) != 1 || !slices.Equal(got[0], []string{"ns/a", want, "input"}) {
+			t.Errorf("model %q: %v", model, got)
+		}
+	}
 	for ms, want := range map[int64]float64{-1000: 0, 1 << 62: MaxSeconds, 1500: 1.5} {
 		var sum float64 = -1
-		for _, x := range Fold(&s, run, nil, events.Event{Type: events.TurnCompleted, DurationMS: &ms}) {
+		for _, x := range Fold(&s, run, nil, nil, events.Event{Type: events.TurnCompleted, DurationMS: &ms}) {
 			if x.Name == TurnDuration+"_sum" {
 				sum = x.Value
 			}

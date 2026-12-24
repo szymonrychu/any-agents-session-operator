@@ -89,8 +89,9 @@ func Observe(name string, labels []string, seconds float64, buckets []float64) [
 }
 
 // Fold takes one event of a run into s and returns what it adds to the counters. e.Seq is the
-// seq under which the event is stored. mcpServers are the servers the Agent links.
-func Fold(s *RunState, run Run, mcpServers []string, e events.Event) []Sample {
+// seq under which the event is stored. mcpServers are the servers the Agent links, models the own
+// models of its login.
+func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []Sample {
 	s.Seen = true
 	var out []Sample
 	switch e.Type {
@@ -103,7 +104,7 @@ func Fold(s *RunState, run Run, mcpServers []string, e events.Event) []Sample {
 	case events.RunEnded:
 		s.ExitCode, s.OpenSince = e.ExitCode, time.Time{}
 	case events.AgentUsage:
-		out = tokens(run, e)
+		out = tokens(run, models, e)
 	case events.AgentToolResult:
 		result := "ok"
 		if e.IsError {
@@ -152,12 +153,12 @@ func (s *RunState) turn(run Run, e events.Event) []Sample {
 // modelName limits what may become a label; how many per agent is up to the store.
 var modelName = regexp.MustCompile(`^claude-[a-z0-9.-]{1,60}$`)
 
-func tokens(run Run, e events.Event) []Sample {
+func tokens(run Run, models []string, e events.Event) []Sample {
 	if e.Usage == nil {
 		return nil
 	}
 	model := e.Model
-	if !modelName.MatchString(model) {
+	if !modelName.MatchString(model) && !slices.Contains(models, model) {
 		model = Other
 	}
 	var out []Sample
