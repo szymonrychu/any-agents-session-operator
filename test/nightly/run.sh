@@ -7,7 +7,7 @@
 #   phases: rolling functions load failures gvisor go; set-up, report and clean-up always run
 #
 # rolling starts from the last released chart (RELEASED, default: the highest final tag of
-# REPOSITORY); without it the set-up installs this tree. gv-long runs beside the later phases in a
+# REPOSITORY whose chart of CHART can be fetched); without it the set-up installs this tree. gv-long runs beside the later phases in a
 # namespace of its own, since run.sh takes one run a namespace, and ends before kill and outage,
 # which cut its connection to the API. NIGHTLY_LIMIT (seconds) stops everything, with the last
 # NIGHTLY_CLEANUP of it kept for the clean-up.
@@ -64,6 +64,7 @@ KC=${CLUSTER_KUBECONFIG:?the absolute path of a kubeconfig of this run}
 export CLUSTER_KUBECONFIG=$KC CLUSTER_NAME=${CLUSTER_NAME:-aaso-nightly} NAMESPACE=${NAMESPACE:-sessions}
 export OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator} RELEASE=${RELEASE:-aaso}
 REPOSITORY=${REPOSITORY:-https://github.com/szymonrychu/any-agents-session-operator}
+CHART=${CHART:-oci://ghcr.io/szymonrychu/charts/any-agents-session-operator} # that of up.sh
 STOP=$((${NIGHTLY_LIMIT:-6600} - ${NIGHTLY_CLEANUP:-240})) # no step runs past this
 GRACE=${NIGHTLY_GRACE:-60}                                  # from TERM to KILL, for a case's restore
 work=$(mktemp -d)
@@ -124,7 +125,8 @@ finish() { # name
     error=$(cat "$work/$name.late")
     ((status)) || status=1
   elif ((status)); then
-    error=$(cat "$work/$name.out" "$work/$name.err" | grep -vE '^([[:space:]]*$|\| |ok |FAIL |skip |total )' | tail -1) || true
+    # Not what up.sh prints to diagnose a failure, which follows the error itself.
+    error=$({ awk '/^up\.sh failed with exit / {exit} {print} /^not ready within / {exit}' "$work/$name.err"; cat "$work/$name.out"; } | grep -vE '^([[:space:]]*$|\| |ok |FAIL |skip |total )' | tail -1) || true
   fi
   echo "step $name: exit $status; $(($(cat "$work/$name.done" 2>/dev/null || echo $SECONDS) - $(cat "$work/$name.begin"))) s"
   cat "$work/$name.err" "$work/$name.out" | tail -n "$( ((status == 0)) && echo 30 || echo 400)" | sed 's/^/| /'
@@ -149,11 +151,22 @@ finish() { # name
 step() { start "$@" && finish "$1"; }
 # A step of the set-up: without it the steps after it are skipped.
 setup() { # name seconds command...
-  if ((ready)); then step "$1" "$2" '' "${@:3}" || ready=0; else result skip "$1: the set-up failed"; fi
+  ((!ready)) || step "$1" "$2" '' "${@:3}" || ready=0
 }
 phase() { # name seconds expected-checks command...
-  local c
-  if ((ready)); then step "$@" || true; else for c in $3; do result skip "$1/$c: the set-up failed"; done; fi
+  step "$@" || true
+}
+# Without the set-up the phases are not begun: one line each, and not again before the total.
+give_up() {
+  local p
+  ((!ready)) || return 0
+  for p in rolling functions load failures gvisor go; do
+    if wants "$p" && { [[ $p != go ]] || ((!base)); }; then
+      skipped=$((skipped + 1))
+      echo "skip $p: the set-up failed"
+      phases=${phases/ $p / }
+    fi
+  done
 }
 cases() { bash "$up" run "$@"; }
 
@@ -237,7 +250,7 @@ report() {
   [[ -z $cluster ]] || step down 180 '' bash "$up" down || true
   docker rm -f aaso-nightly-go >/dev/null 2>&1 || true
   [[ -z $dockerd ]] || clean_pod
-  if ((failed + skipped)); then
+  if [[ -e $work/bad ]]; then
     echo 'not ok:'
     cat "$work/bad"
   fi
@@ -260,11 +273,17 @@ if [[ -n ${NIGHTLY_POD:-} ]]; then
 fi
 base=$ready # what the Go tests need
 
+# A tag is there before its chart is published: the highest one whose chart can be fetched.
 released() {
-  [[ -n ${RELEASED:-} ]] || RELEASED=$(git ls-remote --tags --refs "$REPOSITORY" 'v*' |
-    sed -n 's|.*refs/tags/v\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -1)
-  [[ -n $RELEASED ]] || { echo "no release found in $REPOSITORY" >&2; return 1; }
-  echo "release $RELEASED" >&2
+  local v
+  if [[ -z ${RELEASED:-} ]]; then
+    for v in $(git ls-remote --tags --refs "$REPOSITORY" 'v*' |
+      sed -n 's|.*refs/tags/v\([0-9][0-9.]*\)$|\1|p' | sort -Vr); do
+      ! helm show chart "$CHART" --version "$v" >/dev/null || { RELEASED=$v && break; }
+    done
+  fi
+  [[ -n ${RELEASED:-} ]] || { echo "no release with a chart found in $REPOSITORY" >&2; return 1; }
+  echo "$RELEASED" >"$work/released" # for the lines of the script, which runs this apart
   OPERATOR_VERSION=$RELEASED bash "$up" up
 }
 # What up.sh does not set for the cases: tr-bad-image's short pauses, the pods of tr-payloads and
@@ -304,15 +323,15 @@ if wants rolling || wants functions || wants load || wants failures || wants gvi
   ((!ready)) || cluster=1
   values "$NAMESPACE"
   if wants rolling; then
-    # The number is kept for long_namespace, which runs in a process of its own.
-    released_kept() { released && echo "$RELEASED" >"$work/released"; }
-    setup cluster 1200 released_kept
+    setup cluster 1200 released
+    [[ ! -s $work/released ]] || echo "release taken: $(cat "$work/released")"
     setup images 900 images
   else
     setup cluster 1200 bash "$up" up
   fi
   ! wants gvisor || setup long-namespace 400 long_namespace
 fi
+give_up
 
 # --- the phases
 
@@ -348,12 +367,12 @@ if wants rolling; then
   phase rolling 1500 'rolling rolling-upgrade' upgrade_cases
   # The later phases test this tree, also after a failed upgrade.
   setup install-tree 900 bash "$up" operator
+  phases=${phases/ rolling / }
+  give_up
 fi
-if wants gvisor && ((ready)); then
+if wants gvisor; then
   start gv-long 4500 gv-long long_case
   gv=1
-elif wants gvisor; then
-  result skip 'gv-long: the set-up failed'
 fi
 if wants functions; then
   phase default 600 'message tool mcp resume stop self webhook chat' cases
@@ -371,7 +390,7 @@ if wants gvisor; then
   phase gvisor-cases 900 'gv-inside gv-net gv-stop gv-memory gv-image' cases gv-inside gv-net gv-stop gv-memory gv-image
 fi
 if wants go; then
-  if ((base)); then step go 1500 '' go_tests || true; else result skip 'go: the set-up failed'; fi
+  step go 1500 '' go_tests || true
 fi
 # evict disturbs only its own Sessions: beside gv-long. kill and outage take its API away: after it.
 failures='kill outage evict'
