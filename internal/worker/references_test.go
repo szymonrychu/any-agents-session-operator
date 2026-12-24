@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
@@ -30,7 +31,9 @@ func TestAPoolWaitsForItsRoom(t *testing.T) {
 		return c.SubResource(sub).Update(ctx, o, opts...)
 	}
 	p := w.pool("p", 2, func(p *v1alpha1.SessionPool) { p.Spec.ChatRefs = []v1alpha1.ChatRef{{Name: "feature"}} })
-	other := w.pool("other", 1)
+	other := w.pool("other", 2)
+	// No idle end: a Session that is gone could not show its failed starts.
+	w.idle(0)
 	w.operate()
 	w.eventually("the pool to name its room", func() bool {
 		var now v1alpha1.SessionPool
@@ -53,8 +56,10 @@ func TestAPoolWaitsForItsRoom(t *testing.T) {
 	answered := func(i queue.Item) {
 		t.Helper()
 		w.eventually("the answer", func() bool { return len(w.done(name(i))) == 1 })
-		if got := w.session(name(i)); got.StartFailures != 0 {
-			t.Errorf("%+v", got)
+		var got v1alpha1.Session
+		must(t, w.get(name(i), &got))
+		if got.Status.StartFailures != 0 {
+			t.Errorf("%+v", got.Status)
 		}
 	}
 
@@ -62,7 +67,9 @@ func TestAPoolWaitsForItsRoom(t *testing.T) {
 	held(one, "first barrier")
 	w.create(room())
 	answered(one)
-	w.eventually("the session over", func() bool { return w.session(name(one)).Phase == v1alpha1.PhaseFinished })
+	must(t, k8s.Patch(context.Background(), &v1alpha1.Session{ObjectMeta: w.meta(name(one))},
+		client.RawPatch(types.MergePatchType, []byte(`{"spec":{"stop":true}}`))))
+	w.eventually("the session over", func() bool { return w.over(name(one)) })
 
 	stale.Store(true)
 	must(t, k8s.Delete(context.Background(), room()))
