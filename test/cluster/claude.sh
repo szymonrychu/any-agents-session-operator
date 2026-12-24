@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Stand-in for the claude TUI that asks no model: the first word of its first prompt picks
+# case-<word>.sh, which says what to do for each prompt.
+# shellcheck disable=SC2016,SC2034 # jq programs; variables of the case scripts
+set -u
+resumed=
+while (($#)); do
+  case $1 in
+    --settings) settings=$2 ;;
+    --mcp-config) mcp=$2 ;;
+    --session-id) sid=$2 ;;
+    --resume) sid=$2 resumed=1 ;;
+  esac
+  shift
+done
+transcript=$CLAUDE_CONFIG_DIR/projects/$CLAUDE_CODE_PROJECT_DIR_NAME/$sid.jsonl
+[[ -z $resumed || -s $transcript ]] || exit 1 # as claude: nothing to resume
+mkdir -p "${transcript%/*}"
+stty raw -echo
+echo '? for shortcuts'
+
+record() { jq -nc --arg t "$2" --arg id "msg_$RANDOM$RANDOM" "$1" >>"$transcript"; }
+# input waits for a bracketed paste and its CR; text is what was pasted, line its first line.
+# Not read -d $'\r': bash turns ICRNL on while it reads up to a delimiter.
+input() {
+  local part
+  text=
+  until [[ $text == *$'\e[201~' ]]; do
+    IFS= read -r -d '~' part || exit 0
+    text+=$part~
+  done
+  IFS= read -r -N 1 || exit 0
+  text=${text#*$'\e[200~'}
+  text=${text%$'\e[201~'}
+  line=${text%%$'\n'*}
+}
+prompt() { input; record '{type:"user",message:{role:"user",content:$t}}' "$text"; }
+# queued takes a message typed into the running turn.
+queued() { input; record '{type:"attachment",attachment:{type:"queued_command",prompt:$t}}' "$text"; }
+say() { record '{type:"assistant",message:{id:$id,role:"assistant",model:"stand-in",content:[{type:"text",text:$t}]}}' "$1"; }
+# answer ends the turn: the record, then the Stop hook.
+answer() {
+  local url auth
+  say "$1"
+  read -r url auth < <(jq -r '.hooks.Stop[0].hooks[0] | "\(.url) \(.headers.Authorization)"' "$settings")
+  jq -nc --arg s "$sid" --arg t "$1" '{session_id:$s,last_assistant_message:$t}' |
+    curl -sS --noproxy '*' -H "Authorization: $auth" -H 'Content-Type: application/json' -d @- "$url" >/dev/null
+}
+
+prompt
+# shellcheck source=/dev/null
+. "/aaso-test/case-${line%% *}.sh"
+while prompt; do answer "done"; done

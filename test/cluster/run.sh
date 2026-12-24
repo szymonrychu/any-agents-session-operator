@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
+# model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
+set -euo pipefail
+
+NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
+OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator}
+RELEASE=${RELEASE:-aaso}
+WRAPPER_IMAGE=${WRAPPER_IMAGE:-} # default: that of the running operator's version
+STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
+PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get the operator's
+KEEP=${KEEP:-}
+
+cases=(message tool mcp resume stop)
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
+port_forward=
+
+k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
+auth() { printf 'Authorization: Bearer %s\n' "$(k get secret aaso-test-token -o jsonpath='{.data.token}' | base64 --decode)"; }
+api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
+
+cleanup() {
+  # The pool first, so that no new Session comes; a Session needs its Agent to go.
+  local sessions
+  k delete sessionpool/aaso-test --ignore-not-found --timeout=60s
+  # The pool's labels go into spec.labels, which no selector reads: by name.
+  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}')
+  # shellcheck disable=SC2086 # a list of names
+  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s
+  k delete agent/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
+    pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
+    --ignore-not-found --timeout=90s
+}
+finish() {
+  trap - EXIT INT TERM
+  [[ -z $port_forward ]] || { kill "$port_forward" && wait "$port_forward"; } 2>/dev/null || true
+  [[ -n $KEEP ]] || cleanup >&2 || echo 'cleanup failed: remove the aaso-test objects by hand' >&2
+  rm -rf "$tmp"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+setup_failed() {
+  local c
+  for c in "${cases[@]}"; do echo "FAIL $c: setup: $1"; done
+  echo "total 0/${#cases[@]} ok"
+  exit 1
+}
+
+apply() { k apply -f - >&2; }
+
+setup() {
+  local operator api_service pull='[]' storage=
+  local c case_files=()
+  cleanup >&2 || return
+  for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
+  if [[ -z $WRAPPER_IMAGE ]]; then
+    operator=$(kubectl -n "$OPERATOR_NAMESPACE" get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
+      -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
+    WRAPPER_IMAGE=${operator/session-operator:/session-wrapper:}
+  fi
+  api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
+    -o jsonpath='{.items[0].metadata.name}') || return
+  [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
+  [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
+
+  k create configmap aaso-test-scripts --from-file="$here/claude.sh" --from-file="$here/mcp.pl" \
+    "${case_files[@]}" --dry-run=client -o json | jq '.metadata.labels = {"aaso-test": "true"}' | apply || return
+  apply <<YAML || return
+apiVersion: v1
+kind: Secret
+metadata: {name: aaso-test-key, labels: {aaso-test: "true"}}
+stringData: {token: made-up-no-model-is-asked}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: aaso-test-mcp, labels: {aaso-test: "true", aaso-test-app: mcp}}
+spec:
+  automountServiceAccountToken: false
+  imagePullSecrets: $pull
+  securityContext: {runAsNonRoot: true, runAsUser: 65532}
+  containers:
+    - name: mcp
+      image: ${MCP_IMAGE:-$WRAPPER_IMAGE}
+      command: [perl, /aaso-test/mcp.pl]
+      readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 1}
+      resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+      volumeMounts: [{name: scripts, mountPath: /aaso-test}]
+  volumes: [{name: scripts, configMap: {name: aaso-test-scripts}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: aaso-test-mcp, labels: {aaso-test: "true"}}
+spec:
+  selector: {aaso-test-app: mcp}
+  ports: [{port: 8080}]
+YAML
+  k wait --for=condition=Ready pod/aaso-test-mcp --timeout=90s >&2 || return
+  apply <<YAML || return
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  apiKey:
+    secretKeyRef: {name: aaso-test-key, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServer
+metadata: {name: aaso-test-mcp, labels: {aaso-test: "true"}}
+spec:
+  url: http://aaso-test-mcp.$NAMESPACE.svc.cluster.local:8080/mcp
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentHttpEgress
+metadata: {name: aaso-test-api, labels: {aaso-test: "true"}}
+spec:
+  rules:
+    - {host: $api_service.$OPERATOR_NAMESPACE.svc.cluster.local, port: 8080, scheme: http, methods: [GET], paths: [/v1/history]}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  authRef: aaso-test
+  harness:
+    image: $WRAPPER_IMAGE
+    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+  idleTimeout: 20s
+  terminationGracePeriodSeconds: 30
+  stopMessage: aaso-test says stop
+  labels: {any-agents.io/history-reader: "true"} # for an operator whose API admits only those
+  envs:
+    - {name: AASO_TEST_API, value: "http://$api_service.$OPERATOR_NAMESPACE.svc.cluster.local:8080"}
+  egressRefs: [aaso-test-api]
+  mcpServerRefs: [{name: aaso-test-mcp}]
+  volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
+  volumeMounts:
+    - {name: aaso-test, mountPath: /aaso-test, readOnly: true}
+    - {name: aaso-test, mountPath: /usr/local/bin/claude, subPath: claude.sh, readOnly: true}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  agentRef: aaso-test
+  maxSessions: ${#cases[@]}
+  mounts: [{name: work, mountPath: /workspace, template: {${storage}size: 1Gi}}]
+YAML
+  k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
+  k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
+
+  kubectl -n "$OPERATOR_NAMESPACE" port-forward "svc/$api_service" :8080 >"$tmp/port-forward" 2>&1 &
+  port_forward=$!
+  local port='' end=$((SECONDS + 30))
+  until port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$tmp/port-forward") && [[ -n $port ]]; do
+    ((SECONDS < end)) || return
+    sleep 1
+  done
+  API=http://127.0.0.1:$port/v1
+}
+
+# --- what a case is made of; each runs in a subshell of its own, with case, session and n
+
+fail() {
+  echo "FAIL $case: $1" >"$tmp/$case"
+  exit 1
+}
+check() { # what is wrong otherwise, command...
+  "${@:2}" || fail "$1"
+  n=$((n + 1))
+}
+wait_for() { # seconds, what, command...
+  local end=$((SECONDS + $1))
+  until "${@:3}" 2>/dev/null; do
+    ((SECONDS < end)) || fail "no $2 within ${1}s"
+    sleep 1
+  done
+  n=$((n + 1))
+}
+message() { # id suffix, target field, target, text
+  api_call /messages -d "$(jq -nc --arg id "$run-$case-$1" --arg ns "$NAMESPACE" --arg f "$2" --arg to "$3" --arg t "$4" \
+    '{id: $id, namespace: $ns, text: $t} + {($f): $to}')"
+}
+claimed() { session=$(message 1 pool aaso-test "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
+start() { wait_for 90 'Session' claimed "$1"; } # prompt
+send() { message 2 session "$session" "$1" >/dev/null; }
+events() { api_call "/events?namespace=$NAMESPACE&session=$session&follow=false" | sed -n 's/^data: //p'; }
+has() { events | jq -es "any(.[]; $1)" >/dev/null; }
+turns() { events | jq -es "[.[] | select(.type == \"turn.completed\")] | length >= $1" >/dev/null; }
+turn() { wait_for "${2:-150}" "completed turn $1" turns "$1"; } # number, seconds
+answer() { events | jq -rs "[.[] | select(.type == \"turn.completed\")][$1 - 1].text"; }
+says() { # turn, pattern
+  local got
+  got=$(answer "$1")
+  # shellcheck disable=SC2053 # a pattern
+  [[ $got == $2 ]] || {
+    echo "$case: turn $1 answered: $got" >&2
+    return 1
+  }
+}
+session_is() { api_call "/sessions/$NAMESPACE/$session" | jq -e "$1" >/dev/null; }
+queue_empty() { api_call "/pools/$NAMESPACE/aaso-test/queue" | jq -e '.waiting | length == 0' >/dev/null; }
+
+# --- the cases
+
+case_message() {
+  start "message $run"
+  wait_for 150 'script waiting for input' has '.type == "agent.message" and .text == "waiting"'
+  wait_for 90 'empty queue' queue_empty
+  send "more $run"
+  turn 1 60
+  check 'the answer lacks the prompt or the message' says 1 "got: message $run + more $run"
+  check 'no message.delivered event' has '.type == "message.delivered"'
+}
+
+case_tool() {
+  start tool
+  turn 1
+  check 'the command did not reach the API through the proxy' says 1 'tool: code=200 via=127.0.0.1 runs=array'
+}
+
+case_mcp() {
+  start "mcp $run"
+  turn 1
+  check 'the MCP tool did not answer' says 1 "mcp: mcp-server got mcp $run"
+}
+
+case_resume() {
+  local first second
+  start "resume write $run"
+  turn 1
+  check 'the file was not written' says 1 'wrote on *'
+  first=$(answer 1)
+  wait_for 90 'idle end of the run' session_is '.phase == "Finished"'
+  send 'resume read'
+  turn 2
+  check 'the file or the conversation is gone' says 2 "read=$run earlier=1 on *"
+  second=$(answer 2)
+  check 'the second run is in the same pod' test "${first##* on }" != "${second##* on }"
+  check 'the Session is not in its second run' session_is '.run == 2'
+}
+
+entry() {
+  found=$(curl -fsS --max-time 15 "$API/history?namespace=$NAMESPACE&pool=aaso-test" |
+    jq -ce --arg s "$session" 'first(.runs[] | select(.session == $s and .reason == "stopped"))')
+}
+history_holds() { # text of an answer
+  curl -fsS --max-time 15 "$API/history/$(jq -r '"\(.uid)/\(.run)"' <<<"$found")?view=full" |
+    jq -e --arg t "$1" 'any(.events[]; .type == "turn.completed" and .text == $t)' >/dev/null
+}
+
+case_stop() {
+  start "stop $run"
+  turn 1
+  check 'the prompt was not answered' says 1 "ready $run"
+  check 'the stop was refused' api_call "/sessions/$NAMESPACE/$session/stop" -X POST -o /dev/null
+  turn 2 90
+  check 'the stop message was not answered' says 2 "handover $run: aaso-test says stop"
+  wait_for 90 'end of the stopped run' session_is '.phase == "Finished" and .message == "stopped"'
+  wait_for 60 'run in the history' entry
+  check 'the history lacks the answer' history_holds "handover $run: aaso-test says stop"
+}
+
+run_case() {
+  case=$1 n=0 session=
+  "case_$case"
+  ((n > 0)) || fail 'asserted nothing'
+  echo "ok $case" >"$tmp/$case"
+}
+
+setup || setup_failed 'see the lines above'
+for c in "${cases[@]}"; do
+  run_case "$c" >&2 &
+done
+# Not a plain wait: the port-forward never ends.
+for job in $(jobs -p); do
+  [[ $job == "$port_forward" ]] || wait "$job" || true
+done
+
+passed=0
+for c in "${cases[@]}"; do
+  line=$(cat "$tmp/$c" 2>/dev/null) || line="FAIL $c: the case died"
+  echo "$line"
+  [[ $line != "ok $c" ]] || passed=$((passed + 1))
+done
+echo "total $passed/${#cases[@]} ok"
+((passed == ${#cases[@]}))
