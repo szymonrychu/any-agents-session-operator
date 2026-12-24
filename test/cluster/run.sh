@@ -13,6 +13,7 @@
 #     self-name self-many                                                 (case-self.sh)
 #     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
 #     chat                                                               (case-chat.sh)
+#     rolling rolling-upgrade kill outage evict                           (case-ha-fail.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
@@ -28,6 +29,7 @@
 # controller, after the others: PSQL (a command that reads SQL, e.g. "kubectl -n db exec -i
 # deploy/postgres -- psql -U postgres"), S3_URL (the bucket as a pod of NAMESPACE reaches it, e.g.
 # http://s3.db.svc.cluster.local:7070/sessions), S3_USER (access:secret), S3_REGION, S3_PREFIX.
+# rolling to evict: see case-ha-fail.sh; on a throwaway cluster only, alone, one after another.
 # tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
@@ -348,7 +350,7 @@ case_stop() {
 }
 
 # The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in webhook self pod login history data triggers load gvisor chat; do # one case-<group>.sh each
+for group in webhook self pod login history data triggers load gvisor chat ha ha-up ha-fail; do # one case-<group>.sh each
   # shellcheck source=/dev/null
   . "$here/case-$group.sh"
 done
@@ -373,8 +375,8 @@ loaded() { # case...
   done
 }
 loaded "${cases[@]}"
-# They change what the others use (the token, the controller): alone, after them.
-alone=(data-rotate history-expiry)
+# They change what the others use (the token, the controller, the release): alone, after them.
+alone=(data-rotate history-expiry rolling rolling-upgrade kill outage evict)
 setup || setup_failed 'see the lines above'
 for c in "${cases[@]}"; do
   [[ " ${alone[*]} " == *" $c "* ]] || run_case "$c" >&2 &
