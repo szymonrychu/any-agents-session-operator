@@ -50,6 +50,12 @@ rules:
   - apiGroups: [any-agents.io]
     resources: [sessions]
     verbs: [create, delete, get, list, update, watch]
+  - apiGroups: [any-agents.io]
+    resources: [agentschats]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [agentschats/status]
+    verbs: [update]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [create, delete, get, list, watch]
@@ -71,6 +77,9 @@ rules:
   - apiGroups: [any-agents.io]
     resources: [sessions]
     verbs: [get, list, watch, patch, delete]
+  - apiGroups: [any-agents.io]
+    resources: [agentschats]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
