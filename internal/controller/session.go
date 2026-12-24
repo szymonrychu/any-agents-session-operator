@@ -699,6 +699,10 @@ func (r *SessionReconciler) podProblem(ctx context.Context, pod *corev1.Pod) (st
 	}
 	var last time.Time
 	for _, e := range events.Items {
+		// These name nothing and would hide the warning that names the image.
+		if e.Message == "Error: ErrImagePull" || e.Message == "Error: ImagePullBackOff" {
+			continue
+		}
 		if at := e.LastTimestamp.Time; e.Type == corev1.EventTypeWarning && !at.Before(last) {
 			last, message = at, e.Reason+": "+e.Message
 		}
