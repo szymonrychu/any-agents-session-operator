@@ -706,6 +706,10 @@ and there no method or path rule applies. List a host only if that is acceptable
 From 0.8.0 on a database migration must not break the version before it: both run during an
 upgrade.
 
+The release candidate `vX.Y.Z-rc.N` and the final `vX.Y.Z` are tags on the same commit of `main`,
+so the lines that name the version go into the pull request that brings the change. The release
+candidate is what gets tested; the final version gets only `test/cluster/run.sh`.
+
 The tests need Linux, Docker, `helm` and the envtest binaries:
 
     mise run test
