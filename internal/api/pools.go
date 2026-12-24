@@ -69,7 +69,7 @@ func (m messageRequest) check() error {
 	if m.Lane != "" && m.Lane != queue.LaneRegular && m.Lane != queue.LaneInterrupt {
 		return errBadRequest
 	}
-	// The limits of the Session the labels end up in.
+	// A Session holds 64 labels, those of its pool too: a message may bring half of them.
 	if len(m.Labels) > maxLabels {
 		return errBadRequest
 	}

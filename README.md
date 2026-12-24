@@ -375,6 +375,11 @@ addresses are in [docs/api.md](docs/api.md#history).
 - The `metadata.labels` of a pool are copied into each Session it makes for a message, and can be
   filtered by. Those under `helm.sh/` and `app.kubernetes.io/` are left out. A label of the pool
   wins over one of the message. A Session holds at most 64 labels, those of the message first.
+- The data of a run whose time is over is erased within the next hour if its Session is gone;
+  while the Session exists only the entry in the history goes, and its events stay readable at
+  `/v1/events` with a token.
+- Before you take a namespace out of the served ones, delete its Sessions and let their history
+  end: what is left of them afterwards is never erased.
 
 Before you use it:
 
