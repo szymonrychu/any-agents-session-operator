@@ -157,9 +157,7 @@ func (g *Gateway) authenticate(r *http.Request, name string) (call, error) {
 	if err := get(claims.Session, &session, over); err != nil {
 		return call{}, err
 	}
-	phase := session.Status.Phase
-	if string(session.UID) != claims.UID || session.Status.Run != claims.Run ||
-		(phase != v1alpha1.PhaseStarting && phase != v1alpha1.PhaseRunning) {
+	if !claims.Live(&session) {
 		return call{}, over
 	}
 	var agent v1alpha1.Agent
