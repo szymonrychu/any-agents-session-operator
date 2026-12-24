@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,7 +45,9 @@ func main() {
 
 func report(reason string) {
 	why := hint("/")
-	if why == "" && strings.Contains(reason, "the sandbox exited before the container started") {
+	// A mount that cannot be opened is named by the error itself.
+	if why == "" && strings.Contains(reason, "the sandbox exited before the container started") &&
+		!strings.Contains(reason, "setting up mounts: opening ") {
 		why = "check AppArmor, then seccomp, then user namespaces"
 	}
 	if why != "" {
@@ -121,9 +122,6 @@ func write(bundle string) error {
 	list, rootReadOnly, err := mounts(string(info))
 	if err != nil {
 		return err
-	}
-	if _, err := os.Stat("/tmp"); errors.Is(err, os.ErrNotExist) {
-		list = slices.DeleteFunc(list, func(m mount) bool { return m.Destination == "/tmp" })
 	}
 	p := process{args: os.Args[1:], env: os.Environ(), uid: os.Getuid(), gid: os.Getgid()}
 	if p.cwd, err = os.Getwd(); err != nil {

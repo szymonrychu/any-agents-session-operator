@@ -72,6 +72,20 @@ func TestMounts(t *testing.T) {
 	}
 }
 
+// runsc writes its entries with no line break between them.
+func TestLastError(t *testing.T) {
+	const cause, end = `{"msg":"cause","level":"error"}`, `{"msg":"end","level":"error"}`
+	for log, want := range map[string]string{
+		cause:                             "cause",
+		cause + end:                       "cause; end",
+		cause + end + `{"msg":"cut","lev`: "cause; end",
+	} {
+		if got := lastError([]byte(log)); got != want {
+			t.Errorf("lastError(%q) = %q, want %q", log, got, want)
+		}
+	}
+}
+
 func TestHint(t *testing.T) {
 	root := func(files map[string]string) string {
 		dir := t.TempDir()
