@@ -38,27 +38,39 @@ func TestLargeBodies(t *testing.T) {
 	h := newHarness(t)
 	const size = 2 << 20
 
-	// 100 Continue is sent at the first read of the body: a token that opens nothing gets none.
+	// 100 Continue is sent at the first read of the body: the handler reads none for a token
+	// that opens nothing. The server of cmd/operator still reads it before the answer (drained).
 	if _, status := h.post("nobody", size); status() != 404 {
 		t.Fatal("the body of an unknown token was asked for")
 	}
 
 	var last net.Conn
 	var lastStatus func() int
-	for range 8 {
-		conn, status := h.post("pool-a", size)
-		if got := status(); got != 100 {
-			t.Fatalf("held: %d", got)
+	hold := func(token string) {
+		t.Helper()
+		for range 4 {
+			conn, status := h.post(token, size)
+			if got := status(); got != 100 {
+				t.Fatalf("held: %d", got)
+			}
+			last, lastStatus = conn, status
 		}
-		last, lastStatus = conn, status
 	}
+	// One pool has half of the room: the other pool and the admin still get through.
+	hold("pool-a")
+	if _, status := h.post("pool-a", size); status() != 503 {
+		t.Fatal("a pool got more than its share")
+	}
+	h.want(202, "pool-b", "POST", messagesURL, toPool("b", "1"))
+	h.want(202, adminToken, "POST", messagesURL, toPool("b", "2"))
+	hold("pool-b")
 	if got := h.want(503, adminToken, "POST", messagesURL, toPool("a", "1")); got["error"] != "too_many_requests" {
 		t.Fatalf("one more: %v", got)
 	}
 	h.want(200, "", "GET", "/healthz", nil)
 	h.want(200, adminToken, "GET", "/v1/sessions", nil)
 
-	message, err := json.Marshal(toPool("a", "held"))
+	message, err := json.Marshal(toPool("b", "held"))
 	check(t, err)
 	_, err = fmt.Fprintf(last, "%s%s", message, strings.Repeat(" ", size-len(message)))
 	check(t, err)

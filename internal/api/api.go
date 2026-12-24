@@ -35,6 +35,8 @@ const (
 	// maxBodies bounds what the requests in work may declare together: a body is held in memory,
 	// several times its size while it is decoded.
 	maxBodies = 8 * maxBody
+	// maxPoolBodies is the share of one pool's token, so that it cannot stop all others.
+	maxPoolBodies = maxBodies / 2
 	// Each open event stream may hold a chunk of the archive.
 	maxStreams     = 32
 	maxPoolStreams = 16
@@ -101,16 +103,26 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	bodies := semaphore.NewWeighted(maxBodies)
+	var shares sync.Map // of *semaphore.Weighted by queue.PoolRef
 	// withBody is v1 for a request with a body. The login comes before the body, and a request
 	// takes its share by the size it declares, so small ones pass beside large ones.
 	withBody := func(pattern string, h func(http.ResponseWriter, *http.Request, Caller) error) {
 		v1(pattern, func(w http.ResponseWriter, r *http.Request, c Caller) error {
-			if err := s.known(r.Context(), c); err != nil {
+			pool, err := s.known(r.Context(), c)
+			if err != nil {
 				return err
 			}
 			n := r.ContentLength
 			if n < 0 || n > maxBody {
 				n = maxBody
+			}
+			if pool != (queue.PoolRef{}) {
+				v, _ := shares.LoadOrStore(pool, semaphore.NewWeighted(maxPoolBodies))
+				share := v.(*semaphore.Weighted)
+				if !share.TryAcquire(n) {
+					return errBusy
+				}
+				defer share.Release(n)
 			}
 			if !bodies.TryAcquire(n) {
 				return errBusy
@@ -295,21 +307,22 @@ func (s *Server) pool(ctx context.Context, namespace, name string) (*v1alpha1.Se
 	return p, s.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, p)
 }
 
-// known answers errNotFound to a token that opens nothing: neither the admin's nor a pool's.
-func (s *Server) known(ctx context.Context, c Caller) error {
+// known is the pool a token opens, none for the admin's, and errNotFound for one that opens
+// nothing.
+func (s *Server) known(ctx context.Context, c Caller) (queue.PoolRef, error) {
 	if s.admin(c) {
-		return nil
+		return queue.PoolRef{}, nil
 	}
 	var pools v1alpha1.SessionPoolList
 	if err := s.Client.List(ctx, &pools); err != nil {
-		return err
+		return queue.PoolRef{}, err
 	}
 	for i := range pools.Items {
-		if s.served(pools.Items[i].Namespace) && opens(&pools.Items[i], c.token) {
-			return nil
+		if p := &pools.Items[i]; s.served(p.Namespace) && opens(p, c.token) {
+			return queue.PoolRef{Namespace: p.Namespace, Name: p.Name}, nil
 		}
 	}
-	return errNotFound
+	return queue.PoolRef{}, errNotFound
 }
 
 // allow answers errNotFound unless the caller is the admin or holds the pool's token.
