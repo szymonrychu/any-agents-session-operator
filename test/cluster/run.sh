@@ -8,11 +8,22 @@
 #     endpoint-x-api-key endpoint-bearer hostile auth-missing-secret      (case-login.sh)
 #     history-agent-proxy history-agent-direct history-outside history-no-egress  (case-history.sh)
 #     data-read-static data-network data-rotate                           (case-data.sh)
+#     tr-payloads tr-background tr-idle-race tr-memory tr-bad-image       (case-triggers.sh)
+#     history-load history-expiry                                         (case-load.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
 # mcpIngressFrom admitting MCP_CLIENT_LABEL (data-network) and two API copies (data-rotate, which
 # changes the release's token for a while and runs after the others).
+# tr-payloads and tr-memory: a webhook that admits the pod aaso-test-send (label aaso-test=true).
+# tr-idle-race: the clock of this machine agrees with the cluster's.
+# tr-bad-image: controller.extraArgs [--start-timeout=60s, --start-backoff=1s, --start-backoff-max=5s].
+# history-load: apiIngressFrom as above, and nodes/proxy for the memory (also tr-memory).
+# history-expiry, on a throwaway cluster only, as it writes to the database and restarts the
+# controller, after the others: PSQL (a command that reads SQL, e.g. "kubectl -n db exec -i
+# deploy/postgres -- psql -U postgres"), S3_URL (the bucket as a pod of NAMESPACE reaches it, e.g.
+# http://s3.db.svc.cluster.local:7070/sessions), S3_USER (access:secret), S3_REGION, S3_PREFIX.
+# tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
@@ -52,7 +63,7 @@ cleanup() {
   local sessions failed=0 # every step is tried
   k delete sessionpool,webhook -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o json | jq -r '.items[] | select(.spec.poolRef // "" | startswith("aaso-test")) | "session/\(.metadata.name)"') || failed=1
+  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | startswith("aaso-test")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
   # shellcheck disable=SC2086 # a list of names
   [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
   k delete agent,agentauth,agenthttpegress,agentmcpserver,pod,service,configmap,secret -l aaso-test=true \
@@ -97,12 +108,14 @@ setup() {
       echo 'skip webhook: the release has no webhook'
     fi
   fi
+  # shellcheck disable=SC2034 # for case-webhook.sh and case-triggers.sh
+  WEBHOOK=$webhook
   if wants webhook; then
     [[ -n $webhook ]] || { echo 'the release has no webhook' >&2; return 1; }
     # shellcheck disable=SC2034 # for case-webhook.sh
-    WEBHOOK=$webhook hook_secret=$(openssl rand -hex 32)
+    hook_secret=$(openssl rand -hex 32)
   fi
-  for file in "$here"/case-*.sh; do case_files+=("--from-file=$file"); done
+  for file in "$here"/case-*.sh "$here"/*.py; do case_files+=("--from-file=$file"); done
   if [[ -z $WRAPPER_IMAGE ]]; then
     operator=$(kubectl -n "$OPERATOR_NAMESPACE" get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
@@ -407,7 +420,7 @@ case_stop() {
 }
 
 # The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in webhook self pod login history data; do # one case-<group>.sh each
+for group in webhook self pod login history data triggers load; do # one case-<group>.sh each
   # shellcheck source=/dev/null
   . "$here/case-$group.sh"
 done
@@ -432,24 +445,26 @@ loaded() { # case...
   done
 }
 loaded "${cases[@]}"
+# They change what the others use (the token, the controller): alone, after them.
+alone=(data-rotate history-expiry)
 setup || setup_failed 'see the lines above'
 for c in "${cases[@]}"; do
-  [[ $c == data-rotate ]] || run_case "$c" >&2 &
+  [[ " ${alone[*]} " == *" $c "* ]] || run_case "$c" >&2 &
 done
 # Not a plain wait: the port-forward never ends.
 for job in $(jobs -p); do
   [[ $job == "$port_forward" ]] || wait "$job" || true
 done
-# It changes what the other data cases log in with: alone, and in the foreground, where an
-# interrupt still reaches its restore.
-if wants data-rotate; then
+# In the foreground, where an interrupt still reaches the restore of data-rotate.
+for c in "${alone[@]}"; do
+  wants "$c" || continue
   set +e
   (
     set -e
-    run_case data-rotate
+    run_case "$c"
   ) >&2
   set -e
-fi
+done
 
 passed=0
 for c in "${cases[@]}"; do
