@@ -485,7 +485,8 @@ spec:
   `stopHooks` run with `AASO_STOP_REASON=self_close`; `stopMessage` is not typed. A new event
   starts a new Session. The history shows the reason `self_closed`, with the first 4096
   characters of the explanation as `message`.
-- An interrupt drops waiting commands and the wish to close.
+- An interrupt drops waiting commands and the wish to close, but only while a turn runs. Otherwise
+  it is refused with 409 `no_turn` and drops nothing.
 - A changed list applies when the next pod of a session starts.
 - While `enabled` is true, `session` is refused as a name in `mcpServerRefs`.
 - An Agent whose `claudeSettings` has `allowedMcpServers` must allow the server `session`, on

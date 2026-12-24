@@ -77,7 +77,9 @@ read yet, the command, the next message, waiting messages. From the call until t
 is typed, `POST /v1/messages` answers 409 `busy`, on both lanes. One exception: when no turn
 runs and the command waits only for a message that claude never read, a message is taken; while
 its turn runs it is 409 again, and at its end the unread one is dropped and the command starts.
-`POST /v1/interrupt` drops the commands, the next message and the wish to close.
+While a turn runs, `POST /v1/interrupt`
+drops the commands, the next message and the wish to close; with no turn running it answers 409
+`no_turn` and drops nothing.
 
 The turns of the command and of the next message, and their `user.message`, have the source
 `self`; the message has the id `aaso:self:<random>`. Claude Code 2.1.357 writes the records of a

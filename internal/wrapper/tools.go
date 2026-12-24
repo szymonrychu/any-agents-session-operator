@@ -96,8 +96,9 @@ func (r *Runtime) selfClose(_ context.Context, _ *mcp.CallToolRequest, in selfCl
 	if !slices.Contains(r.cfg.SelfCommand, selfCloseEntry) {
 		return nil, nil, errors.New("self_close is not allowed here")
 	}
-	// Redacted before the cut: a cut secret is not recognised.
-	explanation := cutRunes(r.redactor.Redact(in.Explanation), maxExplanation)
+	// Redacted before the cut: a cut secret is not recognised. The event keeps the whole text.
+	whole := r.redactor.Redact(in.Explanation)
+	explanation := cutRunes(whole, maxExplanation)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
@@ -107,7 +108,7 @@ func (r *Runtime) selfClose(_ context.Context, _ *mcp.CallToolRequest, in selfCl
 		return nil, nil, errNotStarted
 	}
 	r.wish, r.activity = &explanation, time.Now()
-	r.broker.publish(events.Event{Type: events.SessionCloseRequested, TurnID: r.sess.TurnID(), Text: explanation})
+	r.broker.publish(events.Event{Type: events.SessionCloseRequested, TurnID: r.sess.TurnID(), Text: whole})
 	return answer(selfCloseAnswer)
 }
 

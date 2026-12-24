@@ -154,8 +154,11 @@ func TestSelfClose(t *testing.T) {
 	if b, _ := json.Marshal(out); len(b) >= 64<<10 {
 		t.Fatalf("state has %d bytes", len(b))
 	}
-	if e := ev.wait(t, "close requested", typed("session.close_requested")); e.Data["text"] != said {
-		t.Fatalf("event text = %.60q", e.Data["text"])
+	// The event keeps the whole text, up to the limit of every event.
+	e := ev.wait(t, "close requested", typed("session.close_requested"))
+	if text, _ := e.Data["text"].(string); !strings.HasPrefix(text, said) || len(text) < 700<<10 ||
+		strings.Contains(text, secret) || e.Data["truncated"] != true {
+		t.Fatalf("event text of %d bytes: %.60q", len(text), text)
 	}
 	if code, out := g.message("m1", "one more"); code != 202 {
 		t.Fatalf("message = %d %v", code, out)
