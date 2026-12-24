@@ -49,7 +49,8 @@ An answer is at most 40,000 bytes, so a page holds as many entries as fit.
 ### What does not fit
 
 - An entry of a list that is larger than a page comes without its labels, with `message` and
-  `prompt` cut to 200 characters and `cut: true`. The API shows it in full.
+  `prompt` cut to 200 characters and `cut: true`. The API shows it in full. `session_get` and
+  `queue_get` shrink the same way.
 - An event of `view=full` that is larger than a page is replaced by `id`, `type`, `bytes` and
   `cut: true`. Read it with `event_get`.
 - `event_get` answers raw text: a part of the event as the API sends it, cut between two
@@ -147,7 +148,8 @@ and writes down what it learned.
   Never a text, a prompt, the `id` of a message or a token.
 - A refused token: the reason, at most once in 10 s.
 
-No name or mail address of a person is logged. Reading calls are not logged.
+No name or mail address of a person is logged. A reading call is not logged, unless it fails
+inside: then the tool and the kind of the error.
 
 ## Risks
 
