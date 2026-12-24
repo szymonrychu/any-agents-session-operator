@@ -3,6 +3,9 @@
 # sessions-data, its Secrets and chart values). Apply in a Session namespace and set the wrapper
 # image as in quickstart.yaml.
 #
+# A dream must run more often than the historyHours of the pools it reads (72 by default), or
+# it misses runs.
+#
 # notes is an MCP server of your own that keeps text; set its url and login (mcp.yaml).
 #
 # The chart must also admit the pod of the CronJob to the API, with the Session namespace in

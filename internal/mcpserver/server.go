@@ -3,11 +3,13 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -35,9 +37,10 @@ const (
 )
 
 type server struct {
-	api  *api.Server
-	mcp  *mcp.Server
-	wait time.Duration // for a place
+	api      *api.Server
+	mcp      *mcp.Server
+	wait     time.Duration // for a place
+	toolTime time.Duration
 }
 
 // Handler serves the tools. Every request must have passed mcpauth.
@@ -49,7 +52,7 @@ func newServer(a *api.Server) *server {
 		// No list is announced as changing: a client could hold a stream open for that for ever.
 		mcp: mcp.NewServer(&mcp.Implementation{Name: "any-agents-session-operator", Version: "1"},
 			&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}}),
-		wait: placeWait,
+		wait: placeWait, toolTime: toolTime,
 	}
 	s.tools()
 	return s
@@ -57,26 +60,56 @@ func newServer(a *api.Server) *server {
 
 func (s *server) handler() http.Handler {
 	calls := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
-		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody, PropagateRequestCancellation: true,
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody,
 	})
 	places := make(chan struct{}, maxCalls)
 	// The place is taken before the body is read.
 	bounded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The SDK ends a call with its request for the newest protocol only; add does it for all.
+		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, r.Context()))
 		wait := time.NewTimer(s.wait)
 		defer wait.Stop()
 		select {
 		case places <- struct{}{}:
 			defer func() { <-places }()
+			if batch(w, r) {
+				refuse(w, http.StatusBadRequest, "bad_request")
+				return
+			}
 			calls.ServeHTTP(w, r)
 		case <-wait.C:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"too_many_requests"}`))
+			refuse(w, http.StatusServiceUnavailable, "too_many_requests")
 		case <-r.Context().Done():
 		}
 	})
 	return http.NewCrossOriginProtection().Handler(bounded)
 }
+
+// batch reports whether the body is a JSON-RPC batch. The SDK runs all calls of one at once,
+// which would pass the places and the size of an answer.
+func batch(w http.ResponseWriter, r *http.Request) bool {
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxBody))
+	r.Body = io.NopCloser(body)
+	for {
+		b, err := body.ReadByte()
+		switch {
+		case err != nil:
+			return false // the SDK reads into the same error
+		case b != ' ' && b != '\t' && b != '\r' && b != '\n':
+			_ = body.UnreadByte()
+			return b == '['
+		}
+	}
+}
+
+func refuse(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
+}
+
+// requestKey holds the context of the HTTP request of a call.
+type requestKey struct{}
 
 // refusal is an error of a tool that the API does not have.
 type refusal struct{ Code, Field string }
@@ -98,8 +131,12 @@ func add[In any](s *server, name, about string, changes bool, target func(In) st
 		tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
 	}
 	s.mcp.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, toolTime)
+		ctx, cancel := context.WithTimeout(ctx, s.toolTime)
 		defer cancel()
+		// A client that left gets no answer, so its place is given back at once.
+		if request, ok := ctx.Value(requestKey{}).(context.Context); ok {
+			defer context.AfterFunc(request, cancel)()
+		}
 		var args In
 		var aimed string
 		texts, err := run(ctx, name, func(ctx context.Context) (any, error) {
@@ -120,7 +157,8 @@ func add[In any](s *server, name, about string, changes bool, target func(In) st
 			if unknown != "" {
 				result = unknown
 				// The error itself may quote a message: an admission webhook can.
-				if !changes {
+				// A client that hung up is no fault of the server.
+				if !changes && !errors.Is(err, context.Canceled) {
 					slog.Error("mcp tool failed", "tool", name, "kind", unknown)
 				}
 			}

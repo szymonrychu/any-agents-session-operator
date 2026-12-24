@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -38,7 +40,8 @@ var algorithms = []jose.SignatureAlgorithm{
 func (a *Auth) startDiscovery(ctx context.Context) {
 	limited := capped{&http.Client{Timeout: loginTimeout}}
 	a.discovery = oidc.ClientContext(ctx, &http.Client{Transport: limited})
-	a.keys = oidc.ClientContext(ctx, &http.Client{Transport: &paused{next: limited, now: func() time.Time { return a.now() }}})
+	a.fetch = &paused{next: limited, now: func() time.Time { return a.now() }}
+	a.keys = oidc.ClientContext(ctx, &http.Client{Transport: a.fetch})
 	a.trying, a.tried = true, a.now()
 	go a.discover()
 }
@@ -89,7 +92,12 @@ func (a *Auth) checkOIDC(ctx context.Context, token string) (Login, string) {
 	}
 	verified, err := verifier.Verify(ctx, token)
 	if err != nil {
-		return Login{}, a.why(signed.UnsafePayloadWithoutVerification())
+		reason := a.why(signed.UnsafePayloadWithoutVerification())
+		// Without the keys a token is not known to be forged, and 401 makes a client drop it.
+		if reason == badSignature && a.fetch.failed.Load() {
+			reason = unavailable
+		}
+		return Login{}, reason
 	}
 	var claims struct {
 		NotBefore *float64 `json:"nbf"`
@@ -123,7 +131,7 @@ func (a *Auth) why(payload []byte) string {
 	case !slices.Contains(claims.Audience, a.config.Audience):
 		return "wrong audience"
 	}
-	return "bad signature"
+	return badSignature
 }
 
 // cut keeps at most n bytes of s, at a character boundary.
@@ -153,10 +161,13 @@ func (c capped) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // paused answers from the last good key set while the last fetch is younger than keyPause, so
-// that forged key ids cannot flood the login server.
+// that forged key ids cannot flood the login server. failed says that the last fetch gave no
+// keys; each such fetch is logged once.
 type paused struct {
 	next http.RoundTripper
 	now  func() time.Time
+
+	failed atomic.Bool
 
 	mu      sync.Mutex
 	fetched time.Time
@@ -168,13 +179,13 @@ func (p *paused) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer p.mu.Unlock()
 	if now := p.now(); p.fetched.IsZero() || now.Sub(p.fetched) >= keyPause {
 		p.fetched = now
-		response, err := p.next.RoundTrip(r)
-		if err != nil || response.StatusCode != http.StatusOK {
-			return response, err
-		}
-		if p.good, err = io.ReadAll(response.Body); err != nil {
+		good, err := p.keys(r)
+		p.failed.Store(err != nil)
+		if err != nil {
+			slog.Error("mcp login keys not fetched", "url", r.URL.Redacted(), "err", cut(err.Error(), 200))
 			return nil, err
 		}
+		p.good = good
 	}
 	if p.good == nil {
 		return nil, errors.New("no keys from the login server yet")
@@ -183,4 +194,25 @@ func (p *paused) RoundTrip(r *http.Request) (*http.Response, error) {
 		StatusCode: http.StatusOK, Header: http.Header{},
 		Body: io.NopCloser(bytes.NewReader(p.good)), Request: r,
 	}, nil
+}
+
+// keys fetches the key set; an answer without a key is a failure.
+func (p *paused) keys(r *http.Request) ([]byte, error) {
+	response, err := p.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	var set jose.JSONWebKeySet
+	if err := json.Unmarshal(body, &set); err != nil || len(set.Keys) == 0 {
+		return nil, errors.New("no key set in the answer")
+	}
+	return body, nil
 }

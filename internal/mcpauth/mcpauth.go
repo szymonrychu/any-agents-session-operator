@@ -43,6 +43,7 @@ type Auth struct {
 
 	// Set with an issuer only: how to reach the login server.
 	discovery, keys context.Context
+	fetch           *paused // of the keys
 
 	mu       sync.Mutex
 	verifier *oidc.IDTokenVerifier // nil until the discovery worked
@@ -131,6 +132,8 @@ const (
 	missing     = "missing"
 	unavailable = "unavailable"
 	malformed   = "malformed"
+
+	badSignature = "bad signature"
 )
 
 // check returns an empty reason for a request that passes.

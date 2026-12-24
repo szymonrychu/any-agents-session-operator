@@ -285,12 +285,13 @@ func (e *env) object(tool string, args any) map[string]any {
 	return decoded(e.t, blocks[0])
 }
 
-func (e *env) fails(tool string, args any, want string) {
+func (e *env) fails(tool string, args any, want string) []string {
 	e.t.Helper()
 	blocks, failed := e.call(tool, args)
 	if !failed || len(blocks) != 1 || decoded(e.t, blocks[0])["error"] != want {
 		e.t.Errorf("%s %v: %v, want %s", tool, args, blocks, want)
 	}
+	return blocks
 }
 
 func decoded(t *testing.T, text string) map[string]any {
@@ -532,7 +533,7 @@ func TestAnswersFit(t *testing.T) {
 
 func TestALargeEventInParts(t *testing.T) {
 	e := newEnv(t, interceptor.Funcs{})
-	large := strings.Repeat("é€a", 768<<10/6)
+	large := strings.Repeat("é€ab", 768<<10/7)
 	e.archive.events = []archive.Event{
 		{Run: 1, Seq: 1, Data: json.RawMessage(`{"type":"user.message","text":"a"}`)},
 		{Run: 1, Seq: 2, Data: json.RawMessage(`{"type":"agent.message","text":"` + large + `"}`)},
@@ -563,28 +564,47 @@ func TestALargeEventInParts(t *testing.T) {
 
 	want := e.plain("GET", "/v1/history/uid-gone/1/2", "")
 	args := map[string]any{"uid": "uid-gone", "run": 1, "seq": 2}
+	e.parts(args, want)
+	for _, offset := range []int{strings.Index(want, "é") + 1, len(want), -1} {
+		args["offset"] = offset
+		e.fails("event_get", args, "bad_request")
+	}
+
+	// Bytes that are no UTF-8 take three bytes each as sent, unless they are replaced first.
+	for _, text := range []string{strings.Repeat("\xff", 90000), strings.Repeat("\x80", 90000), strings.Repeat("a\xff", 45000)} {
+		e.archive.events = []archive.Event{{Run: 1, Seq: 2, Data: json.RawMessage(`{"type":"agent.message","text":"` + text + `"}`)}}
+		want := strings.ToValidUTF8(e.plain("GET", "/v1/history/uid-gone/1/2", ""), "\uFFFD")
+		e.parts(map[string]any{"uid": "uid-gone", "run": 1, "seq": 2}, want)
+	}
+	// Under a page as stored, over it as sent: call fails on an answer past the limit.
+	e.archive.events[0].Data = json.RawMessage(`{"type":"agent.message","text":"` + strings.Repeat("a\xff", 15000) + `"}`)
+	page := e.object("history_get", map[string]any{"uid": "uid-gone", "run": 1, "view": "full"})
+	if events := page["events"].([]any); len(events) != 1 || events[0].(map[string]any)["cut"] != true {
+		t.Errorf("full: %.200v", events)
+	}
+}
+
+// parts reads an event with event_get to its end and checks that the parts put together are want.
+func (e *env) parts(args map[string]any, want string) {
+	e.t.Helper()
 	var got strings.Builder
 	for {
 		blocks, failed := e.call("event_get", args)
 		if failed || !utf8.ValidString(blocks[0]) {
-			t.Fatalf("%.200v", blocks)
+			e.t.Fatalf("%.200v", blocks)
 		}
 		got.WriteString(blocks[0])
 		if len(blocks) == 1 {
 			break
 		}
-		more := decoded(t, blocks[1])
+		more := decoded(e.t, blocks[1])
 		if more["bytes"] != float64(len(want)) || more["next"] != float64(got.Len()) {
-			t.Fatalf("%v after %d of %d", more, got.Len(), len(want))
+			e.t.Fatalf("%v after %d of %d", more, got.Len(), len(want))
 		}
 		args["offset"] = got.Len()
 	}
 	if got.String() != want {
-		t.Fatalf("%d bytes, want %d", got.Len(), len(want))
-	}
-	for _, offset := range []int{strings.Index(want, "é") + 1, len(want), -1} {
-		args["offset"] = offset
-		e.fails("event_get", args, "bad_request")
+		e.t.Fatalf("%d bytes, want %d", got.Len(), len(want))
 	}
 }
 
@@ -609,7 +629,10 @@ func TestErrorsQuoteNothing(t *testing.T) {
 
 	send := map[string]any{"id": "id-of-the-message", "namespace": "team", "pool": "p", "text": message}
 	for tool, args := range map[string]map[string]any{"message_send": send, "session_stop": {"namespace": "team", "name": "s"}} {
-		e.fails(tool, args, "internal")
+		answer := strings.Join(e.fails(tool, args, "internal"), "")
+		if strings.Contains(answer, prompt) || strings.Contains(answer, message) {
+			t.Errorf("%s: the answer quotes: %s", tool, answer)
+		}
 	}
 	mu.Lock()
 	logged := log.String()
@@ -688,12 +711,56 @@ func TestPlaces(t *testing.T) {
 	if code, body := e.post(listTools); code != http.StatusServiceUnavailable || !strings.Contains(body, "too_many_requests") {
 		t.Errorf("one more: %d %s", code, body)
 	}
+	// Only the refusal needs a short wait; a slow machine must not fail the next call.
+	e.server.wait = time.Minute
 	e.archive.hold <- struct{}{}
 	if code, body := e.post(listTools); code != http.StatusOK {
 		t.Errorf("after one ended: %d %s", code, body)
 	}
 	close(e.archive.hold)
 	held.Wait()
+
+	// The calls of a batch would run at once in one place.
+	batch := " \r\n\t[" + listTools + "," + listTools + "]"
+	for _, header := range [][]string{nil, {"Mcp-Protocol-Version", "2025-03-26"}} {
+		if code, body := e.post(batch, header...); code != http.StatusBadRequest || !strings.Contains(body, "bad_request") {
+			t.Errorf("batch %v: %d %s", header, code, body)
+		}
+	}
+	if code, body := e.post(" \r\n\t" + listTools); code != http.StatusOK {
+		t.Errorf("white space first: %d %s", code, body)
+	}
+
+	// A client that leaves gives its place back; without that the calls below would hold it
+	// for the time of a tool.
+	e.server.toolTime = time.Hour
+	e.archive.hold = make(chan struct{})
+	defer close(e.archive.hold)
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	for range maxCalls {
+		held.Go(func() {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.mcp, strings.NewReader(get))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			if res, err := (&http.Client{Transport: bearer{}}).Do(req); err == nil {
+				_ = res.Body.Close()
+				t.Errorf("a held call answered %d", res.StatusCode)
+			}
+		})
+	}
+	for range maxCalls {
+		<-e.archive.holding
+	}
+	leave()
+	held.Wait()
+	if code, body := e.post(listTools); code != http.StatusOK {
+		t.Errorf("after the clients left: %d %s", code, body)
+	}
 
 	if code, _ := e.post(listTools, "Origin", "https://elsewhere.example.com"); code != http.StatusForbidden {
 		t.Errorf("foreign origin: %d", code)

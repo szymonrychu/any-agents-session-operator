@@ -26,6 +26,7 @@ type Server struct {
 	number  int
 	fetches int
 	down    bool
+	keys    string
 }
 
 // New starts a login server whose tokens are for audience.
@@ -58,6 +59,10 @@ func (s *Server) Handler() http.Handler {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.fetches++
+		if s.keys != "" {
+			_, _ = w.Write([]byte(s.keys))
+			return
+		}
 		reply(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
 			{Key: &s.key.PublicKey, KeyID: s.keyID(), Algorithm: string(jose.RS256), Use: "sig"},
 		}})
@@ -144,6 +149,13 @@ func (s *Server) SetDown(down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.down = down
+}
+
+// SetKeys makes the key endpoint answer body; empty gives the key set again.
+func (s *Server) SetKeys(body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = body
 }
 
 func (s *Server) keyID() string { return fmt.Sprintf("key-%d", s.number) }

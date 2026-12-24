@@ -60,8 +60,15 @@ func Read(ctx context.Context, l Log, k archive.SessionKey, run int, q Query) (P
 		}
 		read += len(e.Data)
 		out, err := render(run, e, q.View, q.Types)
-		if err == nil && q.EventBytes > 0 && len(out) > q.EventBytes {
-			out, err = name(run, e, len(out))
+		if err == nil && q.EventBytes > 0 {
+			// With a limit on the event, count it as JSON sends it: each byte that is no UTF-8
+			// would become three.
+			if !utf8.Valid(out) {
+				out = bytes.ToValidUTF8(out, []byte("\uFFFD"))
+			}
+			if len(out) > q.EventBytes {
+				out, err = name(run, e, len(out))
+			}
 		}
 		if err != nil {
 			return Page{}, err

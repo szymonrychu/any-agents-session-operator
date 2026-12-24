@@ -173,7 +173,7 @@ var (
 )
 
 // Reason is the status and the code of a refusal, wrapped ones too; false for an error that is
-// none. It is the switch of failWith without its default: 504 "timeout" is in it.
+// none. failWith answers with it; 504 "timeout" is among them.
 func Reason(err error) (status int, code string, known bool) {
 	var e apiError
 	switch {
