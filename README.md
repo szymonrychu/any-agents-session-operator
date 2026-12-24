@@ -40,10 +40,15 @@ cluster equal to git makes it again and runs the work again, for ever. Use a `Sc
 [docs/triggers.md](docs/triggers.md#what-you-have-to-know), which also has the rest you have to know
 about the end of a Session, webhooks and schedules.
 
+A `Session` is not made while something it needs is missing, and what a living Session uses cannot
+be deleted: see [docs/references.md](docs/references.md).
+
 ## Limits
 
 - Reading [History](#history) needs no login: whoever reaches the API port reads the finished
   runs of all pools.
+- What a living Session uses cannot be deleted, but Kubernetes has no lock over two objects: a
+  creation and a deletion within the same milliseconds can [both pass](docs/references.md#what-is-locked).
 - One login of the [MCP server for data](#mcp-server-for-data) reads and deletes the data of
   all pools: there are no logins per pool there.
 - It needs Cilium: the network boundary of a session is a `CiliumNetworkPolicy`.
@@ -90,11 +95,13 @@ about the end of a Session, webhooks and schedules.
 ## Install
 
 Needs: Kubernetes with Cilium, `helm`, `helmfile`, `kubectl`, `jq`, a PostgreSQL (the
-example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim).
+example uses CloudNativePG) and an S3 bucket (the example uses an ObjectBucketClaim). The account
+that installs needs the right on `validatingwebhookconfigurations`; more on that in
+[docs/references.md](docs/references.md#installing).
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.10.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.11.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -160,11 +167,22 @@ the API reads no Secret. The condition `TokenReady` says whether the pool is ope
 
 To replace a token, `kubectl -n sessions delete secret <pool>-token`. The operator makes a new
 one within a minute, and until then the old one may still work. Deleting the pool deletes the
-Secret.
+Secret. A pool [cannot be deleted](docs/references.md#deleting-a-pool) while a Session of it
+lives; messages that still wait for a slot are dropped with it.
 
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+## Upgrading from 0.10.0
+
+Running Sessions go on. There is no migration, the wrapper protocol stays `4` and Agents can keep
+their image. A pool whose room is missing turns `Accepted: False` and keeps its messages. For the
+minute in which the API pods are replaced, `kubectl` and Helm may get `failed calling webhook`
+when they create a Session or delete one of the [guarded kinds](docs/references.md#what-is-locked);
+the operator's own Sessions start as always. Whoever installs the chart now needs the right to make
+a `ValidatingWebhookConfiguration`, and a diff with helm-diff needs `--dry-run=server` to show the
+certificate as it stays.
 
 ## Upgrading from 0.9.0
 
@@ -288,7 +306,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -407,7 +425,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.10.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:

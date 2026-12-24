@@ -7,6 +7,7 @@
 # namespaces: with networkPolicy.enabled the chart admits their session pods to that port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
+# The lock case is left out when the release has no chat port or no ValidatingWebhookConfiguration.
 set -euo pipefail
 
 NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
@@ -27,6 +28,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/case-self.sh"
 # shellcheck source=case-chat.sh
 . "$here/case-chat.sh"
+# shellcheck source=case-lock.sh
+. "$here/case-lock.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
@@ -36,14 +39,11 @@ auth() { printf 'Authorization: Bearer %s\n' "$(k get secret "${token_secret:-aa
 api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
 
 cleanup() {
-  # The pool first, so that no new Session comes; a Session needs its Agent to go.
-  local sessions failed=0 # every step is tried
-  k delete sessionpool/aaso-test sessionpool/aaso-test-chat --ignore-not-found --timeout=60s || failed=1
+  # The pools first, so that no new Session comes; a Session needs its Agent to go.
+  local failed=0 # every step is tried
+  end_pools aaso-test aaso-test-chat || failed=1
+  cleanup_lock || failed=1
   k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
-  # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-test")]}session/{.metadata.name} {end}{range .items[?(@.spec.poolRef=="aaso-test-chat")]}session/{.metadata.name} {end}') || failed=1
-  # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
   k delete agent/aaso-test agent/aaso-test-chat agentschat/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
     pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
     --ignore-not-found --timeout=90s || failed=1
@@ -90,8 +90,9 @@ setup() {
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
     WRAPPER_IMAGE=${operator/session-operator:/session-wrapper:}
   fi
+  # By name: other Services of the API's pods carry its labels too.
   api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
-    -o jsonpath='{.items[0].metadata.name}') || return
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -- '-api$') || return
   chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
     -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
   api_address=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
@@ -99,6 +100,15 @@ setup() {
     cases+=(chat)
   else
     echo 'skip chat: the release has no chat port'
+  fi
+  local lock
+  lock=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
+  if [[ -z $lock ]]; then
+    echo "skip lock: the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
+  elif [[ -z $chat ]]; then
+    echo 'skip lock: it needs a room, and the release has no chat port'
+  else
+    cases+=(lock)
   fi
   for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
@@ -193,6 +203,7 @@ YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
   [[ -z $chat ]] || setup_chat || return
+  [[ " ${cases[*]} " != *' lock '* ]] || setup_lock || return
   if [[ -n $webhook ]]; then
     apply <<YAML || return
 apiVersion: v1

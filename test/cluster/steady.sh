@@ -150,7 +150,8 @@ k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
 apply() { k apply -f - >&2; }
 service() { # component
   kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$1" \
-    -o jsonpath='{range .items[*]}http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local:{.spec.ports[0].port}{end}'
+    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.namespace} {.spec.ports[0].port}{"\n"}{end}' |
+    awk -v end="-$1\$" '$1 ~ end { printf "http://%s.%s.svc.cluster.local:%s", $1, $2, $3 }' # by name: others carry the label too
 }
 
 cleanup() {

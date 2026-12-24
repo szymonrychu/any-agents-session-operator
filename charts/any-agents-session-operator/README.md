@@ -62,6 +62,35 @@ A network policy of an MCP server has to admit the gateway's pods: those of the 
 namespace with the labels `app.kubernetes.io/name: any-agents-session-operator`,
 `app.kubernetes.io/instance: <release>` and `app.kubernetes.io/component: mcp-gateway`.
 
+## Admission
+
+Always on. The API answers a validating admission webhook on port 9443, behind the Service
+`<fullname>-admission`:
+
+- A Session is not created while something it needs is missing: its Agent, pool or a room, or the
+  AgentAuth, an AgentMcpServer, override or AgentHttpEgress of its Agent. All that is missing is
+  named.
+- What a Session that may still run uses is not deleted: its Agent, pool, rooms and what that
+  Agent links. The refusal names the Sessions.
+
+The chart makes the certificate, for ten years, in the Secret `<fullname>-admission`, and keeps it
+over upgrades with `lookup`. `helm template` and a diff without cluster access show a new one each
+time; with helm-diff, `--dry-run=server` stops that. A changed certificate is read without a
+restart.
+
+`failurePolicy` is `Fail`: while no copy of the API answers, both are refused. The controller may
+still create its Sessions, and a namespace can still be deleted. The way out by hand is to delete
+the ValidatingWebhookConfiguration `<release namespace>-<fullname>`; the next upgrade makes it
+again.
+
+The port is open to every pod, also with `networkPolicy.enabled`, because a NetworkPolicy cannot
+name the API server. It answers with names of objects and Sessions only. Each copy holds at most
+32 MiB of request bodies in work, answers 503 beyond that, and checks 4 requests at once. One that
+waited 5 s for its turn is refused as `not checked`: send it again.
+
+The webhook covers the `namespaces` only. The ValidatingWebhookConfiguration is cluster-wide, so
+whoever installs or upgrades the chart needs the right to make one.
+
 ## Chat
 
 `chat.enabled` lets the sessions of an `AgentsChat` message each other. The API serves them on
@@ -130,7 +159,8 @@ Delete them by hand. `files/crds` is a link to `config/crd`.
 
 ## Access
 
-Roles and RoleBindings only in the listed namespaces. The controller makes the token of each
+Roles and RoleBindings only in the listed namespaces; the one object of the release outside them
+and the release namespace is the ValidatingWebhookConfiguration of "Admission". The controller makes the token of each
 SessionPool in the Secret `<pool>-token`; the API has no right on Secrets.
 
 What RBAC cannot express:

@@ -153,16 +153,23 @@ func SetupConditions(mgr ctrl.Manager, operatorLabels map[string]string, chatOn 
 	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.SessionPool{}).
 		Watches(&v1alpha1.Agent{}, refs).Watches(&v1alpha1.AgentMcpServer{}, refs).
 		Watches(&v1alpha1.AgentMcpServerToolOverride{}, refs).Watches(&v1alpha1.AgentHttpEgress{}, refs).
-		Watches(&v1alpha1.AgentAuth{}, refs).Complete(pools)
+		Watches(&v1alpha1.AgentAuth{}, refs).Watches(&v1alpha1.AgentsChat{}, refs).Complete(pools)
 }
 
 func poolCheck(c client.Client) func(context.Context, *v1alpha1.SessionPool) error {
 	return func(ctx context.Context, p *v1alpha1.SessionPool) error {
+		missing, err := Missing(ctx, c, p.Namespace, v1alpha1.SessionSpec{AgentRef: p.Spec.AgentRef, ChatRefs: p.Spec.ChatRefs})
+		if err != nil {
+			return err
+		}
+		if missing != "" {
+			return errors.New(missing)
+		}
 		var agent v1alpha1.Agent
 		if err := c.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: string(p.Spec.AgentRef)}, &agent); err != nil {
 			return err
 		}
-		_, err := linked(ctx, c, &agent)
+		_, err = linked(ctx, c, &agent)
 		return err
 	}
 }
