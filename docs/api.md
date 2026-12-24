@@ -2,8 +2,9 @@
 
 Clients talk only to this API, never to session pods. Every `/v1` call needs
 `Authorization: Bearer <token>`: the admin token, or the token of one SessionPool
-(`spec.accessTokenSecretRef`; a rotation takes effect within a minute). A pool token sees
-its pool, items and Sessions only; everything else answers 404. There are no query tokens.
+(in the Secret `<pool>-token`, made by the operator; a deleted Secret is replaced within a
+minute). A pool token sees its pool, items and Sessions only; everything else answers 404.
+There are no query tokens.
 
 ## Endpoints
 

@@ -20,13 +20,11 @@ kind: Agent
 metadata:
   name: quickstart-mcp
 spec:
+  authRef: claude
   harness:
     image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.3.0
-  envs:
-    - {name: CLAUDE_CODE_OAUTH_TOKEN, value: placeholder}
   mcpServerRefs:
     - name: my-tools
-  egressRefs: [anthropic]
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool
@@ -35,4 +33,3 @@ metadata:
 spec:
   agentRef: quickstart-mcp
   maxSessions: 1
-  accessTokenSecretRef: {name: quickstart-pool-token, key: token}
