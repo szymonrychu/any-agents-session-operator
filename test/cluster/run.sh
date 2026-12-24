@@ -11,6 +11,7 @@
 #     tr-payloads tr-background tr-idle-race tr-memory tr-bad-image       (case-triggers.sh)
 #     history-load history-expiry                                         (case-load.sh)
 #     self-name self-many                                                 (case-self.sh)
+#     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
 # NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
@@ -19,6 +20,8 @@
 # tr-payloads and tr-memory: a webhook that admits their pods aaso-test-*-send (label aaso-test=true).
 # tr-idle-race: the clock of this machine agrees with the cluster's.
 # tr-bad-image: controller.extraArgs [--start-timeout=60s, --start-backoff=1s, --start-backoff-max=5s].
+# gv-*: apiIngressFrom as above (gv-net, gv-stop), and nodes that gVisor starts on (up.sh). gv-long
+# takes GV_LONG_ROUNDS (2) rounds, GV_LONG_EVERY (180) seconds apart.
 # history-load: apiIngressFrom as above, and nodes/proxy for the memory (also tr-memory).
 # history-expiry, on a throwaway cluster only, as it writes to the database and restarts the
 # controller, after the others: PSQL (a command that reads SQL, e.g. "kubectl -n db exec -i
@@ -329,7 +332,7 @@ case_stop() {
 }
 
 # The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in webhook self pod login history data triggers load; do # one case-<group>.sh each
+for group in webhook self pod login history data triggers load gvisor; do # one case-<group>.sh each
   # shellcheck source=/dev/null
   . "$here/case-$group.sh"
 done

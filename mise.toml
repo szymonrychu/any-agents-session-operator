@@ -4,6 +4,8 @@ golangci-lint = "2.15.0"
 gitleaks = "8.30.1"
 pre-commit = "4.7.0"
 helm = "4.2.4"
+kind = "0.33.0"
+kubectl = "1.37.0"
 
 [env]
 CGO_ENABLED = "0"
@@ -67,3 +69,19 @@ run = "test/demand/run.sh git"
 [tasks."demand:load"]
 description = "Run the load check (data-load) on one API copy"
 run = "test/demand/run.sh load"
+
+[tasks."cluster:up"]
+description = "kind cluster with the operator; needs CLUSTER_KUBECONFIG (parameters in test/cluster/up.sh)"
+run = "test/cluster/up.sh up"
+
+[tasks."cluster:down"]
+description = "Delete the kind cluster"
+run = "test/cluster/up.sh down"
+
+[tasks."cluster:smoke"]
+description = "Run the default cluster cases (test/cluster/run.sh)"
+run = "test/cluster/up.sh run"
+
+[tasks."cluster:case"]
+description = "Run cluster cases by name"
+run = "test/cluster/up.sh run"
