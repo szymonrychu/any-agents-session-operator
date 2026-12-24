@@ -714,10 +714,16 @@ func TestExitCodes(t *testing.T) {
 		code     int32
 		failures int32
 		resume   string
+		message  string // the container's termination message
+		want     string // the start of the Session's message, "" for none of the container's
 	}{
 		{code: 3, failures: 1, resume: "start "},
 		{code: 4, failures: 1, resume: "start "},
 		{code: 5, resume: "start "},
+		{code: 128, failures: 1, resume: "start ", message: "gVisor did not start: x", want: "gVisor did not start: x"},
+		{code: 3, failures: 1, resume: "start ", message: "gVisor did not start: x"},
+		// An agent can write it, so it is cut, here inside a rune.
+		{code: 128, failures: 1, resume: "start ", message: "x" + strings.Repeat("\u00e9", 2500), want: "x" + strings.Repeat("\u00e9", 511)},
 	} {
 		t.Run(strconv.Itoa(int(c.code)), func(t *testing.T) {
 			w := newWorld(t)
@@ -725,16 +731,31 @@ func TestExitCodes(t *testing.T) {
 			w.slots.grant("s-1")
 			w.reconcile("s")
 			w.runPod("s-1")
-			w.reconcile("s")
+			// A pod with a message never served its wrapper: the Session stays Starting.
+			if c.message == "" {
+				w.reconcile("s")
+			}
 			p := &corev1.Pod{}
 			must(t, w.get(w.real("s-1")+"-x", p))
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "agent", Image: "img", ImageID: "img",
-				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: c.code}}}}
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: c.code, Message: c.message}}}}
 			must(t, k8s.Status().Update(t.Context(), p))
 			w.endJob("s-1", false)
+			job := &batchv1.Job{}
+			must(t, w.get(w.real("s-1"), job))
+			job.Status.Conditions[1].Message = "Job has reached the specified backoff limit"
+			must(t, k8s.Status().Update(t.Context(), job))
 			w.reconcile("s")
 			if got := w.session("s").Status; got.Phase != v1alpha1.PhaseFailed || got.StartFailures != c.failures {
 				t.Errorf("%+v", got)
+			}
+			got, want := w.session("s").Status.Message, c.want
+			if want == "" {
+				want = "Job has reached the specified backoff limit"
+			}
+			// A run that was ready keeps its own message.
+			if c.code != 5 && got != want {
+				t.Errorf("message %q, want %q", got, want)
 			}
 			w.pod.calls, w.pod.state = nil, ""
 			w.slots.grant("s-2")

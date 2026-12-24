@@ -1,0 +1,16 @@
+# An Agent whose container runs inside gVisor (README, "gVisor"), on top of quickstart.yaml. Give a
+# SessionPool the agentRef gvisor. Set the wrapper image as in quickstart.yaml.
+# The Session namespace must not enforce the Pod Security levels baseline or restricted:
+# they refuse the seccomp and AppArmor profile Unconfined.
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: gvisor
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.6.0
+  gVisor:
+    enabled: true
+    # Another gVisor version; default: the operator's image.
+    # image: ghcr.io/szymonrychu/any-agents-session-gvisor:0.6.0

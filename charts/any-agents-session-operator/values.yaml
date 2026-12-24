@@ -83,6 +83,11 @@ controller:
   defaultHistoryHours: ""
   dedupRetention: ""
   proxyImage: ""
+  # Mounted into Agents with spec.gVisor; an empty tag is the chart's appVersion. Rules that
+  # rewrite container images do not cover image volumes: name a mirror here.
+  gvisorImage:
+    repository: ghcr.io/szymonrychu/any-agents-session-gvisor
+    tag: ""
   extraArgs: []
   resources:
     requests: {cpu: 25m, memory: 64Mi}

@@ -580,6 +580,13 @@ spec:
                   - name
                   type: object
                 type: array
+              gVisor:
+                properties:
+                  enabled:
+                    type: boolean
+                  image:
+                    type: string
+                type: object
               harness:
                 properties:
                   image:

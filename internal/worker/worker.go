@@ -54,11 +54,12 @@ type Options struct {
 	OperatorNamespace string
 	OperatorLabels    map[string]string
 	ProxyImage        string
+	GVisorImage       string
 	SessionPullSecret string
 	Gateway           render.Gateway
 
 	// Namespaces the manager is limited to; empty means all.
-	Namespaces []string
+	Namespaces   []string
 	StartTimeout time.Duration
 	Workers      int
 	// SessionWorkers is how many Sessions are reconciled at once.
@@ -137,6 +138,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		OperatorNamespace: o.OperatorNamespace,
 		OperatorLabels:    o.OperatorLabels,
 		ProxyImage:        o.ProxyImage,
+		GVisorImage:       o.GVisorImage,
 		SessionPullSecret: o.SessionPullSecret,
 		Gateway:           o.Gateway,
 		StartTimeout:      o.StartTimeout,
