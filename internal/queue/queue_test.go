@@ -295,7 +295,7 @@ func TestLimitsUnderConcurrentClaims(t *testing.T) {
 		add(t, q, poolA, fmt.Sprint("a", n), 0)
 		add(t, q, poolB, fmt.Sprint("b", n), 0)
 	}
-	l := Limits{Pools: map[PoolRef]int{poolA: 3}, Default: 6, Overall: 7}
+	l := Limits{Pools: map[PoolRef]int{poolA: 3}, Default: 6}
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
@@ -326,7 +326,7 @@ func TestLimitsUnderConcurrentClaims(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if len(seen) != 7 || run[poolA] > 3 || run[poolB] > 6 {
+	if len(seen) != 9 || run[poolA] != 3 || run[poolB] != 6 {
 		t.Fatalf("claimed %d: %v", len(seen), run)
 	}
 }

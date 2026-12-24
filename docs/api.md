@@ -72,6 +72,12 @@ MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and 
 with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 
+A token that opens nothing gets 404, whatever its body says. The requests with a body that one
+API copy works on may declare 16 MiB together, those of one pool's token half of that; a request
+without `Content-Length` counts as 2 MiB. One that does not fit gets 503 `too_many_requests`:
+send it again. A refusal is sent once the body, up to 2 MiB of it, was read.
+A read of the history that declares a body gets 400, after at most a second for that body.
+
 ## What a Session can reach
 
 The `methods` and `paths` of an egress rule bind only traffic that goes through the proxy,
@@ -90,6 +96,8 @@ checked when the stream opens only: an open one goes on after the token changed.
 `Last-Event-ID` or `after`; the header wins. `follow=false` ends after what exists now.
 `agent=main` leaves out every event of a subagent (those with `agent_id`); they leave no gap,
 and a stream resumed by id neither misses nor repeats one. Another value of `agent` is 400.
+
+A stream also ends when its API copy stops, as in an upgrade: resume it the same way.
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are

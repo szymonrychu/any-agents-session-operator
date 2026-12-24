@@ -350,7 +350,7 @@ func ended(w *world, name string) *v1alpha1.Session {
 	must(w.t, w.queue.MarkDelivered(ctx, messages[0].ID, "t"))
 
 	k := archive.SessionKey{Namespace: w.ns, Name: name, UID: string(s.UID)}
-	must(w.t, w.archive.PutTranscript(ctx, k, 2, "c", strings.NewReader("{}\n")))
+	must(w.t, w.archive.PutTranscript(ctx, k, 2, "c", strings.NewReader("{}\n"), 3))
 	must(w.t, w.archive.PutSubagents(ctx, k, 2, strings.NewReader("files")))
 	for run := range int32(2) {
 		w.record(s, run+1)

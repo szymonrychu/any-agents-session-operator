@@ -203,7 +203,9 @@ metadata:
     {{- include "aaso.labels" $root | nindent 4 }}
     app.kubernetes.io/component: {{ .component }}
 spec:
+  {{- if not (and $gateway $c.autoscaling.enabled) }}
   replicas: {{ $c.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "aaso.selector" $root | nindent 6 }}
@@ -219,6 +221,10 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      {{- if or $api $gateway }}
+      # A stopping copy accepts for 5s more, then gives what is in flight up to 60s.
+      terminationGracePeriodSeconds: 75
+      {{- end }}
       {{- with $s.pull }}
       imagePullSecrets: [{name: {{ .name }}}]
       {{- end }}
@@ -260,7 +266,7 @@ spec:
             {{- with $s.pull }}
             - --session-pull-secret={{ .name }}
             {{- end }}
-            {{- range $flag, $value := dict "max-sessions" $c.maxSessions "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "default-history-hours" $c.defaultHistoryHours "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
+            {{- range $flag, $value := dict "workers" $c.workers "start-timeout" $c.startTimeout "default-ttl" $c.defaultTTL "default-history-hours" $c.defaultHistoryHours "dedup-retention" $c.dedupRetention "proxy-image" $c.proxyImage }}
             {{- if ne (toString $value) "" }}
             - --{{ $flag }}={{ $value }}
             {{- end }}
