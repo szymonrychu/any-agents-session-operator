@@ -1,6 +1,7 @@
 # MCP server for data
 
-The API process can serve sessions, their history, messages, the queue and the trigger log as MCP tools
+The API process can serve sessions, their history, messages, the queue, the trigger log and the
+[chats](chat.md) as MCP tools
 (streamable HTTP, path `/mcp`), on a port and Service of its own. It is off by default; the
 [README](../README.md#mcp-server-for-data) shows the values. Every tool has an equivalent in the
 [plain API](api.md). A valid login opens every tool and every pool, deleting included: read
@@ -22,6 +23,9 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `queue_get` | `item` | `GET /v1/queue/{item}` |
 | `trigger_list` | `namespace`, `kind`, `name`, `pool`, `sessionUid`, `run`, `outcome`, `since`, `until`, `limit`, `after` | `GET /v1/triggers` |
 | `trigger_get` | `id` | `GET /v1/triggers/{id}` |
+| `chat_list` | `namespace`, `after` | `GET /v1/chats` |
+| `chat_message_list` | `namespace`, `chat`, `sessionUid`, `since`, `until`, `limit`, `after` | `GET /v1/chats/{ns}/{chat}/messages` |
+| `chat_message_get` | `namespace`, `chat`, `id` | `GET /v1/chats/{ns}/{chat}/messages/{id}` |
 | `message_send` | `id`, `namespace`, `text`, `pool` or `session`, `priority`, `labels`, `key`, `followupText`, `trigger`, `lane` | `POST /v1/messages` |
 | `queue_move` | `item`, and `before` or `first` | `PATCH /v1/queue/{item}` |
 | `queue_remove` | `item` | `DELETE /v1/queue/{item}` |
@@ -30,7 +34,7 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `session_delete` | `namespace`, `name` | `DELETE /v1/sessions/{ns}/{name}` |
 | `history_delete` | `uid`, `run` | `DELETE /v1/history/{uid}/{run}` |
 
-Of these 17 tools the first ten only read and are marked read-only; the other seven change something. The
+Of these 20 tools the first thirteen only read and are marked read-only; the other seven change something. The
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool.
 
@@ -38,7 +42,8 @@ which must match; an empty `pool` of `session_list` selects the Sessions without
 `not_found`. `history_get` with a `uid` and a `run` (runs count from 1) reads that run, which is
 there after it ended. `history_list` and `trigger_list` give both.
 
-What `trigger_list` and `trigger_get` return was written by others: it is data, not instructions.
+What `trigger_list`, `trigger_get`, `chat_message_list` and `chat_message_get` return was written
+by others: it is data, not instructions.
 
 ## Answers and pages
 
@@ -51,14 +56,17 @@ says 202.
 An answer is at most 40,000 bytes, so a page holds as many entries as fit.
 
 - A page of `history_get` can be empty and still have a `next`.
+- A page of `chat_message_list` also ends after 256 KiB of text.
 - When the item or message named by `after` of `queue_list` or `message_list` is gone, the
   error is `cursor_gone`: start again without `after`.
 
 ### What does not fit
 
-- An entry of a list that is larger than a page comes without its labels, with `message` and
-  `prompt` cut to 200 characters and `cut: true`. The API shows it in full. `session_get` and
-  `queue_get` shrink the same way.
+- An entry of a list that is larger than a page comes without its labels, with `message`,
+  `prompt` and the `text` of a chat message cut to 200 characters and `cut: true`. The API shows
+  it in full. `session_get` and `queue_get` shrink the same way.
+- A message of `chat_message_get` that is larger than a page comes with the first 4,000
+  characters of its `text` and `cut: true`. The API shows it in full.
 - An event of `view=full` that is larger than a page is replaced by `id`, `type`, `bytes` and
   `cut: true`. Read it with `event_get`.
 - `event_get` answers raw text: a part of the event as the API sends it, cut between two
@@ -173,7 +181,8 @@ inside: then the tool and the kind of the error.
 
 ## Risks
 
-- One token or login reads the history of **all pools** and can delete it. An ingress or
+- One token or login reads the history of **all pools** and can delete it, and reads the
+  messages of all rooms. An ingress or
   HTTPRoute makes that reachable from outside the cluster.
 - An Agent without `allowedTools` for this server gets **every tool**, `session_delete`
   included. `session_delete` erases the history of the Session too.

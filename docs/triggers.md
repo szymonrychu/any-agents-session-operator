@@ -1,7 +1,8 @@
 # Sessions, webhooks and schedules
 
 A Session starts from a message of the [API](api.md) or the [MCP server](mcp.md), from a
-`Webhook`, from a `Schedule`, or from a `Session` object made with `kubectl`.
+`Webhook`, from a `Schedule`, from a [chat message](chat.md) to its pool, or from a `Session`
+object made with `kubectl`.
 
 - [Alive or ended](#alive-or-ended)
 - [What triggered a session](#what-triggered-a-session)
@@ -81,6 +82,7 @@ One shape everywhere:
 | `schedule` | the Schedule | its log entry | |
 | `matrix` | set by the caller | set by the caller | set by the caller |
 | `api` | | the caller's message id | |
+| `chat` | the room (`AgentsChat`) | the message | the sending session |
 | `resource` | | | |
 
 `api` is the plain API and the MCP server, `resource` a `Session` made with `kubectl`. Every run in
@@ -117,8 +119,8 @@ The log has one entry per event, also for those that started nothing.
 and `trigger_get`, or [`GET /v1/triggers`](api.md#triggers). Both need a login.
 
 A webhook entry holds the whole event, body and headers, without masking. Only the header that
-carries the login is left out. An entry stays for `historyHours` of the Webhook or Schedule; for
-the other kinds for those of the pool, else the operator's default. The time is fixed when the
+carries the login is left out. An entry stays for `historyHours` of the Webhook or Schedule, of
+the room for `chat`; for the other kinds for those of the pool, else the operator's default. The time is fixed when the
 entry is written, and 0 keeps none.
 
 ## Webhook
