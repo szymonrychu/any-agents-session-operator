@@ -143,7 +143,7 @@ webhook:
   extraArgs: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
-    # Large events that arrive together took up to 2.4 GiB: with less a flood of them can get a
+    # Large events that arrive together took up to 2.6 GiB: with less a flood of them can get a
     # copy killed. See "Memory" in the README.
     limits: {memory: 3Gi}
 
