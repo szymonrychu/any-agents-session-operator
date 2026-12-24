@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	envPrefix          = "WRAPPER_"
+	envPrefix     = "WRAPPER_"
 	defaultListen = ":8080"
 
 	defaultStartTimeout   = 15 * time.Minute
