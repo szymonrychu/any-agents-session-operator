@@ -58,19 +58,24 @@ An answer is at most 40,000 bytes, so a page holds as many entries as fit.
   `cut: true`. Read it with `event_get`.
 - `event_get` answers raw text: a part of the event as the API sends it, cut between two
   characters. While there is more, a second block `{"bytes": 786432, "next": 39800}` follows;
-  pass `next` as `offset`. The parts put together are the event, byte for byte.
+  pass `next` as `offset`. The parts put together are the event, byte for byte if it is UTF-8.
+- Bytes that are no UTF-8 come as U+FFFD, in `event_get` and in `view=full`; `bytes` and
+  `offset` count the event after that.
 
 ## Errors and limits
 
 A refused call is a tool error with the code of the API, for example `not_found`,
 `not_queued`, `bad_move`, `no_turn`, `session_exists`, `timeout`, `bad_request`, or
 `cursor_gone` (above). An argument that cannot be decoded, an unknown one included, is
-`bad_request` with the name of the field. Anything unexpected is `internal`. No error quotes a
-message or a prompt.
+`bad_request` with the name of the field. Anything unexpected is `internal`. No error of a tool
+quotes a message or a prompt. A request that the MCP library cannot decode is answered with its
+error, which may quote parts of that request to the one who sent it.
+
+A JSON-RPC batch is refused with 400 `bad_request`: send one message per request.
 
 | Limit | Value |
 |---|---|
-| Calls at once per API copy, all tools together | 8. A further one waits up to 10 s, then gets 503 `too_many_requests`. |
+| Calls at once per API copy, all tools together | 8. A further one waits up to 10 s, then gets 503 `too_many_requests`. A client that leaves frees its place. |
 | Time of a tool | 30 s |
 | Request body | 2 MiB |
 | Answer | 40,000 bytes |
@@ -85,7 +90,7 @@ Every request needs `Authorization: Bearer <token>`. There are two logins; set o
 API does not start with the MCP server on and neither of them.
 
 A refused token gets 401 with `WWW-Authenticate: Bearer` and the reason in `error_description`:
-`expired`, `wrong audience`, `wrong issuer`, `bad signature` or `malformed`.
+`expired`, `not yet valid`, `wrong audience`, `wrong issuer`, `bad signature` or `malformed`.
 
 ### Static token
 
@@ -114,7 +119,8 @@ So the login server must
 
 The login server may be down when the API starts: the static token works, and an OIDC token gets
 503 until the discovery succeeds. Keys are fetched again for an unknown key id, at most once
-in 30 s, so a freshly rotated key can be refused for that long. The login server's certificate
+in 30 s, so a freshly rotated key can be refused for that long. While the last fetch failed, a
+token that the known keys do not verify gets 503 and not 401. The login server's certificate
 must be one the API image trusts.
 
 With `mcpServer.publicURL` set, `<publicURL>/.well-known/oauth-protected-resource/mcp` names
@@ -150,6 +156,7 @@ and writes down what it learned.
   claims `sub` and `azp`, each cut to 128 characters), the tool, its target and the result.
   Never a text, a prompt, the `id` of a message or a token.
 - A refused token: the reason, at most once in 10 s.
+- A failed fetch of the keys: the address and the error, at most once in 30 s.
 
 No name or mail address of a person is logged. A reading call is not logged, unless it fails
 inside: then the tool and the kind of the error.

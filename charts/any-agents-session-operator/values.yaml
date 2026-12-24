@@ -112,7 +112,7 @@ mcpServer:
     token: {value: "", secretFrom: {name: "", value: ""}}
     # audience: a name of its own, not a client id.
     oidc: {issuer: "", audience: ""}
-  # https://host, without a path. Needed for the ingress and for logins of people.
+  # https://host, without a path. Needed for the ingress, the HTTPRoute and logins of people.
   publicURL: ""
   ingress: {enabled: false, className: "", annotations: {}, tlsSecret: ""}
   # Attaches to a Gateway that is already there: [{name, namespace, sectionName}].

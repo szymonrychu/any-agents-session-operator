@@ -74,6 +74,7 @@ the Secret to read, with "value" when the chart has to make it.
 {{- if and (or $m.ingress.enabled $m.httpRoute.enabled) (not $m.publicURL) }}{{ fail "mcpServer.publicURL: needed for the ingress and the HTTPRoute" }}{{ end -}}
 {{- if and $m.httpRoute.enabled (eq (empty $m.httpRoute.parentRefs) (not $m.gateway.enabled)) }}{{ fail "mcpServer.httpRoute: set one of parentRefs and mcpServer.gateway.enabled" }}{{ end -}}
 {{- if $m.gateway.enabled -}}
+{{- if regexMatch ":[0-9]+$" $m.publicURL }}{{ fail "mcpServer.publicURL: without a port, the Gateway of the chart listens on 80 and 443" }}{{ end -}}
 {{- if not $m.httpRoute.enabled }}{{ fail "mcpServer.gateway: needs mcpServer.httpRoute.enabled" }}{{ end -}}
 {{- if not $m.gateway.className }}{{ fail "mcpServer.gateway.className is required" }}{{ end -}}
 {{- if and (hasPrefix "https:" $m.publicURL) (not $m.gateway.tlsSecret) }}{{ fail "mcpServer.gateway.tlsSecret is required with an https publicURL" }}{{ end -}}
