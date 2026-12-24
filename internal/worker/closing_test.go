@@ -184,7 +184,7 @@ func TestReportOfAClosingRun(t *testing.T) {
 			events = append(events, archive.Event{Seq: int64(i + 1), Data: json.RawMessage(data)})
 			var e names.Event
 			must(t, json.Unmarshal([]byte(data), &e))
-			metrics.Fold(&state, metrics.Run{}, nil, e)
+			metrics.Fold(&state, metrics.Run{}, nil, nil, e)
 		}
 		must(t, a.AppendEvents(t.Context(), archive.SessionKey{Name: "s"}, 1, events))
 		got, err := worker.Report(t.Context(), worker.Options{Archive: a, Queue: folded{state: state, seq: int64(len(events))}}, ref)

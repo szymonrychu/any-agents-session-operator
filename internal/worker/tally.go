@@ -23,7 +23,8 @@ import (
 type tally struct {
 	run     metrics.Run
 	servers []string
-	// known says run and servers are there: without them nothing is folded.
+	models  []string // own ones of the login
+	// known says run, servers and models are there: without them nothing is folded.
 	known bool
 	// lost says the counts could not be read as following started: they are asked for again.
 	lost    bool
@@ -53,6 +54,15 @@ func (f *follower) describe(ctx context.Context, ref controller.SessionRef, t *t
 	t.servers = nil
 	for _, server := range agent.Spec.McpServerRefs {
 		t.servers = append(t.servers, string(server.Name))
+	}
+	t.models = nil
+	if agent.Spec.AuthRef != "" {
+		var auth v1alpha1.AgentAuth
+		err := f.reader.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: string(agent.Spec.AuthRef)}, &auth)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		t.models = auth.ModelNames()
 	}
 	pool := "none"
 	if s.Spec.PoolRef != "" {
@@ -134,7 +144,7 @@ func (t *tally) fold(seq int64, kind events.Type, data json.RawMessage) {
 	}
 	// Only these are read: parsing every large text twice would slow the follower down.
 	e.Type, e.Seq = kind, uint64(seq)
-	t.samples = append(t.samples, metrics.Fold(&t.state, t.run, t.servers, e)...)
+	t.samples = append(t.samples, metrics.Fold(&t.state, t.run, t.servers, t.models, e)...)
 	t.upTo = seq
 }
 
