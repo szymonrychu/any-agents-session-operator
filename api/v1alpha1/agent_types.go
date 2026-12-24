@@ -24,6 +24,13 @@ type Proxy struct {
 	VolumeMounts    []corev1.VolumeMount         `json:"volumeMounts,omitempty"`
 }
 
+// GVisor runs the agent container inside gVisor.
+type GVisor struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// Image holds gVisor and the launcher; empty is the operator's.
+	Image string `json:"image,omitempty"`
+}
+
 // ConfigMapKeyRef names one key of a ConfigMap in the same namespace.
 type ConfigMapKeyRef struct {
 	// +kubebuilder:validation:MinLength=1
@@ -74,6 +81,7 @@ type AgentSpec struct {
 	Envs         []corev1.EnvVar      `json:"envs,omitempty"`
 	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 	Proxy        Proxy                `json:"proxy,omitempty"`
+	GVisor       GVisor               `json:"gVisor,omitempty"`
 	// InitContainers and SidecarContainers are copied into the pod unchecked.
 	InitContainers    []corev1.Container `json:"initContainers,omitempty"`
 	SidecarContainers []corev1.Container `json:"sidecarContainers,omitempty"`

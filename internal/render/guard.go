@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -15,6 +16,14 @@ import (
 
 // operatorPaths of the agent container hold what the sandbox relies on.
 var operatorPaths = []string{dirManaged, dirAgent, dirCACert, "/usr/local/bin/wrapper"}
+
+// agentPaths are operatorPaths and, with gVisor, its own.
+func agentPaths(spec v1alpha1.AgentSpec) []string {
+	if spec.GVisor.Enabled {
+		return append(slices.Clone(operatorPaths), dirReserved)
+	}
+	return operatorPaths
+}
 
 // annotationPrefixes are the pod annotations an Agent may set. Annotations select AppArmor and
 // seccomp profiles, extra networks and injected sidecars, so only those known to change nothing
@@ -84,6 +93,9 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 			return fmt.Errorf("annotations: %s is not allowed, only %s", k, strings.Join(annotationPrefixes, " "))
 		}
 	}
+	if spec.GVisor.Enabled && ptr.Deref(spec.RuntimeClassName, "") != "" {
+		return errors.New("gVisor.enabled: not together with runtimeClassName")
+	}
 	var volumes []string
 	for i, v := range spec.Volumes {
 		if v.HostPath != nil {
@@ -97,7 +109,7 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 		}
 		volumes = append(volumes, v.Name)
 	}
-	if err := checkMounts("volumeMounts", spec.VolumeMounts, volumes, operatorPaths); err != nil {
+	if err := checkMounts("volumeMounts", spec.VolumeMounts, volumes, agentPaths(spec)); err != nil {
 		return err
 	}
 	if err := checkMounts("proxy.volumeMounts", spec.Proxy.VolumeMounts, volumes, proxyPaths); err != nil {
@@ -214,7 +226,7 @@ func validateMounts(in Input) error {
 	}
 	for i, m := range in.Session.Spec.Mounts {
 		field := fmt.Sprintf("mounts[%d].mountPath", i)
-		if err := checkMountPath(field, m.MountPath, operatorPaths); err != nil {
+		if err := checkMountPath(field, m.MountPath, agentPaths(in.Agent.Spec)); err != nil {
 			return err
 		}
 		if paths[m.MountPath] {

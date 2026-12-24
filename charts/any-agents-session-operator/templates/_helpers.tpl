@@ -257,6 +257,7 @@ spec:
             {{- else }}
             - --mcp-gateway={{ include "aaso.fullname" $root }}-mcp-gateway:{{ $v.mcpGateway.port }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
+            - --gvisor-image={{ $c.gvisorImage.repository }}:{{ $c.gvisorImage.tag | default $root.Chart.AppVersion }}
             {{- with $s.pull }}
             - --session-pull-secret={{ .name }}
             {{- end }}

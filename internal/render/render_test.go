@@ -445,6 +445,18 @@ func TestGuardrails(t *testing.T) {
 			a.StartHooks = []v1alpha1.Hook{{Name: "a", Shell: strings.Repeat("a", 256<<10)}}
 			a.StopHooks = []v1alpha1.Hook{{Name: "b", Shell: strings.Repeat("b", 256<<10+1)}}
 		}),
+		"gVisor.enabled": agent(func(a *v1alpha1.AgentSpec) {
+			a.GVisor.Enabled, a.RuntimeClassName = true, new("kata")
+		}),
+		"gVisor.image": agent(func(a *v1alpha1.AgentSpec) { a.GVisor.Enabled = true }),
+		`volumeMounts[0].mountPath: "/aaso/x"`: func(in *render.Input) {
+			in.Agent.Spec.GVisor.Enabled = true
+			volumeMount("mine", "/aaso/x")(in)
+		},
+		`mounts[0].mountPath: "/aaso"`: func(in *render.Input) {
+			in.Agent.Spec.GVisor.Enabled, in.GVisorImage = true, "gvisor:1"
+			in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "m", MountPath: "/aaso", ExistingClaim: "c"}}
+		},
 	} {
 		t.Run(field, func(t *testing.T) {
 			in := goldenInput()
@@ -454,6 +466,15 @@ func TestGuardrails(t *testing.T) {
 				t.Errorf("want an error naming %s, got %v", field, err)
 			}
 		})
+	}
+	// What gVisor refuses is free without it.
+	for _, mutate := range []func(in *render.Input){
+		volumeMount("mine", "/aaso/x"),
+		agent(func(a *v1alpha1.AgentSpec) { a.RuntimeClassName = new("kata") }),
+	} {
+		in := goldenInput()
+		mutate(&in)
+		mustRender(t, in)
 	}
 }
 
