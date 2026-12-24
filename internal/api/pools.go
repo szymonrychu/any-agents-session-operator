@@ -21,13 +21,16 @@ const (
 
 // checkText refuses what must never reach claude or cannot be stored.
 func checkText(id, text string) error {
-	switch {
 	// The id marks the text in the transcript; aaso: ids are the operator's own.
-	case !session.ValidRef(id) || strings.HasPrefix(id, "aaso:") || text == "" || strings.ContainsRune(text, 0):
+	if !session.ValidRef(id) || strings.HasPrefix(id, "aaso:") {
 		return errBadRequest
-	case len(text) > maxText:
+	}
+	switch session.CheckText(text) {
+	case "bad_text":
+		return errBadRequest
+	case "too_large":
 		return errTooLarge
-	case session.Blocked(text):
+	case "blocked_command":
 		return errBlocked
 	}
 	return nil
@@ -116,11 +119,12 @@ func (s *Server) toPool(ctx context.Context, c Caller, m MessageRequest) (Messag
 	if m.Priority != nil {
 		priority = *m.Priority
 	}
-	item, created, err := s.Queue.Enqueue(ctx, queue.Event{
+	out, err := s.Queue.Store(ctx, queue.Event{
 		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Prompt: m.Text,
-		Priority: int(priority), Labels: m.Labels,
+		Priority: int(priority), Labels: m.Labels, Trigger: queue.Trigger{Kind: "api", ID: m.ID},
 	})
-	return MessageAnswer{ID: m.ID, Duplicate: !created, State: string(item.State), Position: item.Position,
+	item := out.Item
+	return MessageAnswer{ID: m.ID, Duplicate: out.Duplicate, State: string(item.State), Position: item.Position,
 		Session: item.Session.Name, Item: item.ID, Reason: item.Reason}, err
 }
 
@@ -133,8 +137,9 @@ func (s *Server) toSession(ctx context.Context, c Caller, m MessageRequest) (Mes
 	if lane == "" {
 		lane = queue.LaneRegular
 	}
-	msg, created, err := s.Queue.AddMessage(ctx, ref(sess), m.ID, m.Text, lane)
-	return MessageAnswer{ID: m.ID, Duplicate: !created, State: string(msg.State),
+	out, err := s.Queue.AddMessage(ctx, ref(sess), m.ID, m.Text, lane, queue.Trigger{Kind: "api", ID: m.ID}, queue.Log{})
+	msg := out.Message
+	return MessageAnswer{ID: m.ID, Duplicate: out.Duplicate, State: string(msg.State),
 		Position: int(sess.Status.QueuePosition), Session: sess.Name, Reason: msg.Reason}, err
 }
 

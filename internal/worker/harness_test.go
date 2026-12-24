@@ -1060,12 +1060,25 @@ func (w *world) pool(name string, maxSessions int32, change ...func(*v1alpha1.Se
 
 func (w *world) enqueue(p queue.PoolRef, prompt string) queue.Item {
 	w.t.Helper()
-	item, created, err := w.queue.Enqueue(context.Background(), queue.Event{Pool: p, Prompt: prompt, DedupID: prompt})
+	stored, err := w.queue.Store(context.Background(), queue.Event{Pool: p, Prompt: prompt, DedupID: prompt})
 	must(w.t, err)
-	if !created {
+	item := stored.Item
+	if stored.Duplicate {
 		w.t.Fatalf("%s: not created", prompt)
 	}
 	return item
+}
+
+// row gives a Session made by hand what the controller would: a row, without an open item.
+func (w *world) row(s *v1alpha1.Session) {
+	w.t.Helper()
+	ctx := context.Background()
+	item, err := w.queue.EnqueueSession(ctx, queue.SessionRef{Namespace: s.Namespace, Name: s.Name}, string(s.UID),
+		queue.PoolRef{}, 0, queue.Trigger{}, queue.Log{})
+	must(w.t, err)
+	_, err = w.queue.Claim(ctx, queue.Limits{})
+	must(w.t, err)
+	must(w.t, w.queue.Release(ctx, item.ID, true))
 }
 
 // name of the Session of an event.
@@ -1117,7 +1130,8 @@ func (w *world) claimed() int {
 
 func (w *world) send(session, id, text string) {
 	w.t.Helper()
-	_, _, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: session}, id, text, queue.LaneRegular)
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: session}, id, text,
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
 	must(w.t, err)
 }
 

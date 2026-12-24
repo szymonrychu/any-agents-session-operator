@@ -2,6 +2,7 @@ package worker_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -188,10 +189,11 @@ func TestAMessageRacingTheExitRunsOnce(t *testing.T) {
 		_, transcript, _ := w.archive.saved(name(one))
 		return transcript == "one\nraced\nafter\n"
 	})
-	refused, created, err := w.queue.AddMessage(context.Background(),
-		queue.SessionRef{Namespace: w.ns, Name: name(one)}, "m2", "/exit", queue.LaneRegular)
+	again, err := w.queue.AddMessage(context.Background(),
+		queue.SessionRef{Namespace: w.ns, Name: name(one)}, "m2", "/exit", queue.LaneRegular, queue.Trigger{}, queue.Log{})
 	must(t, err)
-	if created || refused.State != queue.MessageDelivered || refused.Reason != "blocked_command" {
+	refused := again.Message
+	if !again.Duplicate || refused.State != queue.MessageDelivered || refused.Reason != "blocked_command" {
 		t.Errorf("%+v", refused)
 	}
 	w.clean()
@@ -237,8 +239,8 @@ func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	}
 	must(t, w.get(name(kept), &v1alpha1.Session{}))
 	// The redelivery of its event does not run it again.
-	if _, created, err := w.queue.Enqueue(context.Background(), queue.Event{Pool: short, Prompt: "gone", DedupID: "gone"}); err != nil || created {
-		t.Errorf("redelivery: created=%v %v", created, err)
+	if out, err := w.queue.Store(context.Background(), queue.Event{Pool: short, Prompt: "gone", DedupID: "gone"}); err != nil || !out.Duplicate {
+		t.Errorf("redelivery: %+v %v", out, err)
 	}
 }
 
@@ -256,7 +258,7 @@ func TestEventsAreSavedDuringATurn(t *testing.T) {
 	}
 }
 
-// Removing what a Session created by hand waits for ends the wait; a newer message revives it.
+// Removing what a Session created by hand waits for ends it.
 func TestRemovingAQueuedItemFinishesItsSession(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.idle = time.Hour
@@ -286,20 +288,12 @@ func TestRemovingAQueuedItemFinishesItsSession(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 
-	// A removed resume stays removed: the messages before the removal wait for a newer one.
-	w.send("hand", "m1", "first")
-	remove()
-	time.Sleep(time.Second)
-	items, err := w.queue.Active(context.Background())
-	must(t, err)
-	if len(items) != 1 {
-		t.Fatalf("the removed item came back: %+v", items)
+	// A removed Session has ended: it takes no message.
+	_, err := w.queue.AddMessage(context.Background(), queue.SessionRef{Namespace: w.ns, Name: "hand"}, "m1", "first",
+		queue.LaneRegular, queue.Trigger{}, queue.Log{})
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Errorf("a message to a removed Session: %v", err)
 	}
-	w.send("hand", "m2", "second")
-	w.pod(name(blocker)).exit()
-	w.eventually("the revived session", func() bool {
-		return slices.Equal(w.done("hand"), []string{"by hand", "first", "second"})
-	})
 }
 
 // A slash command leaves no marker in the transcript: one that may have reached a pod is not

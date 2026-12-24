@@ -59,7 +59,7 @@ type Options struct {
 	Gateway           render.Gateway
 
 	// Namespaces the manager is limited to; empty means all.
-	Namespaces []string
+	Namespaces   []string
 	StartTimeout time.Duration
 	Workers      int
 	// SessionWorkers is how many Sessions are reconciled at once.
