@@ -75,7 +75,6 @@ controller:
   # room for 8 of the largest. It counts against the pod's ephemeral storage on the node, and a
   # pod that exceeds it is evicted.
   tmpSizeLimit: 2Gi
-  maxSessions: ""
   workers: ""
   startTimeout: ""
   defaultTTL: ""

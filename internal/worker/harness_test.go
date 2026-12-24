@@ -1007,7 +1007,7 @@ func (w *world) operate() func() {
 	o := worker.Options{
 		Queue: w.queue, Archive: w.archive, Wrapper: w.wrapper,
 		OperatorNamespace: "aaso-system", OperatorLabels: map[string]string{"app": "operator"},
-		Namespaces: []string{w.ns}, MaxSessions: 10, StartTimeout: 20 * time.Second, Workers: 2,
+		Namespaces: []string{w.ns}, StartTimeout: 20 * time.Second, Workers: 2,
 		DefaultTTL: time.Hour, DedupRetention: time.Hour, Poll: 200 * time.Millisecond,
 	}
 	if w.options != nil {
