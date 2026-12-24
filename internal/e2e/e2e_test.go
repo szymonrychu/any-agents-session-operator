@@ -417,12 +417,18 @@ func TestPromptThenMessageAfterTheIdleExit(t *testing.T) {
 	check(t, k8s.Create(ctx, &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns},
 		Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 1}}))
 
+	// The calls go with the token the operator makes: controller, status and API agree on one hash.
+	var made corev1.Secret
+	eventually(t, "the token of the pool", func() bool {
+		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: "p-token"}, &made) == nil
+	})
+
 	call := func(method, path, body string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+string(made.Data["token"]))
 		return http.DefaultClient.Do(req)
 	}
 	post := func(path, body string) map[string]any {
