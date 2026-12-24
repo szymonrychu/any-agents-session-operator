@@ -30,7 +30,7 @@ func agentPaths(spec v1alpha1.AgentSpec) []string {
 // about the isolation of the pod pass.
 var annotationPrefixes = []string{"prometheus.io/", "checksum/", "cluster-autoscaler.kubernetes.io/", "karpenter.sh/"}
 
-var operatorVolumes = []string{volProxyConfig, volCA, volCACert, volAgentConfig, volManaged, volWorkspace, volHome}
+var operatorVolumes = []string{volProxyConfig, volCA, volCACert, volAgentConfig, volManaged, volWorkspace, volHome, volGVisor, volGVisorRun}
 
 func reservedVolume(name string) bool {
 	return slices.Contains(operatorVolumes, name) || strings.HasPrefix(name, volCred) || strings.HasPrefix(name, volMount)

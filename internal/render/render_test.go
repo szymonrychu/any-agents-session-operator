@@ -448,7 +448,8 @@ func TestGuardrails(t *testing.T) {
 		"gVisor.enabled": agent(func(a *v1alpha1.AgentSpec) {
 			a.GVisor.Enabled, a.RuntimeClassName = true, new("kata")
 		}),
-		"gVisor.image": agent(func(a *v1alpha1.AgentSpec) { a.GVisor.Enabled = true }),
+		"volumes[0].name: aaso-gvisor-run": agent(func(a *v1alpha1.AgentSpec) { a.Volumes = []corev1.Volume{{Name: "aaso-gvisor-run"}} }),
+		"gVisor.image":                     agent(func(a *v1alpha1.AgentSpec) { a.GVisor.Enabled = true }),
 		`volumeMounts[0].mountPath: "/aaso/x"`: func(in *render.Input) {
 			in.Agent.Spec.GVisor.Enabled = true
 			volumeMount("mine", "/aaso/x")(in)
