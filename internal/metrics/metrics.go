@@ -47,6 +47,7 @@ type Run struct {
 	UID                             string
 	Run                             int32
 	Namespace, Session, Pool, Agent string
+	Login                           *Login // nil: the usage of the run is not counted
 }
 
 // RunState is what the events of a run said so far.
@@ -58,6 +59,7 @@ type RunState struct {
 	Closing   bool
 	OpenSince time.Time // zero unless a turn runs
 	ExitCode  *int
+	Windows   map[string]Window // the windows the run reported, by name
 }
 
 // Sample adds Value to one series. A histogram is kept as the series name_bucket (the last label

@@ -169,8 +169,14 @@ func poolCheck(c client.Client) func(context.Context, *v1alpha1.SessionPool) err
 		if err := c.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: string(p.Spec.AgentRef)}, &agent); err != nil {
 			return err
 		}
-		_, err = linked(ctx, c, &agent)
-		return err
+		if _, err = linked(ctx, c, &agent); err != nil {
+			return err
+		}
+		var auth v1alpha1.AgentAuth
+		if err := c.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: string(agent.Spec.AuthRef)}, &auth); err != nil {
+			return err
+		}
+		return render.CheckUsageLimit(p.Spec.MaxUsageThreshold, &auth)
 	}
 }
 

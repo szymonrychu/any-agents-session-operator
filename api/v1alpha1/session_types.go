@@ -147,6 +147,26 @@ type SessionPoolSpec struct {
 	ChatRefs []ChatRef `json:"chatRefs,omitempty"`
 	// Description is copied into the new Sessions of the pool.
 	Description string `json:"description,omitempty"`
+	// MaxUsageThreshold holds new Sessions back while the login of the Agent has used this much.
+	MaxUsageThreshold *UsageThreshold `json:"maxUsageThreshold,omitempty"`
+}
+
+// UsageThreshold is the limit of a pool: percentages for a subscription, dollars for an API key.
+type UsageThreshold struct {
+	// Enabled switches the check on.
+	Enabled bool `json:"enabled,omitempty"`
+	// FiveHour is percent of the 5 hour window.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	FiveHour *int32 `json:"5h,omitempty"`
+	// Weekly is percent of the weekly window.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	Weekly *int32 `json:"weekly,omitempty"`
+	// Cost is dollars per calendar month.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:ExclusiveMinimum=true
+	Cost *float64 `json:"cost,omitempty"`
 }
 
 type SessionPoolStatus struct {
@@ -161,6 +181,9 @@ type SessionPoolStatus struct {
 
 // ConditionTokenReady tells whether a pool has the token its TokenHash names.
 const ConditionTokenReady = "TokenReady"
+
+// ConditionWithinUsageLimit tells whether the login of a pool is below its maxUsageThreshold.
+const ConditionWithinUsageLimit = "WithinUsageLimit"
 
 // HashToken is what TokenHash holds of a token.
 func HashToken(token string) string {
