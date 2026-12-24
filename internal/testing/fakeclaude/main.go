@@ -33,6 +33,7 @@
 //	{"text": s, "after_stop": seconds}  the record is written that long after the Stop hook returned
 //	{"text": s}  {"thinking": s}  {"sleep": seconds}  {"print": raw screen text}  {"exit": code}
 //	{"call": name, "input": {...}}  tools/call of the MCP server "session" of --mcp-config
+//	{"await_input": true}  holds the turn until a message was typed into it
 //	{"tool": name, "input": {...}, "result": s, "sleep": seconds, "fail": bool, "permission": bool,
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
@@ -85,6 +86,8 @@ const (
 
 type step struct {
 	Text *string `json:"text"`
+	// AwaitInput holds the turn until a message is queued.
+	AwaitInput bool `json:"await_input"`
 	// AfterStop writes the record of Text that many seconds after the Stop hook has returned.
 	AfterStop float64  `json:"after_stop"`
 	Thinking  *string  `json:"thinking"`
@@ -905,6 +908,14 @@ steps:
 				f.hook("Interrupt", map[string]any{"source": "user", "reason": "stop"})
 				break steps
 			}
+		case s.AwaitInput:
+			for !f.hasQueued() {
+				if !f.nap(20*time.Millisecond, esc) {
+					interrupted = true
+					interrupt("")
+					break steps
+				}
+			}
 		case s.Sleep != nil:
 			if !f.nap(time.Duration(*s.Sleep*float64(time.Second)), esc) {
 				interrupted = true
@@ -923,6 +934,12 @@ steps:
 	}
 	f.emit("\r\n" + footerText + "\r\n")
 	return f.next(spec)
+}
+
+func (f *fake) hasQueued() bool {
+	f.stateMu.Lock()
+	defer f.stateMu.Unlock()
+	return len(f.queue) > 0
 }
 
 // next takes the next queued text; with none the fake is idle.
