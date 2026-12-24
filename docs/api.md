@@ -155,16 +155,18 @@ A finished run stays readable for the `historyHours` of its pool, counted from i
 when its Session is gone. The hours are fixed when the run ends: a later change of the pool does
 not move it. A Session without a pool has the hours of `--default-history-hours`. With 0 hours,
 and for a run that ends after its pool was deleted, there is no history. A run whose time is
-over is gone from every read at once; its data is erased within the next hour. A run in progress
-is not listed. A run that never started (`boot_failed`, `never_started`) is listed too, with
-little or no content.
+over is gone from every read of the history at once. Its data is erased within the next hour if
+its Session is gone; while the Session exists only the entry in the history goes, and its events
+stay readable at `/v1/events` with a token. A run in progress is not listed. A run that never
+started (`boot_failed`, `never_started`) is listed too, with little or no content.
 
 Reading needs no token; who can reach the API port can read
 (see [README](../README.md#history)).
 
 Deleting a Session (`DELETE /v1/sessions/{ns}/{name}` or `kubectl delete`) erases all its runs.
 Expiry (`ttlAfterLastActivity`) does not. `DELETE /v1/history/{uid}/{run}` erases one run of a
-Session that is gone.
+Session that is gone. After a `DELETE` of a running Session its earlier runs stay readable until
+its pod is gone.
 
 ### The list
 
@@ -211,7 +213,7 @@ The short form:
 | `subagent.finished` | `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `reason` |
 
 All other events are left out. Every other string is cut to 200 characters too. A field that is
-empty, zero or false is absent. `cut: true` says that the short form cut something,
+empty, zero or false is absent, except `duration_ms`, which can be 0. `cut: true` says that the short form cut something,
 `truncated: true` that the log already had it cut. `bytes` is the full size of `text` or
 `input`: always there for a tool result, elsewhere when it was cut.
 
@@ -227,12 +229,13 @@ One API copy serves at most 8 of the three reads at once; a further one gets 503
 
 | Code | When |
 |---|---|
-| 400 `bad_request` | A bad `limit` (outside 1 to 200), time, cursor, `label` (no `=`, or one key with two values), `view` or `after`. |
+| 400 `bad_request` | A query that cannot be parsed (a bad escape, a semicolon, too many parameters), or a bad `limit` (outside 1 to 200), time, cursor, `label` (no `=`, or one key with two values), `view` or `after`. |
 | 401 | `DELETE` without a token. |
 | 403 `admin_only` | `DELETE` with another token than the admin's, a pool token included. |
 | 404 `not_found` | No such run or event, its time is over, or its namespace is not served. |
 | 409 `session_exists` | `DELETE` of a run whose Session exists. |
 | 503 `too_many_requests` | All 8 places are taken. |
+| 504 `timeout` | The read did not finish in its 30 seconds. |
 
 ## What runs once
 

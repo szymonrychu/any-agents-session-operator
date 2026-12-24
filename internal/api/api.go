@@ -177,8 +177,13 @@ func failWith(w http.ResponseWriter, r *http.Request, err error) {
 		e = errTooLarge
 	case apierrors.IsConflict(err):
 		e = apiError{http.StatusConflict, "conflict"}
+	case errors.Is(err, context.DeadlineExceeded):
+		e = apiError{http.StatusGatewayTimeout, "timeout"}
 	default:
-		slog.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
+		// A client that hung up is no fault of the server, and anyone can do it.
+		if !errors.Is(err, context.Canceled) {
+			slog.Error("request failed", "method", r.Method, "route", r.Pattern, "err", err)
+		}
 		e = apiError{http.StatusInternalServerError, "internal"}
 	}
 	fail(w, e.code, e.reason)

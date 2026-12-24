@@ -309,6 +309,7 @@ func (a *S3) read(ctx context.Context, k SessionKey, prefix string, after Cursor
 				if !yield(held[0], nil) {
 					return false
 				}
+				held[0] = Event{} // or what was sent stays in memory until the chunk is done
 				held = held[1:]
 			}
 			return true

@@ -166,6 +166,8 @@ func TestListOverHTTP(t *testing.T) {
 	for _, query := range []string{
 		"limit=0", "limit=201", "limit=x", "since=yesterday", "until=1", "after=x", "after=1..1", "after=1.u.x",
 		"after=9223372036854775807.u.1", "label=a", "label=a=b&label=a=c", "agent=%00", "label=a=%ff",
+		// What cannot be parsed must not list unfiltered: Go takes at most 10000 parameters.
+		"label=a=50%", "limit=1;limit=9999", strings.Repeat("label=a=b&", 10000) + "label=a=b",
 	} {
 		h.want(400, "", "GET", "/v1/history?"+query, nil)
 	}
@@ -240,7 +242,7 @@ func TestContentOverHTTP(t *testing.T) {
 	if got := page(""); !slices.Equal(got, page("view=short")) || len(got) != 4 || slices.Equal(got, full[:4]) {
 		t.Errorf("short: %v", got)
 	}
-	for _, query := range []string{"view=x", "after=x", "after=-1"} {
+	for _, query := range []string{"view=x", "after=x", "after=-1", "view=full;after=1"} {
 		h.want(400, "", "GET", run+"?"+query, nil)
 	}
 	if code, body := h.get("", run+"/2"); code != http.StatusOK || strings.TrimSpace(body) != full[1] {
