@@ -33,19 +33,19 @@ func checkText(id, text string) error {
 	return nil
 }
 
-// messageRequest is a message for a pool, where it starts a Session, or for a Session.
-type messageRequest struct {
+// MessageRequest is a message for a pool, where it starts a Session, or for a Session.
+type MessageRequest struct {
 	ID        string            `json:"id"`
 	Namespace string            `json:"namespace"`
-	Pool      string            `json:"pool"`
-	Session   string            `json:"session"`
+	Pool      string            `json:"pool,omitempty"`
+	Session   string            `json:"session,omitempty"`
 	Text      string            `json:"text"`
-	Priority  *int32            `json:"priority"`
-	Labels    map[string]string `json:"labels"`
-	Lane      queue.Lane        `json:"lane"`
+	Priority  *int32            `json:"priority,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	Lane      queue.Lane        `json:"lane,omitempty"`
 }
 
-type messageAnswer struct {
+type MessageAnswer struct {
 	ID        string    `json:"id"` // the caller's
 	Duplicate bool      `json:"duplicate"`
 	State     string    `json:"state"`
@@ -56,7 +56,7 @@ type messageAnswer struct {
 }
 
 // check refuses a request by its own content: nothing it says depends on what exists.
-func (m messageRequest) check() error {
+func (m MessageRequest) check() error {
 	name := m.Pool + m.Session
 	// A cache would read a "/" in a name as the namespace.
 	if (m.Pool == "") == (m.Session == "") || len(validation.IsDNS1123Subdomain(m.Namespace)) > 0 ||
@@ -81,31 +81,36 @@ func (m messageRequest) check() error {
 	return checkText(m.ID, m.Text)
 }
 
-func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, token string) error {
-	var body messageRequest
+// Send queues a message for a pool or a Session.
+func (s *Server) Send(ctx context.Context, c Caller, m MessageRequest) (MessageAnswer, error) {
+	if err := m.check(); err != nil {
+		return MessageAnswer{}, err
+	}
+	send := s.toSession
+	if m.Pool != "" {
+		send = s.toPool
+	}
+	return send(ctx, c, m)
+}
+
+func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, c Caller) error {
+	var body MessageRequest
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if err := body.check(); err != nil {
-		return err
-	}
-	send := s.toSession
-	if body.Pool != "" {
-		send = s.toPool
-	}
-	out, err := send(r.Context(), token, body)
+	out, err := s.Send(r.Context(), c, body)
 	if err != nil {
 		return err
 	}
 	return reply(w, http.StatusAccepted, out)
 }
 
-func (s *Server) toPool(ctx context.Context, token string, m messageRequest) (messageAnswer, error) {
-	if err := s.allow(ctx, token, m.Namespace, m.Pool); err != nil {
-		return messageAnswer{}, err
+func (s *Server) toPool(ctx context.Context, c Caller, m MessageRequest) (MessageAnswer, error) {
+	if err := s.allow(ctx, c, m.Namespace, m.Pool); err != nil {
+		return MessageAnswer{}, err
 	}
 	if _, err := s.pool(ctx, m.Namespace, m.Pool); err != nil {
-		return messageAnswer{}, err
+		return MessageAnswer{}, err
 	}
 	var priority int32
 	if m.Priority != nil {
@@ -115,25 +120,25 @@ func (s *Server) toPool(ctx context.Context, token string, m messageRequest) (me
 		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Prompt: m.Text,
 		Priority: int(priority), Labels: m.Labels,
 	})
-	return messageAnswer{ID: m.ID, Duplicate: !created, State: string(item.State), Position: item.Position,
+	return MessageAnswer{ID: m.ID, Duplicate: !created, State: string(item.State), Position: item.Position,
 		Session: item.Session.Name, Item: item.ID, Reason: item.Reason}, err
 }
 
-func (s *Server) toSession(ctx context.Context, token string, m messageRequest) (messageAnswer, error) {
-	sess, err := s.sessionOf(ctx, token, m.Namespace, m.Session)
+func (s *Server) toSession(ctx context.Context, c Caller, m MessageRequest) (MessageAnswer, error) {
+	sess, err := s.sessionOf(ctx, c, m.Namespace, m.Session)
 	if err != nil {
-		return messageAnswer{}, err
+		return MessageAnswer{}, err
 	}
 	lane := m.Lane
 	if lane == "" {
 		lane = queue.LaneRegular
 	}
 	msg, created, err := s.Queue.AddMessage(ctx, ref(sess), m.ID, m.Text, lane)
-	return messageAnswer{ID: m.ID, Duplicate: !created, State: string(msg.State),
+	return MessageAnswer{ID: m.ID, Duplicate: !created, State: string(msg.State),
 		Position: int(sess.Status.QueuePosition), Session: sess.Name, Reason: msg.Reason}, err
 }
 
-type itemView struct {
+type ItemView struct {
 	Item      uuid.UUID         `json:"item"`
 	Kind      queue.Kind        `json:"kind"`
 	Position  int               `json:"position,omitempty"`
@@ -146,17 +151,26 @@ type itemView struct {
 	Reason    string            `json:"reason,omitempty"`
 }
 
-func view(i queue.Item) itemView {
-	return itemView{Item: i.ID, Kind: i.Kind, Position: i.Position, Session: i.Session.Name, State: i.State,
+func view(i queue.Item) ItemView {
+	return ItemView{Item: i.ID, Kind: i.Kind, Position: i.Position, Session: i.Session.Name, State: i.State,
 		Reason: i.Reason, Prompt: preview(i.Prompt), Priority: i.Priority, Labels: i.Labels, CreatedAt: i.CreatedAt}
 }
 
-func (s *Server) getItem(w http.ResponseWriter, r *http.Request, token string) error {
-	item, err := s.item(r, token, r.PathValue("item"))
+// Item returns one item of a queue.
+func (s *Server) Item(ctx context.Context, c Caller, id string) (ItemView, error) {
+	item, err := s.item(ctx, c, id)
+	if err != nil {
+		return ItemView{}, err
+	}
+	return view(item), nil
+}
+
+func (s *Server) getItem(w http.ResponseWriter, r *http.Request, c Caller) error {
+	v, err := s.Item(r.Context(), c, r.PathValue("item"))
 	if err != nil {
 		return err
 	}
-	return reply(w, http.StatusOK, view(item))
+	return reply(w, http.StatusOK, v)
 }
 
 func preview(text string) string {
@@ -170,20 +184,28 @@ func preview(text string) string {
 	return text
 }
 
-func (s *Server) getQueue(w http.ResponseWriter, r *http.Request, token string) error {
-	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("pool")
-	if err := s.allow(ctx, token, ns, name); err != nil {
-		return err
+// QueueView is the queue of a pool.
+type QueueView struct {
+	Waiting     []ItemView     `json:"waiting"`
+	Running     []ItemView     `json:"running"`
+	MaxSessions int32          `json:"maxSessions"` // the type of the pool's field
+	Counts      map[string]int `json:"counts"`
+}
+
+// PoolQueue returns what waits and what runs in a pool.
+func (s *Server) PoolQueue(ctx context.Context, c Caller, namespace, pool string) (QueueView, error) {
+	if err := s.allow(ctx, c, namespace, pool); err != nil {
+		return QueueView{}, err
 	}
-	pool, err := s.pool(ctx, ns, name)
+	p, err := s.pool(ctx, namespace, pool)
 	if err != nil {
-		return err
+		return QueueView{}, err
 	}
-	items, err := s.Queue.List(ctx, queue.PoolRef{Namespace: ns, Name: name})
+	items, err := s.Queue.List(ctx, queue.PoolRef{Namespace: namespace, Name: pool})
 	if err != nil {
-		return err
+		return QueueView{}, err
 	}
-	waiting, running := []itemView{}, []itemView{}
+	waiting, running := []ItemView{}, []ItemView{}
 	for _, i := range items {
 		v := view(i)
 		if i.State == queue.StateQueued {
@@ -192,19 +214,25 @@ func (s *Server) getQueue(w http.ResponseWriter, r *http.Request, token string) 
 			running = append(running, v)
 		}
 	}
-	return reply(w, http.StatusOK, map[string]any{
-		"waiting": waiting, "running": running, "maxSessions": pool.Spec.MaxSessions,
-		"counts": map[string]int{"queued": len(waiting), "running": len(running)},
-	})
+	return QueueView{Waiting: waiting, Running: running, MaxSessions: p.Spec.MaxSessions,
+		Counts: map[string]int{"queued": len(waiting), "running": len(running)}}, nil
 }
 
-// item returns an item the token may see; one without a pool is the admin's only.
-func (s *Server) item(r *http.Request, token, id string) (queue.Item, error) {
+func (s *Server) getQueue(w http.ResponseWriter, r *http.Request, c Caller) error {
+	out, err := s.PoolQueue(r.Context(), c, r.PathValue("ns"), r.PathValue("pool"))
+	if err != nil {
+		return err
+	}
+	return reply(w, http.StatusOK, out)
+}
+
+// item returns an item the caller may see; one without a pool is the admin's only.
+func (s *Server) item(ctx context.Context, c Caller, id string) (queue.Item, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
 		return queue.Item{}, errNotFound
 	}
-	item, err := s.Queue.Get(r.Context(), parsed)
+	item, err := s.Queue.Get(ctx, parsed)
 	if err != nil {
 		return queue.Item{}, err
 	}
@@ -212,11 +240,36 @@ func (s *Server) item(r *http.Request, token, id string) (queue.Item, error) {
 	if item.Pool.Name == "" {
 		ns = item.Session.Namespace
 	}
-	return item, s.allow(r.Context(), token, ns, item.Pool.Name)
+	return item, s.allow(ctx, c, ns, item.Pool.Name)
 }
 
-func (s *Server) patchItem(w http.ResponseWriter, r *http.Request, token string) error {
-	item, err := s.item(r, token, r.PathValue("item"))
+// Move puts a queued item first or before another one, and returns its position.
+func (s *Server) Move(ctx context.Context, c Caller, id, before string, first bool) (position int, err error) {
+	item, err := s.item(ctx, c, id)
+	if err != nil {
+		return 0, err
+	}
+	if first == (before != "") {
+		return 0, errBadRequest
+	}
+	if first {
+		err = s.Queue.MoveFirst(ctx, item.ID)
+	} else {
+		var other queue.Item
+		if other, err = s.item(ctx, c, before); err == nil {
+			err = s.Queue.MoveBefore(ctx, item.ID, other.ID)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	item, err = s.Queue.Get(ctx, item.ID)
+	return item.Position, err
+}
+
+func (s *Server) patchItem(w http.ResponseWriter, r *http.Request, c Caller) error {
+	// Looked up before the body is read: a foreign item is not_found whatever the body says.
+	item, err := s.item(r.Context(), c, r.PathValue("item"))
 	if err != nil {
 		return err
 	}
@@ -227,32 +280,24 @@ func (s *Server) patchItem(w http.ResponseWriter, r *http.Request, token string)
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if body.First == (body.Before != "") {
-		return errBadRequest
-	}
-	if body.First {
-		err = s.Queue.MoveFirst(r.Context(), item.ID)
-	} else {
-		var before queue.Item
-		if before, err = s.item(r, token, body.Before); err == nil {
-			err = s.Queue.MoveBefore(r.Context(), item.ID, before.ID)
-		}
-	}
+	position, err := s.Move(r.Context(), c, item.ID.String(), body.Before, body.First)
 	if err != nil {
 		return err
 	}
-	if item, err = s.Queue.Get(r.Context(), item.ID); err != nil {
-		return err
-	}
-	return reply(w, http.StatusOK, map[string]any{"item": item.ID, "position": item.Position})
+	return reply(w, http.StatusOK, map[string]any{"item": item.ID, "position": position})
 }
 
-func (s *Server) deleteItem(w http.ResponseWriter, r *http.Request, token string) error {
-	item, err := s.item(r, token, r.PathValue("item"))
+// Remove takes a queued item out.
+func (s *Server) Remove(ctx context.Context, c Caller, id string) error {
+	item, err := s.item(ctx, c, id)
 	if err != nil {
 		return err
 	}
-	if err := s.Queue.Remove(r.Context(), item.ID); err != nil {
+	return s.Queue.Remove(ctx, item.ID)
+}
+
+func (s *Server) deleteItem(w http.ResponseWriter, r *http.Request, c Caller) error {
+	if err := s.Remove(r.Context(), c, r.PathValue("item")); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

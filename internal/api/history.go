@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -34,7 +35,7 @@ const (
 	maxMicros = 253402300799999999
 )
 
-type runView struct {
+type RunView struct {
 	UID       string            `json:"uid"`
 	Namespace string            `json:"namespace"`
 	Session   string            `json:"session"`
@@ -47,6 +48,29 @@ type runView struct {
 	StartedAt time.Time         `json:"startedAt"`
 	EndedAt   time.Time         `json:"endedAt"`
 	EraseAt   time.Time         `json:"eraseAt"`
+}
+
+// Cursor names v as After of the following page.
+func (v RunView) Cursor() string {
+	return strconv.FormatInt(v.EndedAt.UnixMicro(), 10) + "." + v.UID + "." + strconv.Itoa(int(v.Run))
+}
+
+// RunQuery: zero fields do not filter.
+type RunQuery struct {
+	Namespace string   `json:"namespace,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
+	Pool      string   `json:"pool,omitempty"`
+	Labels    []string `json:"labels,omitempty" jsonschema:"each as key=value; all must match"`
+	Since     string   `json:"since,omitempty" jsonschema:"RFC 3339, runs that ended then or later"`
+	Until     string   `json:"until,omitempty" jsonschema:"RFC 3339, runs that ended before"`
+	Limit     *int     `json:"limit,omitempty" jsonschema:"1 to 200, default 50"`
+	After     string   `json:"after,omitempty" jsonschema:"next of the page before"`
+}
+
+// RunList is a page of runs.
+type RunList struct {
+	Runs []RunView `json:"runs"` // never null
+	Next string    `json:"next,omitempty"`
 }
 
 // replyAsIs is reply without HTML escaping: events are sent as the event stream sends them, and
@@ -88,96 +112,145 @@ func queryOf(r *http.Request) (url.Values, error) {
 	return q, nil
 }
 
-func (s *Server) runFilter(r *http.Request) (queue.RunFilter, error) {
-	q, err := queryOf(r)
-	if err != nil {
-		return queue.RunFilter{}, err
+// labelFilter reads "key=value" filters; one key with two values would match nothing.
+func labelFilter(given []string) (map[string]string, error) {
+	labels := map[string]string{}
+	for _, label := range given {
+		k, v, ok := strings.Cut(label, "=")
+		if before, twice := labels[k]; !ok || !isText(label) || twice && before != v {
+			return nil, errBadRequest
+		}
+		labels[k] = v
 	}
+	return labels, nil
+}
+
+func (s *Server) runFilter(q RunQuery) (queue.RunFilter, error) {
 	f := queue.RunFilter{
-		Namespaces: s.Namespaces, Namespace: q.Get("namespace"), Agent: q.Get("agent"), Pool: q.Get("pool"),
-		Labels: map[string]string{}, Limit: runsPage,
+		Namespaces: s.Namespaces, Namespace: q.Namespace, Agent: q.Agent, Pool: q.Pool, Limit: runsPage,
 	}
 	if !isText(f.Namespace) || !isText(f.Agent) || !isText(f.Pool) {
 		return f, errBadRequest
 	}
-	for _, label := range q["label"] {
-		k, v, ok := strings.Cut(label, "=")
-		if before, twice := f.Labels[k]; !ok || !isText(label) || twice && before != v {
-			return f, errBadRequest
-		}
-		f.Labels[k] = v
+	var err error
+	if f.Labels, err = labelFilter(q.Labels); err != nil {
+		return f, err
 	}
-	for name, into := range map[string]*time.Time{"since": &f.Since, "until": &f.Until} {
-		if text := q.Get(name); text != "" {
-			t, err := time.Parse(time.RFC3339, text)
+	for text, into := range map[*string]*time.Time{&q.Since: &f.Since, &q.Until: &f.Until} {
+		if *text != "" {
+			t, err := time.Parse(time.RFC3339, *text)
 			if err != nil {
 				return f, errBadRequest
 			}
 			*into = t
 		}
 	}
-	if text := q.Get("limit"); text != "" {
-		n, err := strconv.Atoi(text)
-		if err != nil || n < 1 || n > maxRuns {
+	if q.Limit != nil {
+		if *q.Limit < 1 || *q.Limit > maxRuns {
 			return f, errBadRequest
 		}
-		f.Limit = n
+		f.Limit = *q.Limit
 	}
-	if text := q.Get("after"); text != "" {
-		var err error
-		if f.After, err = runCursor(text); err != nil {
+	if q.After != "" {
+		if f.After, err = runCursor(q.After); err != nil {
 			return f, err
 		}
 	}
 	return f, nil
 }
 
-func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) error {
-	f, err := s.runFilter(r)
+// Runs lists the history, newest first.
+func (s *Server) Runs(ctx context.Context, q RunQuery) (RunList, error) {
+	f, err := s.runFilter(q)
 	if err != nil {
-		return err
+		return RunList{}, err
 	}
 	page := f.Limit
 	f.Limit++ // the one more tells whether a page follows
-	runs, err := s.Queue.ListRuns(r.Context(), f)
+	runs, err := s.Queue.ListRuns(ctx, f)
 	if err != nil {
-		return err
+		return RunList{}, err
 	}
-	out := struct {
-		Runs []runView `json:"runs"`
-		Next string    `json:"next,omitempty"`
-	}{Runs: []runView{}}
-	if len(runs) > page {
+	more := len(runs) > page
+	if more {
 		runs = runs[:page]
-		last := runs[page-1]
-		out.Next = strconv.FormatInt(last.EndedAt.UnixMicro(), 10) + "." + last.UID + "." + strconv.Itoa(int(last.Run))
 	}
+	out := RunList{Runs: []RunView{}}
 	for _, run := range runs {
-		out.Runs = append(out.Runs, runView{
+		out.Runs = append(out.Runs, RunView{
 			UID: run.UID, Namespace: run.Namespace, Session: run.Session, Run: run.Run, Agent: run.Agent, Pool: run.Pool,
 			Labels: run.Labels, Prompt: run.Prompt, Reason: run.Reason,
 			StartedAt: run.StartedAt.UTC(), EndedAt: run.EndedAt.UTC(), EraseAt: run.EraseAt.UTC(),
 		})
 	}
+	if more {
+		out.Next = out.Runs[page-1].Cursor()
+	}
+	return out, nil
+}
+
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) error {
+	params, err := queryOf(r)
+	if err != nil {
+		return err
+	}
+	q := RunQuery{
+		Namespace: params.Get("namespace"), Agent: params.Get("agent"), Pool: params.Get("pool"), Labels: params["label"],
+		Since: params.Get("since"), Until: params.Get("until"), After: params.Get("after"),
+	}
+	if text := params.Get("limit"); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil {
+			return errBadRequest
+		}
+		q.Limit = &n
+	}
+	out, err := s.Runs(r.Context(), q)
+	if err != nil {
+		return err
+	}
 	return reply(w, http.StatusOK, out)
 }
 
-// run returns the row the path names, if its namespace is served.
-func (s *Server) run(r *http.Request) (queue.Run, error) {
-	uid := r.PathValue("uid")
-	n, err := strconv.ParseInt(r.PathValue("run"), 10, 32)
-	if err != nil || !isText(uid) {
+// run returns the row, if its namespace is served.
+func (s *Server) run(ctx context.Context, uid string, n int32) (queue.Run, error) {
+	if n < 0 || !isText(uid) {
 		return queue.Run{}, errNotFound
 	}
-	run, err := s.Queue.GetRun(r.Context(), uid, int32(n))
+	run, err := s.Queue.GetRun(ctx, uid, n)
 	if err == nil && !s.served(run.Namespace) {
 		err = errNotFound
 	}
 	return run, err
 }
 
+// pathRun is the run in the path, -1, which no row has, for one that is no int32.
+func pathRun(r *http.Request) int32 {
+	n, err := strconv.ParseInt(r.PathValue("run"), 10, 32)
+	if err != nil {
+		return -1
+	}
+	return int32(n)
+}
+
 func runKey(r queue.Run) archive.SessionKey {
 	return archive.SessionKey{Namespace: r.Namespace, Name: r.Session, UID: r.UID}
+}
+
+// RunEvents returns one page of the events of a run.
+func (s *Server) RunEvents(ctx context.Context, uid string, run int32, q history.Query) (history.Page, error) {
+	switch q.View {
+	case "":
+		q.View = history.Short
+	case history.Short, history.Full:
+	default:
+		return history.Page{}, errBadRequest
+	}
+	row, err := s.run(ctx, uid, run)
+	if err != nil {
+		return history.Page{}, err
+	}
+	return history.Read(ctx, s.Archive, runKey(row), int(row.Run), q)
 }
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request) error {
@@ -185,13 +258,9 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	q := history.Query{View: history.Short, Types: params["type"], After: -1, PageBytes: shortPage, ReadBytes: pageRead}
-	switch view := history.View(params.Get("view")); view {
-	case "", history.Short:
-	case history.Full:
-		q.View, q.PageBytes = view, fullPage
-	default:
-		return errBadRequest
+	q := history.Query{View: history.View(params.Get("view")), Types: params["type"], After: -1, PageBytes: shortPage, ReadBytes: pageRead}
+	if q.View == history.Full {
+		q.PageBytes = fullPage
 	}
 	if text := params.Get("after"); text != "" {
 		seq, err := strconv.ParseInt(text, 10, 64)
@@ -200,55 +269,63 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) error {
 		}
 		q.After = seq
 	}
-	run, err := s.run(r)
-	if err != nil {
-		return err
-	}
-	page, err := history.Read(r.Context(), s.Archive, runKey(run), int(run.Run), q)
+	page, err := s.RunEvents(r.Context(), r.PathValue("uid"), pathRun(r), q)
 	if err != nil {
 		return err
 	}
 	return replyAsIs(w, page)
 }
 
+// RunEvent returns one event of a run in full.
+func (s *Server) RunEvent(ctx context.Context, uid string, run int32, seq int64) (json.RawMessage, error) {
+	if seq < 0 {
+		return nil, errNotFound
+	}
+	row, err := s.run(ctx, uid, run)
+	if err != nil {
+		return nil, err
+	}
+	return history.Event(ctx, s.Archive, runKey(row), int(row.Run), seq)
+}
+
 func (s *Server) getRunEvent(w http.ResponseWriter, r *http.Request) error {
 	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
-	if err != nil || seq < 0 {
-		return errNotFound
-	}
-	run, err := s.run(r)
 	if err != nil {
-		return err
+		seq = -1
 	}
-	event, err := history.Event(r.Context(), s.Archive, runKey(run), int(run.Run), seq)
+	event, err := s.RunEvent(r.Context(), r.PathValue("uid"), pathRun(r), seq)
 	if err != nil {
 		return err
 	}
 	return replyAsIs(w, event)
 }
 
-// deleteRun erases one run of a Session that is gone; the runs of one that exists go with it.
-func (s *Server) deleteRun(w http.ResponseWriter, r *http.Request, token string) error {
+// DeleteRun erases one run of a Session that is gone; the runs of one that exists go with it.
+func (s *Server) DeleteRun(ctx context.Context, c Caller, uid string, run int32) error {
 	// Before anything is looked up: another token learns nothing.
-	if !s.admin(token) {
+	if !s.admin(c) {
 		return apiError{http.StatusForbidden, "admin_only"}
 	}
-	run, err := s.run(r)
+	row, err := s.run(ctx, uid, run)
 	if err != nil {
 		return err
 	}
 	sess := &v1alpha1.Session{}
-	err = s.Client.Get(r.Context(), types.NamespacedName{Namespace: run.Namespace, Name: run.Session}, sess)
+	err = s.Client.Get(ctx, types.NamespacedName{Namespace: row.Namespace, Name: row.Session}, sess)
 	switch {
-	case err == nil && string(sess.UID) == run.UID:
+	case err == nil && string(sess.UID) == row.UID:
 		return apiError{http.StatusConflict, "session_exists"}
 	case err != nil && !apierrors.IsNotFound(err):
 		return err
 	}
-	if err := s.Archive.DeleteRun(r.Context(), runKey(run), int(run.Run)); err != nil {
+	if err := s.Archive.DeleteRun(ctx, runKey(row), int(row.Run)); err != nil {
 		return err
 	}
-	if err := s.Queue.EraseRun(r.Context(), run.UID, run.Run); err != nil {
+	return s.Queue.EraseRun(ctx, row.UID, row.Run)
+}
+
+func (s *Server) deleteRun(w http.ResponseWriter, r *http.Request, c Caller) error {
+	if err := s.DeleteRun(r.Context(), c, r.PathValue("uid"), pathRun(r)); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
