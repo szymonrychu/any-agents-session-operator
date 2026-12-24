@@ -63,7 +63,7 @@ list. A query that cannot be parsed, a `label` without `=`, one key with two val
 A field of the other target is 400. 202 answers `{id, duplicate, state, position, session,
 trigger}`, and `reason` when there is one. `id` is the caller's and dedupes: a repeat stores
 nothing and answers with `duplicate: true`, also after the Session ended. `trigger` is the id of
-the entry in the [trigger log](#triggers), empty when none is kept. With it a client finds
+the entry in the [trigger log](#triggers), left out when none is kept. With it a client finds
 `sessionUid` and `run`, and so the history, after the Session is gone.
 
 | Target | `state` | `session`, `position` |
@@ -134,8 +134,8 @@ that a Schedule made up stands at its planned time. `limit` (1 to 200, default 5
  "pool": "triage", "session": "session-...", "sessionUid": "...", "run": 1, "eraseAt": "..."}
 ```
 
-`sessionUid` and `run` are what `/v1/history/{uid}/{run}` takes. They are empty while a new Session
-waits for a slot.
+`sessionUid` and `run` are what `/v1/history/{uid}/{run}` takes. While a new Session waits for a
+slot they are `""` and `0`; `run` of a `sent` entry stays `0` until its message goes to a run.
 
 `GET /v1/triggers/{id}` adds, for an event of a Webhook, `event` with `headers` and `body`: the
 whole event, without masking and without the header that carries the login. `body` is the JSON as

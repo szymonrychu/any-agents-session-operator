@@ -652,6 +652,11 @@ Cluster test against an installed operator, asks no model (parameters at the top
 
     NAMESPACE=sessions test/cluster/run.sh
 
+One webhook event per second for a time (default 600 s) with one open event stream, to run beside
+an upgrade or a lost copy; it needs `webhook.enabled`:
+
+    NAMESPACE=sessions test/cluster/steady.sh 600
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

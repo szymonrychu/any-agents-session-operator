@@ -23,8 +23,8 @@ for every sender.
 | failed for good: too many crashes, 8 failed starts, broken pod protocol | ended |
 
 **Idle end.** `idleTimeout` of the `Agent` is 1h by default, and `0` never ends a Session. A
-Session is not idle while a turn, a message or background work runs. A changed value counts at
-once, also for running Sessions.
+Session is not idle while a turn, a message or background work runs. A changed value counts within
+30 seconds, also for running Sessions.
 
 **A message and an ended Session.**
 
@@ -87,8 +87,8 @@ The log has one entry per event, also for those that started nothing.
 
 | `outcome` | Means |
 |---|---|
-| `started` | A new Session. While it waits for a slot, `sessionUid` and `run` are empty. |
-| `sent` | Went to a living Session. |
+| `started` | A new Session. While it waits for a slot, `sessionUid` is empty and `run` is 0. |
+| `sent` | Went to a living Session. `run` is 0 until the message goes to a run. |
 | `filtered` | The filter of a Webhook said no, or could not be evaluated (`reason`). |
 | `missed` | A Schedule only: `operator_down` or `no_slot`. |
 | `failed` | Not run; `reason` says why. |
@@ -211,7 +211,9 @@ event that starts a Session. A deleted Webhook leaves its Sessions, and its log 
 | Wrong or missing login | 401, a log line of the operator, no entry |
 | Unknown path | 404 |
 | Body over 25 MB, GitHub's own limit | 413 |
-| The Webhook is not accepted, the database is down, or too many large bodies are in work | 503 |
+| The Webhook is not accepted, the database or the Kubernetes API is down, or too many large bodies are in work | 503 |
+
+With `historyHours: 0` no entry is kept, and the `trigger` of a 202 is `""`.
 
 A Webhook is not accepted (`Accepted: False`, with the reason) for a bad filter or template, a
 missing pool or Secret, or a path that an older Webhook has.
