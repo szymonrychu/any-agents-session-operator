@@ -70,6 +70,7 @@ own, sent like any first message.
 `WRAPPER_SELF_COMMAND` is the list of allowed commands as JSON, `[]` for an empty one (see
 [the README](../README.md#self-command-and-self-close)). With it set, the wrapper serves an MCP
 server `session` on a free port of `127.0.0.1` with the tools `self_command` and `self_close`.
+The same server has the [chat tools](#chat-tools).
 
 A command is held until the running turn is over and then typed as a turn of its own, followed
 by the next message. The order is: a message typed into the running turn that claude has not
@@ -84,6 +85,15 @@ drops the commands, the next message and the wish to close; with no turn running
 The turns of the command and of the next message, and their `user.message`, have the source
 `self`; the message has the id `aaso:self:<random>`. Claude Code 2.1.357 writes the records of a
 compaction after its turn: `session.compacted` carries the `turn_id` of the turn after it.
+
+## Chat tools
+
+With `WRAPPER_CHAT_URL` set, the server `session` has the tools `chat_members`, `chat_send` and
+`chat_history`, with or without `WRAPPER_SELF_COMMAND` (see [chat.md](chat.md)). A call is a
+`POST` to that address followed by `members`, `send` or `history`, with the arguments as body and
+the placeholder `aaso-egress-placeholder` as bearer token, which the sidecar replaces with the
+key of the run. The answer is passed back as it is; a refusal is the tool error `<code>:
+<message>`. A call has 30s and is not repeated: a send that is repeated would arrive twice.
 
 ## Transcripts
 
@@ -186,7 +196,8 @@ by itself (`nohup cmd &`, `setsid`).
 `WRAPPER_MCP_CONFIG` names a `{"mcpServers":{...}}` file, passed as `--mcp-config`. A missing
 or invalid file fails the boot.
 
-With `WRAPPER_SELF_COMMAND` set, claude gets a file of the wrapper's own instead: the servers of
+With `WRAPPER_SELF_COMMAND` or `WRAPPER_CHAT_URL` set, claude gets a file of the wrapper's own
+instead: the servers of
 that file unchanged, if it is given, and the server `session`.
 
 ## Lifecycle hooks
