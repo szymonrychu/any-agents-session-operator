@@ -102,6 +102,14 @@ spec:
                 maximum: 87600
                 minimum: 0
                 type: integer
+              key:
+                maxLength: 256
+                minLength: 1
+                pattern: ^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$
+                type: string
+                x-kubernetes-validations:
+                - message: a key cannot start with webhook/ or schedule/
+                  rule: '!self.startsWith(''webhook/'') && !self.startsWith(''schedule/'')'
               path:
                 pattern: ^[A-Za-z0-9]([A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$
                 type: string
@@ -119,6 +127,9 @@ spec:
             - poolRef
             - startPrompt
             type: object
+            x-kubernetes-validations:
+            - message: set key or reuse, not both
+              rule: '!(has(self.key) && has(self.reuse) && self.reuse)'
           status:
             properties:
               conditions:

@@ -142,8 +142,8 @@ func (h *Hooks) check(ctx context.Context, w *v1alpha1.Webhook) (*Rules, int64, 
 	if !ok || c.generation != w.Generation {
 		c = compiled{generation: w.Generation}
 		c.rules, c.err = Compile(w.Spec)
-		// Without reuse the followupPrompt is never used, so it must not fail an event.
-		if c.err == nil && !w.Spec.Reuse {
+		// Without reuse and key the followupPrompt is never used, so it must not fail an event.
+		if c.err == nil && !w.Spec.Reuse && w.Spec.Key == "" {
 			c.rules.followup = c.rules.start
 		}
 		h.rules[w.UID] = c

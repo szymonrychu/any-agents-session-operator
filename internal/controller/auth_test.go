@@ -71,6 +71,25 @@ func TestAgentAuthRules(t *testing.T) {
 	}
 }
 
+func TestTriggerKeyRules(t *testing.T) {
+	w := newWorld(t)
+	spec := v1alpha1.ScheduleSpec{PoolRef: "p", Schedule: "@daily", StartPrompt: "x", Key: "matrix/owner"}
+	create := func(o client.Object) error {
+		o.SetNamespace(w.ns)
+		o.SetGenerateName("o-")
+		return k8s.Create(context.Background(), o, client.DryRunAll)
+	}
+	must(t, create(&v1alpha1.Schedule{Spec: spec}))
+	spec.Reuse = true
+	if err := create(&v1alpha1.Schedule{Spec: spec}); !apierrors.IsInvalid(err) {
+		t.Errorf("key and reuse: %v", err)
+	}
+	hook := v1alpha1.WebhookSpec{PoolRef: "p", StartPrompt: "x", Key: "schedule/x"}
+	if err := create(&v1alpha1.Webhook{Spec: hook}); !apierrors.IsInvalid(err) {
+		t.Errorf("a key of the operator: %v", err)
+	}
+}
+
 func TestAnAgentFollowsItsAuth(t *testing.T) {
 	w := newWorld(t)
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{

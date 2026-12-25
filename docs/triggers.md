@@ -8,6 +8,7 @@ object made with `kubectl`.
 - [What triggered a session](#what-triggered-a-session)
 - [Webhook](#webhook)
 - [Schedule](#schedule)
+- [Key](#key)
 - [What you have to know](#what-you-have-to-know)
 
 ## Alive or ended
@@ -148,6 +149,7 @@ spec:
     header["x-github-event"] == "issues" && body.action == "opened"
     && body.issue.labels.exists(l, l.name == "agent")
   reuse: false                    # default
+  # key: matrix/owner             # not with reuse; see Key
   startPrompt: |                  # required, a Go template
     Issue #{{ .body.issue.number }} in {{ .body.repository.full_name }} was opened.
     {{ .body.issue.title }}
@@ -259,6 +261,7 @@ spec:
   schedule: "0 3 * * *"           # five fields, @daily and the like, or @every 5m
   timeZone: Europe/Warsaw         # default: Etc/UTC
   reuse: false                    # default
+  # key: matrix/owner             # not with reuse; see Key
   queueMissed: false              # default: a missed run is dropped
   startPrompt: |                  # required, plain text
     Look over the runs that ended since the last dream and keep what is worth keeping.
@@ -317,6 +320,25 @@ and what waits takes the pool's slots.
 A time that does not exist on the day the clocks go forward has no run. A time that exists twice on
 the day they go back runs twice. With `30 2 * * *` in `Europe/Warsaw` there is no run on
 2027-03-28 and there are two on 2027-10-31.
+
+## Key
+
+`key` of a `Schedule` or a `Webhook` means what [`key` of a message](api.md#keys) means: the event
+goes to the living Session of the pool that has the key, whoever started it, else it starts one
+that has it. It has the same limits, and it is static text: nothing is filled in.
+
+- The living Session gets `followupPrompt`, else `startPrompt`, as a message of the lane `next`: in
+  the middle of a turn it waits for that turn. A new Session starts with `startPrompt`.
+- `reuse: true` picks the Session too, so the CRD refuses it together with `key`.
+- `maxSessions` and `queueMissed` count only when a new Session is needed. A Session that waits for
+  a slot is living: the event joins it. With `queueMissed: false` a run while the operator was down
+  is still dropped, and runs made up with `queueMissed: true` go to one Session.
+- Senders with one pool and key share one conversation.
+
+**The Session of a chat room.** The
+[Matrix connector](https://github.com/szymonrychu/any-agents-matrix-connector) serves a Session
+only when its key is `matrix/<room object>` and its pool is that room's. So set `key:
+matrix/<room object>` and, as `poolRef`, the pool of the room.
 
 ## What you have to know
 

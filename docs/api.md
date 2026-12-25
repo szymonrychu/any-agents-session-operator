@@ -102,7 +102,8 @@ For the target `pool`:
 
 - `key`: messages with the same pool and key go to the same Session while it is alive, else a new
   one starts. Looking it up and storing are one step, also with several API copies. Without `key`
-  every message starts a Session. A key is 1 to 256 printable characters; those that start with
+  every message starts a Session. A [`Schedule` or `Webhook`](triggers.md#key) can have a `key` too.
+  A key is 1 to 256 printable characters; those that start with
   `webhook/` or `schedule/` are the operator's (400). An empty one is none.
 - `followupText` goes to the living Session; without it `text` is used for both. It needs `key`
   (400), and it is bound like `text`.

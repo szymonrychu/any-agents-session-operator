@@ -18,6 +18,7 @@ type WebhookAuth struct {
 	Token *WebhookSecret `json:"token,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!(has(self.key) && has(self.reuse) && self.reuse)",message="set key or reuse, not both"
 type WebhookSpec struct {
 	// PoolRef is a SessionPool of the same namespace.
 	PoolRef ObjectName `json:"poolRef"`
@@ -31,6 +32,8 @@ type WebhookSpec struct {
 	Filter string `json:"filter,omitempty"`
 	// Reuse sends later events to the session of this Webhook while it is alive.
 	Reuse bool `json:"reuse,omitempty"`
+	// Key is static text, not with reuse.
+	Key SessionKey `json:"key,omitempty"`
 	// StartPrompt is a Go template over body and header.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=262144
