@@ -183,6 +183,28 @@ func TestSendingWork(t *testing.T) {
 	if again := h.want(202, "pool-a", "POST", messagesURL, toSession("s-a", "m")); again["state"] != "delivered" {
 		t.Fatalf("repeated: %v", again)
 	}
+
+	// A warm Session of the pool is taken by the message that finds it.
+	b := queue.PoolRef{Namespace: "team", Name: "b"}
+	_, err = h.queue.Warm(t.Context(), []queue.WarmPool{{Pool: b, Generation: 1, Want: 1, Slots: 2}})
+	check(t, err)
+	items, err := h.queue.List(t.Context(), b)
+	check(t, err)
+	warm := items[0].Session.Name
+	counts := func(running, warm int) {
+		t.Helper()
+		got := h.want(200, "pool-b", "GET", "/v1/pools/team/b/queue", nil)
+		want := map[string]any{"queued": 0.0, "running": float64(running), "warm": float64(warm)}
+		if !reflect.DeepEqual(got["counts"], want) || len(got["waiting"].([]any)) != 0 || len(got["running"].([]any)) != running {
+			t.Fatalf("queue: %v", got)
+		}
+	}
+	counts(0, 1)
+	h.want(404, "pool-b", "POST", messagesURL, toSession(warm, "early"))
+	if got := h.want(202, "pool-b", "POST", messagesURL, toPool("b", "w")); got["state"] != "claimed" || got["session"] != warm {
+		t.Fatalf("warm %s: %v", warm, got)
+	}
+	counts(1, 0)
 }
 
 func TestReorderAndRemove(t *testing.T) {

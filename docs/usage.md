@@ -47,6 +47,7 @@ A limit is reached when the figure is equal to it or above it. One reached limit
 | A `Session` made with `kubectl` in this pool | Waits as `Queued` |
 | A message to a living Session, running Sessions | Go on |
 | A crashed Session | Is continued |
+| [Warm Sessions](warm.md) of the pool | Stay. None is handed out and none is made |
 | A `Schedule` | As with a full pool: with `queueMissed` it waits. Else runs are `no_slot` once what waits fills `maxSessions` |
 | The window resets, the month begins, the limit is raised or switched off | The next pass starts what waits, up to `maxSessions` |
 

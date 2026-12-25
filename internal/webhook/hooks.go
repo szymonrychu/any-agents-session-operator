@@ -113,26 +113,27 @@ func (h *Hooks) owner(ctx context.Context, path string) (*v1alpha1.Webhook, erro
 	return &w, nil
 }
 
-// check returns the rules of w, or a *refusal when it takes no event.
-func (h *Hooks) check(ctx context.Context, w *v1alpha1.Webhook) (*Rules, error) {
+// check returns the rules of w and the generation of its pool, or a *refusal when it takes no
+// event.
+func (h *Hooks) check(ctx context.Context, w *v1alpha1.Webhook) (*Rules, int64, error) {
 	owner, err := h.owner(ctx, pathOf(w))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if owner != nil && (owner.Namespace != w.Namespace || owner.Name != w.Name) {
-		return nil, &refusal{reasonPathTaken, "an older Webhook has the path"}
+		return nil, 0, &refusal{reasonPathTaken, "an older Webhook has the path"}
 	}
 	var pool v1alpha1.SessionPool
 	err = h.Client.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: string(w.Spec.PoolRef)}, &pool)
 	switch {
 	case apierrors.IsNotFound(err):
-		return nil, &refusal{"PoolNotFound", fmt.Sprintf("SessionPool %q is not there", w.Spec.PoolRef)}
+		return nil, 0, &refusal{"PoolNotFound", fmt.Sprintf("SessionPool %q is not there", w.Spec.PoolRef)}
 	case err != nil:
-		return nil, err
+		return nil, 0, err
 	}
 	if w.Spec.Auth != nil {
 		if _, err := h.secret(ctx, w); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	h.mu.Lock()
@@ -148,9 +149,9 @@ func (h *Hooks) check(ctx context.Context, w *v1alpha1.Webhook) (*Rules, error) 
 		h.rules[w.UID] = c
 	}
 	if c.err != nil {
-		return nil, &refusal{"Invalid", c.err.Error()}
+		return nil, 0, &refusal{"Invalid", c.err.Error()}
 	}
-	return c.rules, nil
+	return c.rules, pool.Generation, nil
 }
 
 // login is where the sender puts its proof; nil without auth.
@@ -202,7 +203,7 @@ func (h *Hooks) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 		Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: w.Generation,
 	}
 	url := h.PublicURL + "/hooks/" + pathOf(&w)
-	if _, err := h.check(ctx, &w); err != nil {
+	if _, _, err := h.check(ctx, &w); err != nil {
 		var no *refusal
 		if !errors.As(err, &no) {
 			return ctrl.Result{}, err

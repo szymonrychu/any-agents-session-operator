@@ -39,6 +39,12 @@ type Dispatcher interface {
 	Continue(ctx context.Context, s *v1alpha1.Session, ref SessionRef, restarts int32, reason string, quiet bool) error
 	// Cancel drops all a stopped or deleted Session waits for.
 	Cancel(ctx context.Context, ref SessionRef) error
+	// Event reports that no event took the Session yet. Of one that did, it puts prompt, labels
+	// and priority into s.Spec if the prompt is not there.
+	Event(ctx context.Context, s *v1alpha1.Session) (empty bool, err error)
+	// Unused ends the Session unless an event took it, and reports whether it is over unused. It
+	// may be repeated; the first reason stays.
+	Unused(ctx context.Context, ref SessionRef, reason string) (bool, error)
 }
 
 // RunReport is the end of a run as its events tell it.

@@ -329,6 +329,11 @@ func TestLiving(t *testing.T) {
 	turn("quiet", 1, time.Now())
 	turn("quiet", 2, time.Time{})
 	check(t, q.End(ctx, SessionRef{"ns", "over"}, "uid-over", "stopped"))
+	must(q.Warm(ctx, []WarmPool{{Pool: poolA, Generation: 1, Want: 1, Slots: 3}}))(t)
+	empty := idle(t, q)[0]
+	if _, err := q.AddMessage(ctx, empty, "m", "hi", LaneRegular, Trigger{}, Log{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a message to a warm one: %v", err)
+	}
 
 	want := []Living{
 		{Ref: SessionRef{"ns", "busy"}, UID: "uid-busy", Pool: "b", Working: true},
@@ -336,6 +341,14 @@ func TestLiving(t *testing.T) {
 		{Ref: waiting, Pool: "a"},
 	}
 	if got := must(q.Living(ctx, "ns"))(t); !slices.Equal(got, want) {
+		t.Fatalf("living %+v", got)
+	}
+	// Taken, it is one like the others.
+	check(t, q.Release(ctx, must(q.Claim(ctx, wide))(t).ID, true))
+	if out := store(t, q, Event{Pool: poolA, Prompt: "p", PoolGeneration: 1}); out.Session != empty {
+		t.Fatalf("taken %+v", out)
+	}
+	if got := must(q.Living(ctx, "ns"))(t); !slices.ContainsFunc(got, func(l Living) bool { return l.Ref == empty }) {
 		t.Fatalf("living %+v", got)
 	}
 }

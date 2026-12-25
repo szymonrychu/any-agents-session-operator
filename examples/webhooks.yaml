@@ -25,7 +25,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
   # An idle Session holds its slot in the pool.
   idleTimeout: 5m
 ---

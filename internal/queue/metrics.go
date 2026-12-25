@@ -187,7 +187,7 @@ func (q *Postgres) Gauges(ctx context.Context) (g metrics.Gauges, err error) {
 		return out
 	}
 	g.Items = gauge(metrics.QueueItems, `SELECT ARRAY[`+poolLabel+`, state], count(*)::float8
-		FROM items WHERE state IN ('queued', 'claimed') GROUP BY 1`)
+		FROM items WHERE state IN ('queued', 'claimed') AND kind <> 'warm' GROUP BY 1`)
 	g.OldestWait = gauge(metrics.QueueOldestWait, `SELECT ARRAY[`+poolLabel+`],
 		greatest(extract(epoch FROM now() - min(created_at)), 0)::float8
 		FROM items WHERE state = 'queued' AND claimed_at IS NULL GROUP BY 1`)

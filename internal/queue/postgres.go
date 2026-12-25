@@ -351,6 +351,6 @@ func (q *Postgres) Remove(ctx context.Context, itemID uuid.UUID) error {
 
 func (q *Postgres) Counts(ctx context.Context, p PoolRef) (queued, running int, err error) {
 	err = q.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state = 'queued'), count(*) FILTER (WHERE state = 'claimed')
-		FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state IN ('queued', 'claimed')`, p.Namespace, p.Name).Scan(&queued, &running)
+		FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state IN ('queued', 'claimed') AND kind <> 'warm'`, p.Namespace, p.Name).Scan(&queued, &running)
 	return queued, running, err
 }

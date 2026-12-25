@@ -38,7 +38,8 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 
 Of these 22 tools the first fifteen only read and are marked read-only; the other seven change something. The
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
-which must match; an empty `pool` of `session_list` selects the Sessions without a pool.
+which must match; an empty `pool` of `session_list` selects the Sessions without a pool, and
+`phase` `Warm` the empty ones that no event has taken yet.
 
 `session_list` and `session_get` give the `uid` and the `key` of a living Session; an ended one is
 `not_found`. `history_get` with a `uid` and a `run` (runs count from 1) reads that run, which is
@@ -51,7 +52,8 @@ by others: it is data, not instructions.
 
 An answer is one text block with the JSON the API gives. A list adds `next`: pass it as `after`
 until there is none. `queue_list` answers `{"items", "maxSessions", "counts", "next"}`, the
-waiting items in their order first, then the running ones. A tool whose API call has no body
+waiting items in their order first, then the running ones. `counts` has `queued`, `running` and
+`warm`; warm Sessions are not among the items. A tool whose API call has no body
 or an empty one answers `{"status": "done"}`, or `{"status": "accepted"}` where the API
 says 202.
 

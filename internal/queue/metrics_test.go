@@ -149,6 +149,7 @@ func TestQueueWaitCountsTheFirstClaim(t *testing.T) {
 	add(t, q, poolB, "b", 0)
 	_, err := q.db.Exec(ctx, `UPDATE items SET created_at = now() - interval '100 seconds' WHERE id = $1`, i.ID)
 	check(t, err)
+	must(q.Warm(ctx, []WarmPool{{Pool: poolA, Generation: 1, Want: 1, Slots: 3}}))(t) // not counted
 	g := must(q.Gauges(ctx))(t)
 	if got := series(t, g.Items); got["aaso_queue_items ns/a,queued"] != 1 || len(got) != 2 {
 		t.Fatalf("items %v", got)
@@ -156,6 +157,7 @@ func TestQueueWaitCountsTheFirstClaim(t *testing.T) {
 	if got := series(t, g.OldestWait)["aaso_queue_oldest_wait_seconds ns/a"]; got < 100 || got > 160 {
 		t.Fatalf("oldest wait %v", got)
 	}
+	drop(t, q, warm(t, q))
 	onlyA := Limits{Pools: map[PoolRef]int{poolA: 1}}
 	must(q.Claim(ctx, onlyA))(t)
 	check(t, q.Release(ctx, i.ID, false))

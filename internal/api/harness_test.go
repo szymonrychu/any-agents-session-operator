@@ -306,7 +306,7 @@ func newHarness(t *testing.T) *harness {
 	for _, name := range []string{"a", "b"} {
 		objects = append(objects,
 			&v1alpha1.SessionPool{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name, Generation: 1},
 				Spec:       v1alpha1.SessionPoolSpec{MaxSessions: 2},
 				Status:     v1alpha1.SessionPoolStatus{TokenHash: v1alpha1.HashToken("pool-" + name)},
 			},

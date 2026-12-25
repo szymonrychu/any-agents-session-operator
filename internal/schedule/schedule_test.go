@@ -109,7 +109,7 @@ func newWorld(t *testing.T, change func(*v1alpha1.ScheduleSpec)) *world {
 func (w *world) makePool(max int32) {
 	w.t.Helper()
 	if err := w.k8s.Create(w.t.Context(), &v1alpha1.SessionPool{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "dreams"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "dreams", Generation: 2},
 		Spec:       v1alpha1.SessionPoolSpec{AgentRef: "dream", MaxSessions: max},
 	}); err != nil {
 		w.t.Fatal(err)
@@ -276,6 +276,10 @@ func TestEachRunOnce(t *testing.T) {
 	t.Run("two at once", func(t *testing.T) {
 		w := newWorld(t, nil)
 		w.reconcile(noon.Add(time.Second))
+		// It fills the pool: only a run that takes it starts.
+		if _, err := w.q.Warm(t.Context(), []queue.WarmPool{{Pool: pool, Generation: 2, Want: 1, Slots: 1}}); err != nil {
+			t.Fatal(err)
+		}
 		w.at(minute(1))
 		var (
 			wg   sync.WaitGroup
