@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"net/http"
 	"slices"
 	"strconv"
 	"unicode/utf8"
@@ -12,11 +13,28 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
+	"github.com/szymonrychu/any-agents-session-operator/internal/chat"
 	"github.com/szymonrychu/any-agents-session-operator/internal/history"
+	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 )
 
 // pageRead is how much of the log is read for one page of events, as the API does.
 const pageRead = 32 << 20
+
+type messageSendArgs struct {
+	ID        string     `json:"id"`
+	Namespace string     `json:"namespace"`
+	Session   string     `json:"session"`
+	Text      string     `json:"text"`
+	Lane      queue.Lane `json:"lane,omitempty"`
+}
+
+type sessionStartArgs struct {
+	Namespace string `json:"namespace"`
+	Pool      string `json:"pool"`
+	Text      string `json:"text" jsonschema:"the first message of the new session"`
+	ReplyChat string `json:"replyChat,omitempty" jsonschema:"a room that you and the pool are in, to get an answer"`
+}
 
 type sessionArgs struct {
 	Namespace string `json:"namespace"`
@@ -282,16 +300,26 @@ func (s *server) tools() {
 			}
 			return list("tokens", each(all), key, "")
 		})
-	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. With a key the message to a pool goes to the living Session of that key, as followupText if given. priority, labels, key, followupText and trigger are for a pool only; lane is for a session only: next (default) or interrupt. An id is taken once: the same id again sends nothing. \"/\", \"!\" and \"@path\" texts are refused unless the installation allows them.", true,
-		func(m api.MessageRequest) string { return m.Namespace + "/" + m.Pool + m.Session },
-		func(ctx context.Context, m api.MessageRequest) (any, error) {
+	add(s, "message_send", "Send a message to a Session. lane is next (default) or interrupt. An id is taken once: the same id again sends nothing. \"/\", \"!\" and \"@path\" texts are refused unless the installation allows them. To start a new Session, use session_start.", true,
+		func(m messageSendArgs) string { return m.Namespace + "/" + m.Session },
+		func(ctx context.Context, m messageSendArgs) (any, error) {
 			if err := s.commands.check("text", m.Text); err != nil {
 				return nil, err
 			}
-			if err := s.commands.check("followupText", m.FollowupText); err != nil {
+			return a.Send(ctx, api.Trusted, api.MessageRequest{
+				ID: m.ID, Namespace: m.Namespace, Session: m.Session, Text: m.Text, Lane: m.Lane,
+			})
+		})
+	add(s, "session_start", "Start a new Session in a pool with text as its first message; find pools with pool_list. If you want an answer, give replyChat, a room that you and the pool are in, so that the new Session learns who you are and how to answer. Every call starts another Session.", true,
+		func(in sessionStartArgs) string { return in.Namespace + "/" + in.Pool },
+		s.sessionStart)
+	add(s, "pool_list", "List the pools where session_start can start a Session, with their rooms. While there is a next, pass it as after.", false, nil,
+		func(ctx context.Context, q api.PoolQuery) (any, error) {
+			out, err := a.Pools(ctx, api.Trusted, q)
+			if err != nil {
 				return nil, err
 			}
-			return a.Send(ctx, api.Trusted, m)
+			return list("pools", each(out.Pools), func(v api.PoolView) string { return v.Namespace + "/" + v.Name }, "")
 		})
 	add(s, "queue_move", "Move a waiting item to the front, or ahead of another one.", true,
 		func(in moveArgs) string { return in.Item },
@@ -323,6 +351,43 @@ func (s *server) tools() {
 		func(ctx context.Context, in runArgs) (any, error) {
 			return done, a.DeleteRun(ctx, api.Trusted, in.UID, in.Run)
 		})
+}
+
+func (s *server) sessionStart(ctx context.Context, in sessionStartArgs) (any, error) {
+	if in.Pool == "" {
+		return nil, refusal{Code: "bad_request", Field: "pool"}
+	}
+	if in.ReplyChat == "" {
+		if err := s.commands.check("text", in.Text); err != nil {
+			return nil, err
+		}
+		return s.api.Send(ctx, api.Trusted, api.MessageRequest{
+			ID: uuid.NewString(), Namespace: in.Namespace, Pool: in.Pool, Text: in.Text,
+		})
+	}
+	// Who sends is what the MCP gateway says of the caller, never an argument.
+	header := http.Header{}
+	if request, ok := ctx.Value(requestKey{}).(*http.Request); ok {
+		header = request.Header
+	}
+	sender, ok, err := s.api.CallingSession(ctx,
+		header.Get("X-Aaso-Namespace"), header.Get("X-Aaso-Session"), header.Get("X-Aaso-Session-Uid"))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, refusal{Code: "no_sender"}
+	}
+	if in.Namespace != sender.Namespace {
+		return nil, refusal{Code: "bad_request", Field: "namespace"}
+	}
+	rooms := &chat.Rooms{Client: s.api.Client, Queue: s.api.Queue}
+	sent, err := rooms.Start(ctx, sender, in.ReplyChat, in.Pool, in.Text)
+	if err != nil {
+		return nil, err
+	}
+	// A message to a pool goes to the one Session it starts.
+	return map[string]string{"id": sent.ID, "session": sent.Sessions[0]}, nil
 }
 
 // part is the event from offset on, as much as fits, cut between two characters; a second

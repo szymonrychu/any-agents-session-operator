@@ -28,10 +28,14 @@ type Claims struct {
 // Live tells whether s is the Session of the claims and their run is its current one, warm,
 // starting or running. A key is good for nothing else.
 func (c Claims) Live(s *v1alpha1.Session) bool {
-	return string(s.UID) == c.UID && s.Status.Run == c.Run &&
-		// Warm too: claude may ask before a cache has seen that the Session was taken.
-		(s.Status.Phase == v1alpha1.PhaseWarm || s.Status.Phase == v1alpha1.PhaseStarting ||
-			s.Status.Phase == v1alpha1.PhaseRunning)
+	return string(s.UID) == c.UID && s.Status.Run == c.Run && InRun(s)
+}
+
+// InRun reports whether the Session is in a phase in which its pod may call.
+func InRun(s *v1alpha1.Session) bool {
+	// Warm too: claude may ask before a cache has seen that the Session was taken.
+	return s.Status.Phase == v1alpha1.PhaseWarm || s.Status.Phase == v1alpha1.PhaseStarting ||
+		s.Status.Phase == v1alpha1.PhaseRunning
 }
 
 // ErrKey is any key Verify refuses.
