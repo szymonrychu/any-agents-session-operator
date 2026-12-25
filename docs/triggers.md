@@ -345,6 +345,8 @@ matrix/<room object>` and, as `poolRef`, the pool of the room.
 Webhooks and input from outside:
 
 - A path is not a login. Without `auth` anyone who knows the address starts Sessions.
+- A Webhook with `key` but without `auth` lets anyone who reaches the address write into the living
+  Session of that key, with its history and rights. With `key`, set `auth`.
 - Text from outside goes into the prompt as it is.
   [Write the template](#login-filter-and-prompts) with that in mind.
 - With `reuse: true` all events of a Webhook share one conversation, unrelated pull requests too.
