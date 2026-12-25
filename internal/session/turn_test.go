@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,19 @@ func TestSubmitTypesPasteThenSeparateEnterAndCompletes(t *testing.T) {
 	text := h.wait("assistant text", ofType(events.AgentMessage))
 	if text.TurnID != id || text.Text != "echo: hello world" {
 		t.Fatalf("assistant text = %+v", text)
+	}
+}
+
+// Only a command is typed in pieces: the mark on a long text that is none stays.
+func TestALongPromptIsOnePaste(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	text := strings.Repeat("look ", 200) + "\n\n\n/compact"
+	id := h.submit(text)
+	h.wait("turn completed", ofType(events.TurnCompleted))
+	paste := "\x1b[200~" + text + "\n\n<!-- aaso turn: " + id + " -->\x1b[201~"
+	if !slices.Contains(h.inputs(), paste) {
+		t.Fatalf("inputs = %q, want one paste", h.inputs())
 	}
 }
 

@@ -5,9 +5,10 @@
 // writes a transcript JSONL.
 //
 // The input box behaves like claude 2.1.357: ctrl+l leaves it alone, ctrl+u (CSI-u) deletes one
-// line, an ESC before any reply or a prompt blocked by its hook puts the prompt back into it,
-// text starting with "!" runs in the shell without UserPromptSubmit, and a message queued while
-// busy runs UserPromptSubmit at once, behind a "!" only when the command is over.
+// line, a long pasted slash command is marked as pasted content and does not run, an ESC before
+// any reply or a prompt blocked by its hook puts the prompt back into it, text starting with "!"
+// runs in the shell without UserPromptSubmit, and a message queued while busy runs
+// UserPromptSubmit at once, behind a "!" only when the command is over.
 //
 // A "!" text writes no record while it runs ("seconds" of its turn), then both records of the
 // command, and is answered like any turn. With "quiet" (respondToBashCommands false) a caveat
@@ -79,6 +80,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/unix"
 )
@@ -453,6 +455,20 @@ func (f *fake) insert(text string) {
 	f.box.WriteString(text)
 }
 
+// paste puts one bracketed paste into the box. Claude 2.1.357 marks a paste of more than 800
+// UTF-16 units or 2 line breaks as pasted content, so a slash command in it does not run. The fake
+// marks only such a command: other long pastes it records as typed.
+func (f *fake) paste(text string) {
+	f.boxMu.Lock()
+	defer f.boxMu.Unlock()
+	lf := strings.ReplaceAll(text, "\r\n", "\n")
+	long := len(utf16.Encode([]rune(text))) > 800 || strings.Count(lf, "\n")+strings.Count(lf, "\r") > 2
+	if long && strings.HasPrefix(f.box.String()+text, "/") {
+		text = "<pasted_content id=\"1\">\n" + text + "\n</pasted_content>"
+	}
+	f.box.WriteString(text)
+}
+
 // killLine deletes back to the start of the line, or the newline when already there.
 func (f *fake) killLine() {
 	f.boxMu.Lock()
@@ -468,7 +484,7 @@ func (f *fake) killLine() {
 
 // inputLoop reads key chunks forever.
 func (f *fake) inputLoop(in <-chan string) {
-	inPaste := false
+	inPaste, paste := false, ""
 	for chunk := range in {
 		sawPasteEnd := false
 		if f.panel.Load() {
@@ -482,12 +498,13 @@ func (f *fake) inputLoop(in <-chan string) {
 			switch {
 			case inPaste:
 				if j := strings.Index(rest, pasteEnd); j >= 0 {
-					f.insert(rest[:j])
+					f.paste(paste + rest[:j])
+					paste = ""
 					f.emit("\r\n> " + rest[:j] + "\r\n")
 					inPaste, sawPasteEnd = false, true
 					i += j + len(pasteEnd)
 				} else {
-					f.insert(rest)
+					paste += rest
 					i = len(chunk)
 				}
 			case strings.HasPrefix(rest, pasteStart):

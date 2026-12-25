@@ -44,6 +44,10 @@ longer timeout than that. A text typed into a running turn is answered at once, 
 | `confirmed` | it is in the transcript: a resume of that transcript knows it |
 | `dropped` | claude gave it up: it exited, the turn failed or was interrupted first |
 
+A slash command is typed as several pastes of at most 400 runes and 2 line breaks, since Claude
+Code 2.1.357 runs none in a paste over 800 UTF-16 units or 2 line breaks, which it marks as pasted
+content; every other text stays one paste. Recheck these limits at each Claude Code version bump.
+
 The proof is the marker `<!-- aaso message: <id> -->` in a `user` record or a `queued_command`
 attachment of the transcript, and `message.confirmed` follows it. The `UserPromptSubmit` hook
 is no proof: on Claude Code 2.1.357 a message queued during a turn is at that point only in

@@ -36,6 +36,7 @@ func (h *harness) self(command, next string) {
 func (h *harness) prompts() []string {
 	var out []string
 	for _, in := range h.inputs() {
+		in = strings.ReplaceAll(in, "\x1b[201~\x1b[200~", "") // the pieces of a command
 		if text, ok := strings.CutPrefix(in, "\x1b[200~"); ok {
 			text, _, _ = strings.Cut(text, "\x1b[201~")
 			text, _, _ = strings.Cut(text, "\n\n<!--")
@@ -94,6 +95,24 @@ func TestSelfCommandRunsAfterTheTurn(t *testing.T) {
 				t.Errorf("user.message sources %q, want %q", messages, want)
 			}
 		})
+	}
+}
+
+// A command over what Claude Code takes as one typed paste still runs, and next follows.
+func TestALongSelfCommandCompacts(t *testing.T) {
+	h := selfHarness(t, []string{busyTurn})
+	command := "/compact keep" + strings.Repeat(" the ticket number,", 60)
+	h.self(command, "")
+	h.completed(3)
+	h.assertPrompts("work", command, nextText)
+	starts := 0
+	for _, m := range h.fakeLog() {
+		if m["event"] == "hook" && m["name"] == "SessionStart" {
+			starts++
+		}
+	}
+	if starts != 2 { // the boot and the compaction
+		t.Fatalf("SessionStart ran %d times, want 2", starts)
 	}
 }
 

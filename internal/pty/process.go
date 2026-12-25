@@ -31,6 +31,11 @@ const (
 	recentPastes = 8
 	maxKills     = 20000
 	wrapRunes    = 80 // well under the window width, so wrapped lines are never undercounted
+
+	// Claude Code marks a paste of more than 800 UTF-16 units or 2 line breaks as pasted content
+	// and runs no slash command in it. Recheck both limits at a Claude Code version bump.
+	pieceRunes  = 400 // at most 800 UTF-16 units
+	pieceBreaks = 2
 )
 
 // ErrClosed is returned by writes after the process exited or was closed.
@@ -58,6 +63,9 @@ type Options struct {
 	// EscSpacing is the minimum gap between two ESCs (default 1s): two ESCs at an empty prompt
 	// open the rewind menu.
 	EscSpacing time.Duration
+	// Split says which texts SendPrompt pastes in pieces small enough not to be marked as pasted
+	// content; nil and false keep the text one paste.
+	Split func(text string) bool
 }
 
 // Process is one child under a PTY with its own session and controlling terminal.
@@ -254,11 +262,11 @@ func (p *Process) Write(data []byte) error {
 	return p.writeLocked(data)
 }
 
-// SendPrompt empties the input box and pastes text as one bracketed paste (ESC removed so the text cannot end the paste
-// early), waits the submit delay and then writes the submit key (KeyEnter or KeyCtrlEnter), all
-// under one lock hold so no other writer can interleave. guard, when not nil, is checked under
-// the lock before the paste and again before the key; SendPrompt then returns false and writes
-// nothing more.
+// SendPrompt empties the input box and pastes text as one bracketed paste, or as several in one
+// write when Options.Split says so (ESC removed so the text cannot end a paste early), waits the
+// submit delay and then writes the submit key (KeyEnter or KeyCtrlEnter), all under one lock hold
+// so no other writer can interleave. guard, when not nil, is checked under the lock before the
+// paste and again before the key; SendPrompt then returns false and writes nothing more.
 //
 // The box may hold text of an earlier prompt: a paste that was never submitted, or a prompt
 // claude put back after an interrupt. ctrl+l does not clear it and one ctrl+u removes only one
@@ -281,7 +289,11 @@ func (p *Process) SendPrompt(text, submit string, guard func() bool) (bool, erro
 	}
 	p.pastes = append(p.pastes, countLines(text))
 	p.pastes = p.pastes[max(0, len(p.pastes)-recentPastes):]
-	paste := pasteStart + removeESC(text) + pasteEnd
+	parts := []string{removeESC(text)}
+	if p.opts.Split != nil && p.opts.Split(text) {
+		parts = pieces(parts[0])
+	}
+	paste := pasteStart + strings.Join(parts, pasteEnd+pasteStart) + pasteEnd
 	if err := p.writeLocked([]byte(paste)); err != nil {
 		return false, err
 	}
@@ -297,9 +309,34 @@ func (p *Process) SendPrompt(text, submit string, guard func() bool) (bool, erro
 	return true, nil
 }
 
+// pieces cuts text into parts of at most pieceRunes runes and pieceBreaks line breaks, never
+// inside a CR LF pair.
+func pieces(text string) []string {
+	var out []string
+	start, runes, breaks := 0, 0, 0
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		n, br := 1, 0
+		switch {
+		case strings.HasPrefix(text[i:], "\r\n"):
+			size, n, br = 2, 2, 2
+		case r == '\n' || r == '\r':
+			br = 1
+		}
+		if runes+n > pieceRunes || breaks+br > pieceBreaks {
+			out = append(out, text[start:i])
+			start, runes, breaks = i, 0, 0
+		}
+		runes, breaks = runes+n, breaks+br
+		i += size
+	}
+	return append(out, text[start:])
+}
+
 // countLines bounds the lines text takes in the input box.
 func countLines(text string) int {
 	n := 0
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	for _, line := range strings.Split(text, "\n") {
 		n += 1 + utf8.RuneCountInString(line)/wrapRunes
 	}

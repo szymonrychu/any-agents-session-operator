@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -133,6 +134,30 @@ func TestSendPromptPastesThenSubmitsAfterDelay(t *testing.T) {
 	crAt, _ := e.arrival("there\x1b[201~\r")
 	if crAt.Sub(pasteAt) < 150*time.Millisecond {
 		t.Fatalf("CR arrived %v after the paste, want the submit delay", crAt.Sub(pasteAt))
+	}
+}
+
+// A bare CR starts a line in the input box too: the kill burst has to cover it.
+func TestCountLinesCountsCR(t *testing.T) {
+	if got := countLines("a\rb\r\nc\nd"); got != 4 {
+		t.Fatalf("countLines = %d, want 4", got)
+	}
+}
+
+func TestPieces(t *testing.T) {
+	text := "/compact " + strings.Repeat("a\u0105\U0001F642", 400) + strings.Repeat("x\r\n", 5) + "\n\n\r\nend\n\n\n"
+	got := pieces(text)
+	if joined := strings.Join(got, ""); joined != text {
+		t.Fatalf("joined = %q", joined)
+	}
+	for i, p := range got {
+		breaks := strings.Count(p, "\n") + strings.Count(p, "\r")
+		if !utf8.ValidString(p) || utf8.RuneCountInString(p) > 400 || breaks > 2 {
+			t.Errorf("piece %d = %q", i, p)
+		}
+		if i > 0 && strings.HasSuffix(got[i-1], "\r") && strings.HasPrefix(p, "\n") {
+			t.Errorf("piece %d splits a CR LF", i)
+		}
 	}
 }
 
