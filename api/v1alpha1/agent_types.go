@@ -82,6 +82,33 @@ type SelfCommand struct {
 	AllowedCommands []AllowedCommand `json:"allowedCommands"`
 }
 
+// SelfCompaction nudges a session with a large context to compact itself. While it is enabled
+// the agent may send itself /compact with a text, also without selfCommand.
+// +kubebuilder:validation:XValidation:rule="!has(self.minTokens) || !has(self.maxTokens) || self.minTokens <= self.maxTokens",message="minTokens is above maxTokens"
+type SelfCompaction struct {
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// MinTokens is the context up to which nothing is said.
+	// +kubebuilder:default=200000
+	// +kubebuilder:validation:Minimum=1
+	MinTokens int `json:"minTokens,omitempty"`
+	// IdleAfter is the idle time after which the agent is asked.
+	// +kubebuilder:default="15m"
+	IdleAfter metav1.Duration `json:"idleAfter,omitempty"`
+	// UrgentIdleAfter is the idle time after which it is told.
+	// +kubebuilder:default="45m"
+	UrgentIdleAfter metav1.Duration `json:"urgentIdleAfter,omitempty"`
+	// MaxTokens is the context above which it is asked also in a running turn.
+	// +kubebuilder:default=400000
+	// +kubebuilder:validation:Minimum=1
+	MaxTokens int `json:"maxTokens,omitempty"`
+	// RepeatTokens is how much more context makes the same nudge due again.
+	// +kubebuilder:default=50000
+	// +kubebuilder:validation:Minimum=1
+	RepeatTokens int `json:"repeatTokens,omitempty"`
+}
+
 type AgentSpec struct {
 	Harness Harness `json:"harness"`
 	// AuthRef is the AgentAuth Claude logs in with.
@@ -157,6 +184,9 @@ type AgentSpec struct {
 	EgressRefs []ObjectName `json:"egressRefs,omitempty"`
 	// +optional
 	SelfCommand *SelfCommand `json:"selfCommand,omitempty"`
+	// +kubebuilder:default={}
+	// +optional
+	SelfCompaction *SelfCompaction `json:"selfCompaction,omitempty"`
 }
 
 // ConditionStatus is the status of the configuration kinds.

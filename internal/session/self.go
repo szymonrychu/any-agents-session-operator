@@ -20,6 +20,7 @@ type selfState struct {
 	commands []string
 	next     string // the last one given
 	owed     bool   // the next message is still to be started
+	quiet    bool   // a nudge alone asked: without next, no message follows
 	typing   *turn  // the turn of the next message until its text is typed
 }
 
@@ -44,6 +45,9 @@ func (s *Session) SelfCommand(command, next string) error {
 		s.self.next = next
 	}
 	s.self.owed = true
+	if t := s.cur; t != nil && nudge(t.ref) && len(t.messages) == 0 && len(s.queued) == 0 {
+		s.self.quiet = true
+	}
 	s.selfLocked()
 	return nil
 }
@@ -74,6 +78,9 @@ func (s *Session) selfLocked() {
 		name, _, _ := SlashCommand(text)
 		s.selfTyped = append(s.selfTyped, name)
 		t = s.beginLocked(text, "", SourceSelf)
+	} else if s.self.quiet && s.self.next == "" {
+		s.self = selfState{}
+		return
 	} else {
 		text := s.self.next
 		if text == "" {

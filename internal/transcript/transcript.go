@@ -50,6 +50,13 @@ type TokenUsage struct {
 	CacheCreationTokens int `json:"cache_creation_tokens"`
 }
 
+// Prompt is what the request of the message sent: everything but the answer.
+func (u TokenUsage) Prompt() int { return u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens }
+
+// Context is what the next request sends again, Claude's own context_tokens: Prompt and the
+// answer. Who wants the context without the answer takes Prompt.
+func (u TokenUsage) Context() int { return u.Prompt() + u.OutputTokens }
+
 // Event is one parsed transcript record. Only the fields of its Kind are set.
 type Event struct {
 	Kind      Kind

@@ -122,6 +122,15 @@ type State struct {
 	SelfClose *SelfClose `json:"self_close"`
 }
 
+// SelfCompaction is WRAPPER_SELF_COMPACTION: when the wrapper nudges claude to compact.
+type SelfCompaction struct {
+	MinTokens       int           `json:"minTokens"`
+	IdleAfter       time.Duration `json:"idleAfter"`
+	UrgentIdleAfter time.Duration `json:"urgentIdleAfter"`
+	MaxTokens       int           `json:"maxTokens"`
+	RepeatTokens    int           `json:"repeatTokens"`
+}
+
 // SelfClose is the end claude asked for.
 type SelfClose struct {
 	Explanation string `json:"explanation"`

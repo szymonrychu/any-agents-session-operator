@@ -105,7 +105,7 @@ func TestAllowedCommands(t *testing.T) {
 		{defaultList, "/compact a\x00b", "", false},
 		{defaultList, "/compact", "a\x00b", false},
 	} {
-		if err := checkCommand(c.list, c.command, c.next); (err == nil) != c.ok {
+		if err := checkCommand(c.list, false, c.command, c.next); (err == nil) != c.ok {
 			t.Errorf("%v: command %q, next %q: %v, want ok %v", c.list, c.command, c.next, err, c.ok)
 		}
 	}

@@ -239,6 +239,16 @@ does not. The next event takes one. See [docs/warm.md](docs/warm.md).
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
 `AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
 
+## Upgrading from 0.15.0
+
+- **Sessions are nudged to compact,** on every Agent, also one that was there before:
+  [`selfCompaction`](#self-compaction) is on by default. With it, an agent may send itself
+  `/compact` with a text, also without `selfCommand`, and Claude compacts by itself only near the
+  model's limit, not at its own default. `selfCompaction.enabled: false` turns all of that off.
+- The wrapper's MCP server `session` is therefore in every such session. An Agent without
+  `selfCommand` that links an MCP server named `session` keeps it and gets no nudges.
+- Set the wrapper image of the new release: an older one ignores the setting.
+
 ## Upgrading from 0.14.0
 
 The chat starts no Session any more. `allowNewSessions` of `chatRefs` is gone, and Kubernetes drops
@@ -606,7 +616,8 @@ towards a Service of the cluster.
 
 An agent can get two tools for its own session, from an MCP server `session` inside the
 wrapper: to run an allowed `/command` in it and go on with its task, and to end it when nothing
-is left to do. Off by default. [examples/self-command.yaml](examples/self-command.yaml) has one
+is left to do. Off by default, apart from `/compact` with a text, which
+[self-compaction](#self-compaction) allows. [examples/self-command.yaml](examples/self-command.yaml) has one
 Agent.
 
 ```yaml
@@ -660,6 +671,47 @@ What you have to know:
 - `skill *`, for a skill of your own, also allows more skills in the text behind it.
 - `effort`, `config` and `autocompact` change the settings of the session.
 - After `self_close` the conversation cannot be continued.
+
+### Self-compaction
+
+A session with a large context is slow and dear, and the agent knows best when to compact and what
+to keep. So the wrapper asks it, by typing a short message into its session. On by default.
+
+```yaml
+kind: Agent
+spec:
+  selfCompaction:
+    enabled: true             # default true
+    minTokens: 200000         # no nudge up to here; at or below it the rules start anew
+    idleAfter: 15m            # asked after this idle time
+    urgentIdleAfter: 45m      # told after this idle time
+    maxTokens: 400000         # above this it is asked also in a running turn
+    repeatTokens: 50000       # the same nudge again only after this much more context
+```
+
+- **The context** is the input, cache read, cache creation and output tokens of the last answer of
+  the main agent. Subagents are not counted. After a start, resume, `/clear` or compaction it is
+  unknown until the next answer, and nothing is sent.
+- **One check a minute,** one nudge at a time. None while a message is being typed or waits, a
+  self-command waits, a question is open or the session is ending.
+- **The agent decides.** It compacts with [`self_command`](#self-command-and-self-close)
+  `/compact <what to keep>`, which is allowed here also without `selfCommand`; every other command
+  still needs it. A nudge that is ignored forces nothing.
+- **Nothing more is typed** after the compaction when the nudge alone started the turn and the
+  agent gave no `next`. In a running task the agent goes on as usual.
+- **The idle end does not move:** a nudge, its answer and its `/compact` do not count for
+  `idleTimeout`. An `idleTimeout` below `idleAfter` or `urgentIdleAfter` ends the session before
+  that nudge.
+- "Cache expiring" after 45 minutes is true for a subscription. With an API key the cache lasts
+  5 minutes unless the Claude setting `promptCacheTtl` is `1h`.
+- **Auto-compaction** stays on as a safety net, with a window of 1M (capped at the model's own),
+  and idle compaction is off. `autoCompactEnabled`, `autoCompactWindow` and `idleCompaction` in
+  `claudeSettings` of the Agent win.
+- Each nudge costs one turn on the full context. The history shows it as `session.nudged` and as a
+  `user.message` of source `nudge`.
+- While it is on and `selfCommand` is off, an MCP server named `session` in `mcpServerRefs` takes
+  the place of the wrapper's: there are no nudges.
+- A change applies when the next pod of a session starts.
 
 ## Chat
 
@@ -848,6 +900,7 @@ Prometheus scrape them.
 | `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
 | `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
 | `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
+| `aaso_compaction_nudges_total` | counter | `pool`, `agent`, `reason` (`idle`, `urgent_idle`, `size`) | Nudges to compact |
 | `aaso_usage_percent` | gauge | `auth`, `window` (`5h`, `weekly`) | Used part of a window of a [monitored](docs/usage.md) subscription |
 | `aaso_usage_reset_timestamp_seconds` | gauge | `auth`, `window` | When that window resets |
 | `aaso_cost_usd_total` | counter | `auth`, `agent` | Dollars of a monitored API key, as Claude Code estimates them |

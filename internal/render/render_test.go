@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
@@ -566,10 +567,11 @@ func TestDenyWins(t *testing.T) {
 func TestUserSettingsCannotWeakenTheFixedPart(t *testing.T) {
 	in := goldenInput()
 	set := func(s string) { in.Agent.Spec.ClaudeSettings = &apiextensionsv1.JSON{Raw: []byte(s)} }
-	set(`{"model":"opus","permissions":{"defaultMode":"default","deny":["WebFetch"]},"skipDangerousModePermissionPrompt":false,
+	set(`{"model":"opus","autoCompactEnabled":false,"permissions":{"defaultMode":"default","deny":["WebFetch"]},"skipDangerousModePermissionPrompt":false,
 		"env":{"MY":"1","CLAUDE_CODE_DISABLE_AGENT_VIEW":"0"}}`)
 	var got struct {
 		Model       string `json:"model"`
+		AutoCompact *bool  `json:"autoCompactEnabled"`
 		Permissions struct {
 			DefaultMode string   `json:"defaultMode"`
 			Deny        []string `json:"deny"`
@@ -580,7 +582,7 @@ func TestUserSettingsCannotWeakenTheFixedPart(t *testing.T) {
 	if err := json.Unmarshal([]byte(mustRender(t, in).AgentConfig.Data["managed-settings.json"]), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "opus" || got.Env["MY"] != "1" || got.Env["CLAUDE_CODE_DISABLE_AGENT_VIEW"] != "1" ||
+	if got.Model != "opus" || got.AutoCompact == nil || *got.AutoCompact || got.Env["MY"] != "1" || got.Env["CLAUDE_CODE_DISABLE_AGENT_VIEW"] != "1" ||
 		got.Permissions.DefaultMode != "bypassPermissions" || !got.Skip {
 		t.Errorf("%+v", got)
 	}
@@ -966,5 +968,32 @@ func TestRevision(t *testing.T) {
 		if mustRender(t, in).Revision() == first.Revision() {
 			t.Errorf("another %s, the same revision", what)
 		}
+	}
+}
+
+// On by default; the defaults also stand for a spec the API server did not fill.
+func TestSelfCompactionEnv(t *testing.T) {
+	defaults := map[string]string{"WRAPPER_SELF_COMPACTION": `{"minTokens":200000,"idleAfter":900000000000,` +
+		`"urgentIdleAfter":2700000000000,"maxTokens":400000,"repeatTokens":50000}`}
+	for name, c := range map[string]struct {
+		change func(*v1alpha1.AgentSpec)
+		want   map[string]string
+	}{
+		"unset": {func(*v1alpha1.AgentSpec) {}, defaults},
+		"off": {func(s *v1alpha1.AgentSpec) {
+			s.SelfCompaction = &v1alpha1.SelfCompaction{Enabled: ptr.To(false)}
+		}, map[string]string{}},
+		// Such an Agent was accepted before the block: it stays so, without the wrapper's server.
+		"own server session": {func(s *v1alpha1.AgentSpec) {
+			s.McpServerRefs = []v1alpha1.McpServerRef{{Name: "session"}}
+		}, map[string]string{}},
+	} {
+		in := goldenInput()
+		c.change(&in.Agent.Spec)
+		if name == "own server session" {
+			in.MCPServers = append(in.MCPServers, &v1alpha1.AgentMcpServer{ObjectMeta: metav1.ObjectMeta{Name: "session"},
+				Spec: v1alpha1.McpServerSpec{URL: "https://mcp.example.com/mcp"}})
+		}
+		same(t, name, env(mustRender(t, in).Job.Spec.Template.Spec.Containers[0], "WRAPPER_SELF_COMPACTION"), c.want)
 	}
 }

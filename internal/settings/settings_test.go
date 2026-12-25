@@ -15,7 +15,7 @@ func (target) URL(event string) string { return "http://127.0.0.1:9/hooks/" + ev
 func (target) Token() string           { return "tok" }
 
 func TestRenderHooksPermissionsAndEnv(t *testing.T) {
-	raw, err := Render(target{}, false)
+	raw, err := Render(target{}, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestRenderHooksPermissionsAndEnv(t *testing.T) {
 
 func TestRenderStatusLine(t *testing.T) {
 	for _, usage := range []bool{false, true} {
-		raw, err := Render(target{}, usage)
+		raw, err := Render(target{}, usage, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func TestRenderManagedNeverDeniesEditReadOrBash(t *testing.T) {
 
 func TestWriteIsPrivate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := Write(path, target{}, false); err != nil {
+	if err := Write(path, target{}, false, false); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(path)

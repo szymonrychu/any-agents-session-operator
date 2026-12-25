@@ -1861,6 +1861,35 @@ spec:
                   enabled:
                     type: boolean
                 type: object
+              selfCompaction:
+                default: {}
+                properties:
+                  enabled:
+                    default: true
+                    type: boolean
+                  idleAfter:
+                    default: 15m
+                    type: string
+                  maxTokens:
+                    default: 400000
+                    minimum: 1
+                    type: integer
+                  minTokens:
+                    default: 200000
+                    minimum: 1
+                    type: integer
+                  repeatTokens:
+                    default: 50000
+                    minimum: 1
+                    type: integer
+                  urgentIdleAfter:
+                    default: 45m
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: minTokens is above maxTokens
+                  rule: '!has(self.minTokens) || !has(self.maxTokens) || self.minTokens
+                    <= self.maxTokens'
               serviceAccountName:
                 type: string
               sidecarContainers:

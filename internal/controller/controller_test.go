@@ -823,6 +823,21 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+// The API server turns the nudges on with their defaults, also for an Agent without the block.
+func TestSelfCompactionDefaults(t *testing.T) {
+	w := newWorld(t)
+	agent := &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "plain"},
+		Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}}
+	must(t, k8s.Create(context.Background(), agent))
+	got := &v1alpha1.Agent{}
+	must(t, w.get("plain", got))
+	want := &v1alpha1.SelfCompaction{Enabled: ptr.To(true), MinTokens: 200_000, MaxTokens: 400_000, RepeatTokens: 50_000,
+		IdleAfter: metav1.Duration{Duration: 15 * time.Minute}, UrgentIdleAfter: metav1.Duration{Duration: 45 * time.Minute}}
+	if !reflect.DeepEqual(got.Spec.SelfCompaction, want) {
+		t.Errorf("%+v", got.Spec.SelfCompaction)
+	}
+}
+
 // The API server fills in the default list and checks the entries. An empty list is not the
 // default one.
 func TestSelfCommandList(t *testing.T) {

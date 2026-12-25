@@ -128,11 +128,15 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 	if matches > 0 && matches == len(operatorLabels) {
 		return errors.New("labels: these are the labels of the operator")
 	}
-	if s := spec.SelfCommand; s != nil && s.Enabled &&
-		slices.ContainsFunc(spec.McpServerRefs, func(r v1alpha1.McpServerRef) bool { return r.Name == "session" }) {
+	if s := spec.SelfCommand; s != nil && s.Enabled && linksSessionServer(spec) {
 		return errors.New("mcpServerRefs: session is the name of the wrapper's own MCP server, which selfCommand turns on")
 	}
 	return checkHooks(spec)
+}
+
+// linksSessionServer: an MCP server of the Agent has the name of the wrapper's own.
+func linksSessionServer(spec v1alpha1.AgentSpec) bool {
+	return slices.ContainsFunc(spec.McpServerRefs, func(r v1alpha1.McpServerRef) bool { return r.Name == "session" })
 }
 
 // checkMounts: every mount names one of the volumes of list.
