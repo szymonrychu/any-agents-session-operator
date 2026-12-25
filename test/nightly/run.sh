@@ -345,6 +345,8 @@ load_cases() {
     cases history-load tr-idle-race tr-memory history-expiry tr-bad-image
 }
 gvisor_cases() { GVISOR=1 cases "$@"; }
+# Those of run.sh without a name, and warm, which it runs by name only: named, so all are listed.
+defaults='message tool mcp resume stop self shell webhook chat lock usage warm'
 # The tests of the mise task test:nightly; in a golang container where there is no Go, with the
 # Docker socket and the network of this host, where the tests reach their containers.
 go_tests() {
@@ -375,7 +377,8 @@ if wants gvisor; then
   gv=1
 fi
 if wants functions; then
-  phase default 600 'message tool mcp resume stop self shell webhook chat lock usage' cases
+  # shellcheck disable=SC2086 # a list of cases
+  phase default 900 "$defaults" cases $defaults
   phase session-pod 900 'security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret history-agent-proxy history-agent-direct history-outside history-no-egress' \
     cases security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret \
     history-agent-proxy history-agent-direct history-outside history-no-egress
@@ -386,7 +389,8 @@ if wants load; then
   phase load 1500 'history-load tr-idle-race tr-memory history-expiry tr-bad-image' load_cases
 fi
 if wants gvisor; then
-  phase gvisor-default 600 'message tool mcp resume stop self shell webhook chat lock usage' gvisor_cases
+  # shellcheck disable=SC2086 # a list of cases
+  phase gvisor-default 900 "$defaults" gvisor_cases $defaults
   phase gvisor-cases 900 'gv-inside gv-net gv-stop gv-memory gv-image' cases gv-inside gv-net gv-stop gv-memory gv-image
 fi
 if wants go; then
