@@ -26,18 +26,21 @@ const (
 )
 
 var chatStatus = map[string]int{
-	"unauthorized":              http.StatusUnauthorized,
-	"run_over":                  http.StatusForbidden,
-	"new_sessions_not_allowed":  http.StatusForbidden,
-	"room_messages_not_allowed": http.StatusForbidden,
-	"not_found":                 http.StatusNotFound,
-	"own_session":               http.StatusConflict,
-	"bad_request":               http.StatusBadRequest,
-	"template":                  http.StatusUnprocessableEntity,
-	"too_large":                 http.StatusUnprocessableEntity,
-	"bad_text":                  http.StatusUnprocessableEntity,
-	"blocked_command":           http.StatusUnprocessableEntity,
-	"too_many_requests":         http.StatusServiceUnavailable,
+	"unauthorized":               http.StatusUnauthorized,
+	"run_over":                   http.StatusForbidden,
+	"new_sessions_not_allowed":   http.StatusForbidden,
+	"room_messages_not_allowed":  http.StatusForbidden,
+	"slash_commands_not_allowed": http.StatusForbidden,
+	"excl_commands_not_allowed":  http.StatusForbidden,
+	"at_commands_not_allowed":    http.StatusForbidden,
+	"not_found":                  http.StatusNotFound,
+	"own_session":                http.StatusConflict,
+	"bad_request":                http.StatusBadRequest,
+	"template":                   http.StatusUnprocessableEntity,
+	"too_large":                  http.StatusUnprocessableEntity,
+	"bad_text":                   http.StatusUnprocessableEntity,
+	"blocked_command":            http.StatusUnprocessableEntity,
+	"too_many_requests":          http.StatusServiceUnavailable,
 }
 
 var (
