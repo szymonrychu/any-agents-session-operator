@@ -299,7 +299,7 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 	t.Cleanup(plain.Close)
 	auth, err := mcpauth.New(t.Context(), mcpauth.Config{TokenFile: filepath.Join(dir, "mcp")})
 	check(t, err)
-	e.server = newServer(a)
+	e.server = newServer(a, Commands{})
 	served := httptest.NewServer(auth.Handler(e.server.handler()))
 	t.Cleanup(served.Close)
 	e.http, e.mcp = plain.URL, served.URL+"/mcp"
@@ -524,6 +524,47 @@ func TestWarmSessionsAreListed(t *testing.T) {
 	got := e.object("queue_list", map[string]any{"namespace": "team", "pool": "p"})
 	if counts := got["counts"].(map[string]any); len(got["items"].([]any)) != 3 || counts["warm"] != 1.0 || counts["running"] != 1.0 {
 		t.Errorf("queue_list: %v", got)
+	}
+}
+
+func TestMessageSendCommands(t *testing.T) {
+	for _, c := range []struct {
+		name, text, followup string
+		enabled              Commands
+		code, field          string // of a refusal
+	}{
+		{name: "slash", text: "/compact", code: "slash_commands_not_allowed", field: "text"},
+		{name: "at", text: "read @notes.md", code: "at_commands_not_allowed", field: "text"},
+		{name: "excl", text: "!env", code: "excl_commands_not_allowed", field: "text"},
+		{name: "followup", text: "go", followup: "!env", code: "excl_commands_not_allowed", field: "followupText"},
+		{name: "slash on", text: "/compact", enabled: Commands{Slash: true}},
+		{name: "at on", text: "read @notes.md", enabled: Commands{At: true}},
+		{name: "excl on", text: "!env", enabled: Commands{Excl: true}},
+		{name: "slash with the others on", text: "/compact", enabled: Commands{At: true, Excl: true},
+			code: "slash_commands_not_allowed", field: "text"},
+		{name: "at with the others on", text: "read @notes.md", enabled: Commands{Slash: true, Excl: true},
+			code: "at_commands_not_allowed", field: "text"},
+		{name: "excl with the others on", text: "!env", enabled: Commands{Slash: true, At: true},
+			code: "excl_commands_not_allowed", field: "text"},
+		{name: "ordinary", text: "go on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, interceptor.Funcs{})
+			e.server.commands = c.enabled
+			args := map[string]any{"id": "m1", "namespace": "team", "pool": "p", "text": c.text, "followupText": c.followup}
+			items := len(e.queue.items)
+			if c.code == "" {
+				e.object("message_send", args)
+				if len(e.queue.items) != items+1 {
+					t.Error("not stored")
+				}
+				return
+			}
+			got := decoded(t, e.fails("message_send", args, c.code)[0])
+			if got["field"] != c.field || len(got) != 2 || len(e.queue.items) != items {
+				t.Errorf("%v, %d items", got, len(e.queue.items))
+			}
+		})
 	}
 }
 

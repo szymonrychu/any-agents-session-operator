@@ -107,7 +107,7 @@ func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, pool, fir
 	check(t, os.WriteFile(tokenFile, []byte(staticToken), 0o600))
 	auth, err := mcpauth.New(ctx, mcpauth.Config{TokenFile: tokenFile, Issuer: login.Issuer(), Audience: audience})
 	check(t, err)
-	server := httptest.NewServer(auth.Handler(mcpserver.Handler(backend)))
+	server := httptest.NewServer(auth.Handler(mcpserver.Handler(backend, mcpserver.Commands{})))
 	defer server.Close()
 
 	anonymous, err := http.Post(server.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))

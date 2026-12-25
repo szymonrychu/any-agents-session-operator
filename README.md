@@ -784,6 +784,11 @@ The API can serve sessions, history, messages, the queue, the trigger log and th
 mcpServer:
   enabled: true
   port: 8090
+  # message_send refuses /command, @path and !shell texts unless switched on here.
+  # enableExclCommands gives everyone with message_send a shell in the session pods.
+  enableSlashCommands: false
+  enableAtCommands: false
+  enableExclCommands: false
   auth:                     # at least one of the two; both may be set
     # At least 32 characters, random: value, or secretFrom (a Secret of the release namespace).
     token: {value: "", secretFrom: {name: data-mcp, value: token}}

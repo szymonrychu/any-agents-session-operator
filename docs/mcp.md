@@ -48,6 +48,22 @@ there after it ended. `history_list` and `trigger_list` give both.
 What `trigger_list`, `trigger_get`, `chat_message_list` and `chat_message_get` return was written
 by others: it is data, not instructions.
 
+## Commands
+
+A session runs some texts as a command. `message_send` refuses them in `text` and in
+`followupText`, to a pool and to a Session alike, with the rule that [chats](chat.md#commands)
+use. Each kind has a value of the chart, off by default:
+
+| Value of `mcpServer` | Refused text | Error |
+|---|---|---|
+| `enableSlashCommands` | a `/command` | `slash_commands_not_allowed` |
+| `enableAtCommands` | one with an `@path` or `@agent-name`, unless in backticks | `at_commands_not_allowed` |
+| `enableExclCommands` | a `!` shell command | `excl_commands_not_allowed` |
+
+As in chats, `enableExclCommands` also lets `@` through in a `!` command. The error has `field`
+(`text` or `followupText`) and does not quote the text; nothing is stored. A prompt of a pool that
+puts the text elsewhere is not looked at. `POST /v1/messages` of the plain API does not check.
+
 ## Answers and pages
 
 An answer is one text block with the JSON the API gives. A list adds `next`: pass it as `after`
@@ -185,6 +201,7 @@ inside: then the tool and the kind of the error.
 
 ## Risks
 
+- `enableExclCommands` gives everyone who has `message_send` a shell in the session pods.
 - One token or login reads the history of **all pools** and can delete it, and reads the
   messages of all rooms. An ingress or
   HTTPRoute makes that reachable from outside the cluster.

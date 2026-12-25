@@ -21,6 +21,11 @@ func rawCommand(spec v1alpha1.AgentsChatSpec, text string) string {
 	return ""
 }
 
+// Check is the rule of chat_send for a text that no prompt of a room is put around.
+func Check(text string, slash, at, excl bool) error {
+	return forbidden(v1alpha1.AgentsChatSpec{EnableSlashCommands: slash, EnableAtCommands: at, EnableExclCommands: excl}, text, "")
+}
+
 // forbidden is why text would do what the room does not allow. own is what the prompt of the room
 // gives without the words of the sender; what it does by itself is the owner's.
 func forbidden(spec v1alpha1.AgentsChatSpec, text, own string) error {

@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
+	"github.com/szymonrychu/any-agents-session-operator/internal/chat"
 	"github.com/szymonrychu/any-agents-session-operator/internal/history"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpauth"
 )
@@ -42,14 +43,29 @@ type server struct {
 	mcp      *mcp.Server
 	wait     time.Duration // for a place
 	toolTime time.Duration
+	commands Commands
+}
+
+// Commands are the kinds of text that message_send lets through although the receiving session
+// runs them as a command.
+type Commands struct{ Slash, At, Excl bool }
+
+// check refuses the text of field, without quoting it.
+func (c Commands) check(field, text string) error {
+	err := chat.Check(text, c.Slash, c.At, c.Excl)
+	var refused chat.Error
+	if errors.As(err, &refused) {
+		return refusal{Code: refused.Code, Field: field}
+	}
+	return err
 }
 
 // Handler serves the tools. Every request must have passed mcpauth.
-func Handler(a *api.Server) http.Handler { return newServer(a).handler() }
+func Handler(a *api.Server, commands Commands) http.Handler { return newServer(a, commands).handler() }
 
-func newServer(a *api.Server) *server {
+func newServer(a *api.Server, commands Commands) *server {
 	s := &server{
-		api: a,
+		api: a, commands: commands,
 		// No list is announced as changing: a client could hold a stream open for that for ever.
 		mcp: mcp.NewServer(&mcp.Implementation{Name: "any-agents-session-operator", Version: "1"},
 			&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}}),

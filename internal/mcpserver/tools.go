@@ -282,9 +282,17 @@ func (s *server) tools() {
 			}
 			return list("tokens", each(all), key, "")
 		})
-	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. With a key the message to a pool goes to the living Session of that key, as followupText if given. priority, labels, key, followupText and trigger are for a pool only; lane is for a session only: next (default) or interrupt. An id is taken once: the same id again sends nothing.", true,
+	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. With a key the message to a pool goes to the living Session of that key, as followupText if given. priority, labels, key, followupText and trigger are for a pool only; lane is for a session only: next (default) or interrupt. An id is taken once: the same id again sends nothing. \"/\", \"!\" and \"@path\" texts are refused unless the installation allows them.", true,
 		func(m api.MessageRequest) string { return m.Namespace + "/" + m.Pool + m.Session },
-		func(ctx context.Context, m api.MessageRequest) (any, error) { return a.Send(ctx, api.Trusted, m) })
+		func(ctx context.Context, m api.MessageRequest) (any, error) {
+			if err := s.commands.check("text", m.Text); err != nil {
+				return nil, err
+			}
+			if err := s.commands.check("followupText", m.FollowupText); err != nil {
+				return nil, err
+			}
+			return a.Send(ctx, api.Trusted, m)
+		})
 	add(s, "queue_move", "Move a waiting item to the front, or ahead of another one.", true,
 		func(in moveArgs) string { return in.Item },
 		func(ctx context.Context, in moveArgs) (any, error) {
