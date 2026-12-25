@@ -16,7 +16,7 @@ metadata:
 spec:
   authRef: monitored
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool
