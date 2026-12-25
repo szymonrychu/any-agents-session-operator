@@ -10,18 +10,10 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 )
 
-// isSpace is white space as Claude Code's parser (JavaScript) has it.
-func isSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r) }
-
-// ignorable is a character that counts for nothing: the wrapper or Claude Code drops it.
-func ignorable(r rune) bool {
-	return !isSpace(r) && (unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r))
-}
-
 // rawCommand is text as it goes to a living session without the prompt of the room, or "".
 func rawCommand(spec v1alpha1.AgentsChatSpec, text string) string {
 	if _, _, ok := session.SlashCommand(text); ok && spec.EnableSlashCommands {
-		return strings.TrimLeftFunc(text, func(r rune) bool { return isSpace(r) || ignorable(r) })
+		return strings.TrimLeftFunc(text, func(r rune) bool { return session.IsSpace(r) || session.Ignorable(r) })
 	}
 	if spec.EnableExclCommands && session.ShellCommand(text) != "" {
 		return text
@@ -67,7 +59,7 @@ func shellWord(text string) string {
 	if cmd == "" {
 		return ""
 	}
-	return strings.FieldsFunc(cmd[1:], isSpace)[0]
+	return strings.FieldsFunc(cmd[1:], session.IsSpace)[0]
 }
 
 // What follows is the rule of any-agents-matrix-connector 0.5.1 (internal/prompt).
@@ -88,8 +80,10 @@ var fileEndings = func() map[string]bool {
 // atWords are the "@" words of text that attach a path or start a subagent. Claude Code takes an
 // "@" only at the start, after white space or after one of four full stops and marks.
 func atWords(text string) []string {
+	// Claude Code turns U+0085 into a new line; for its slash commands it is no white space.
+	text = strings.ReplaceAll(text, "\u0085", "\n")
 	text = strings.Map(func(r rune) rune {
-		if ignorable(r) {
+		if session.Ignorable(r) {
 			return -1
 		}
 		return r
@@ -97,7 +91,7 @@ func atWords(text string) []string {
 	var out []string
 	prev := ' '
 	for i, r := range text {
-		if r == '@' && (isSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) {
+		if r == '@' && (session.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) {
 			if word, acts := atWord(text[i+1:]); acts {
 				out = append(out, "@"+word)
 			}
@@ -124,7 +118,7 @@ func atWord(rest string) (word string, acts bool) {
 		word = `"` + token + `"`
 	} else {
 		token = rest
-		if end := strings.IndexFunc(token, isSpace); end >= 0 {
+		if end := strings.IndexFunc(token, session.IsSpace); end >= 0 {
 			token = token[:end]
 		}
 		word = token

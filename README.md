@@ -250,13 +250,17 @@ the Agents can keep their wrapper image. The migration adds two columns and chan
 drops it from stored objects without a word. Running Sessions without `mounts` go on. See
 [Volumes of a Session](#volumes-of-a-session) for the new fields.
 
-1. Move each `existingClaim` from the pool to `volumes` and `volumeMounts` of the `Agent`. Take it
+1. Let living Sessions with `mounts` end, or stop them, and send nothing until the upgrade is
+   done. A living Session keeps its own `mounts`: if it needs a new pod after step 2, the path is
+   mounted twice, it fails and its volumes are deleted. A Session continued after the upgrade
+   starts with an empty `/workspace`, and its old volume is deleted when it ends.
+2. Move each `existingClaim` from the pool to `volumes` and `volumeMounts` of the `Agent`. Take it
    out of the pool in the same step. This works with 0.12.0 already.
-2. Let Sessions with `mounts` end, or stop them, and send nothing meanwhile. A running pod keeps
-   its volume. A Session continued after the upgrade starts with an empty `/workspace`, and its old
-   volume is deleted when it ends.
 3. Upgrade the chart, then apply the pools with the new fields at once. The old CRD does not know
    them, so they cannot go first. A pool that was not edited starts Sessions without a volume.
+
+The volume of a template is now named `<name>` instead of `mount-<name>` in the pod. Change an
+Agent whose sidecar mounts such a volume by the old name.
 
 A text that starts with `!`, from any caller, now runs in the [shell](docs/wrapper.md#shell-commands)
 with the wrapper image of 0.13.0. An older image still types it as text. Look at your

@@ -403,7 +403,7 @@ A slash command is never repeated. Custom commands, skills, `/compact` and `/cle
 (it may or may not have run; send it again with a new `id` if it should).
 
 A [shell command](wrapper.md#shell-commands) (`!`) is never repeated either. It is `delivered`
-once it is over. One that runs longer than 30 seconds is `unconfirmed`, though it runs on; until
+once it is over, but one sent into a running turn is `unconfirmed` at once. One that runs longer than 30 seconds is `unconfirmed`, though it runs on; until
 then other messages to its Session wait. Its output is in the history all the same.
 
 The transcript of a running Session is saved right after a message is delivered, every

@@ -7,7 +7,7 @@
 // The input box behaves like claude 2.1.357: ctrl+l leaves it alone, ctrl+u (CSI-u) deletes one
 // line, an ESC before any reply or a prompt blocked by its hook puts the prompt back into it,
 // text starting with "!" runs in the shell without UserPromptSubmit, and a message queued while
-// busy runs UserPromptSubmit at once.
+// busy runs UserPromptSubmit at once, behind a "!" only when the command is over.
 //
 // A "!" text writes no record while it runs ("seconds" of its turn), then both records of the
 // command, and is answered like any turn. With "quiet" (respondToBashCommands false) a caveat
@@ -178,6 +178,7 @@ var dialogText = map[string]string{
 type queued struct {
 	text string
 	now  bool
+	hook bool // UserPromptSubmit is still to run: it was typed behind a "!" command
 }
 
 type fake struct {
@@ -197,7 +198,8 @@ type fake struct {
 	escCh       chan struct{}
 	keyCh       chan string
 	clears      int
-	queuedRun   bool // the next turn was queued: its hook already ran
+	queuedRun   bool // the next turn was queued and its hook already ran
+	shell       bool // a "!" command runs
 	tasks       map[string]bool
 	boxMu       sync.Mutex
 	box         strings.Builder
@@ -561,18 +563,18 @@ func (f *fake) submit(now bool) {
 		return
 	}
 	f.stateMu.Lock()
-	busy := f.busy
+	busy, later := f.busy, f.shell && !now
 	f.busy = true
 	f.stateMu.Unlock()
 	if !busy {
 		go f.runTurn(text)
 		return
 	}
-	if !command(text) && !f.promptHook(text) {
+	if !later && !command(text) && !f.promptHook(text) {
 		return
 	}
 	f.stateMu.Lock()
-	f.queue = append(f.queue, queued{text, now})
+	f.queue = append(f.queue, queued{text, now, later})
 	f.stateMu.Unlock()
 	if now {
 		f.wakeCh <- struct{}{}
@@ -768,7 +770,6 @@ func (f *fake) runTurn(prompt string) {
 	for prompt != "" {
 		spec := f.pick(prompt)
 		next := f.runOne(prompt, spec, !f.queuedRun)
-		f.queuedRun = next != ""
 		if next == "" && spec.Self != nil {
 			time.Sleep(time.Duration(spec.Self.After * float64(time.Second)))
 			f.stateMu.Lock()
@@ -834,8 +835,11 @@ func (f *fake) runOne(prompt string, spec turnSpec, submitHook bool) string {
 	esc := &escState{ignore: spec.IgnoreEsc}
 	shell := strings.HasPrefix(prompt, "!")
 	if shell {
+		f.setShell(true)
 		f.log(map[string]any{"event": "shell", "command": prompt})
-		if !f.nap(time.Duration(spec.Seconds*float64(time.Second)), esc) {
+		done := f.nap(time.Duration(spec.Seconds*float64(time.Second)), esc)
+		f.setShell(false)
+		if !done {
 			f.restore(prompt)
 			f.emit("\r\n" + footerText + "\r\n")
 			return f.next(spec)
@@ -963,6 +967,12 @@ steps:
 	return f.next(spec)
 }
 
+func (f *fake) setShell(running bool) {
+	f.stateMu.Lock()
+	defer f.stateMu.Unlock()
+	f.shell = running
+}
+
 func (f *fake) hasQueued() bool {
 	f.stateMu.Lock()
 	defer f.stateMu.Unlock()
@@ -977,12 +987,12 @@ func (f *fake) next(spec turnSpec) string {
 		f.queue = nil
 	}
 	if len(f.queue) == 0 {
-		f.busy = false
+		f.busy, f.queuedRun = false, false
 		return ""
 	}
-	next := f.queue[0].text
-	f.queue = f.queue[1:]
-	return next
+	next := f.queue[0]
+	f.queue, f.queuedRun = f.queue[1:], !next.hook
+	return next.text
 }
 
 // tool runs one tool step; true when an ESC interrupted the turn.
@@ -1120,7 +1130,7 @@ func (f *fake) background(n int, seconds float64) {
 		f.busy = true
 		text := "<task-notification>\n<task-id>" + id + "</task-id>\n<status>completed</status>\n</task-notification>"
 		if busy {
-			f.queue = append(f.queue, queued{text, false})
+			f.queue = append(f.queue, queued{text: text})
 		}
 		f.stateMu.Unlock()
 		if !busy {
