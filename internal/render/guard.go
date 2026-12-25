@@ -241,6 +241,9 @@ func CheckVolumes(templates []v1alpha1.VolumeClaimTemplate, mounts []corev1.Volu
 		if slices.ContainsFunc(agent.Volumes, func(v corev1.Volume) bool { return v.Name == name }) {
 			return fmt.Errorf("%s: %s is a volume of the Agent", field, name)
 		}
+		if slices.Contains(names, name) {
+			return fmt.Errorf("%s: %s is there twice", field, name)
+		}
 		names = append(names, name)
 	}
 	if err := checkMounts("volumeMounts", mounts, "volumeClaimTemplates", names, agentPaths(agent)); err != nil {

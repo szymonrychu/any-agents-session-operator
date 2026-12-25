@@ -13,9 +13,9 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
@@ -445,6 +445,11 @@ func TestGuardrails(t *testing.T) {
 		"volumeClaimTemplates[0].metadata.name: cache is a volume of the Agent": func(in *render.Input) {
 			sessionVolume("cache", "cache", "/x")(in)
 			in.Agent.Spec.Volumes = []corev1.Volume{{Name: "cache"}}
+		},
+		"volumeClaimTemplates[1].metadata.name: work is there twice": func(in *render.Input) {
+			sessionVolume("work", "work", "/x")(in)
+			t := in.Session.Spec.VolumeClaimTemplates
+			in.Session.Spec.VolumeClaimTemplates = append(t, t[0])
 		},
 		"envs[0].name": agent(func(a *v1alpha1.AgentSpec) {
 			a.Envs = []corev1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
