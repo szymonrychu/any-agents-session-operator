@@ -248,6 +248,13 @@ A pool with `maxUsageThreshold` starts no new Session once its login has used th
 - The wrapper's MCP server `session` is therefore in every such session. An Agent without
   `selfCommand` that links an MCP server named `session` keeps it and gets no nudges.
 - Set the wrapper image of the new release: an older one ignores the setting.
+- [`context`](docs/api.md#context) is new on sessions and runs. Sessions of an older wrapper
+  image have no `windowTokens` and no sizes of compactions. A migration adds a column to
+  `history` and one to `runs`; the version before runs beside it, but what it counts or records
+  during the upgrade has no context.
+- `firstTokens` is the first context this version saw in a run. It is not the base load (system
+  prompt, tools, memory, first prompt) of a resumed run, which holds the old conversation, or of
+  a run alive during the upgrade.
 
 ## Upgrading from 0.14.0
 
@@ -903,9 +910,17 @@ Prometheus scrape them.
 | `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
 | `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
 | `aaso_compaction_nudges_total` | counter | `pool`, `agent`, `reason` (`idle`, `urgent_idle`, `size`) | Nudges to compact |
+| `aaso_compactions_total` | counter | `agent`, `kind` (`main`, `subagent`) | Compactions |
+| `aaso_context_peak_tokens` | histogram | `agent`, `kind` | Highest [context](docs/api.md#context) of each agent of an ended run |
+| `aaso_context_tokens` | gauge | `pool`, `agent`, `session`, `subagent`, `type` | Context of each agent of a running session, and of one that ended under 2 minutes ago; off by default |
+| `aaso_context_window_tokens` | gauge | the same | Context window of its model, absent while unknown |
 | `aaso_usage_percent` | gauge | `auth`, `window` (`5h`, `weekly`) | Used part of a window of a [monitored](docs/usage.md) subscription |
 | `aaso_usage_reset_timestamp_seconds` | gauge | `auth`, `window` | When that window resets |
 | `aaso_cost_usd_total` | counter | `auth`, `agent` | Dollars of a monitored API key, as Claude Code estimates them |
+
+The two `aaso_context_*tokens` gauges need the chart value `metrics.contextGauges`: every
+session and subagent is a series of its own. `session` is `namespace/name`; `subagent` is the
+id of the subagent and `type` its agent type, both empty for the main agent.
 
 The pod reports what is counted, so the labels are bounded: `model` has at most 16 names per
 agent, Claude models and the own models of its `AgentAuth`, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and

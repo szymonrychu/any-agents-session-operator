@@ -3,6 +3,7 @@ package queue
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -170,5 +171,66 @@ func TestQueueWaitCountsTheFirstClaim(t *testing.T) {
 	if got["aaso_queue_wait_seconds_count ns/a,new"] != 1 || got["aaso_queue_wait_seconds_bucket ns/a,new,300"] != 1 ||
 		got["aaso_queue_wait_seconds_bucket ns/a,new,60"] != 0 || got["aaso_queue_wait_seconds_sum ns/a,new"] < 100 {
 		t.Fatalf("wait %v", got)
+	}
+}
+
+func TestTheContextOfARunIsServedAndKept(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	run := metrics.Run{UID: "u1", Run: 1, Namespace: "ns", Session: "s", Pool: "ns/a", Agent: "ns/agent"}
+	usage := func(agent string, n int) events.Event {
+		return events.Event{Type: events.AgentUsage, AgentID: agent, Model: "claude-a-1",
+			Usage: &transcript.TokenUsage{InputTokens: n}}
+	}
+	count(t, q, run, metrics.RunState{}, []events.Event{usage("", 60_000), usage("x", 2000)}, 0, 2)
+	live := func() (out []int) {
+		for _, r := range must(q.LiveContexts(ctx))(t) {
+			out = append(out, r.Context.Main.Tokens)
+		}
+		return out
+	}
+	if got := live(); !slices.Equal(got, []int{60_000}) {
+		t.Fatalf("live %v", got)
+	}
+	// Two copies end the run: one observation per agent.
+	check(t, q.EndRun(ctx, run, ReasonIdle))
+	check(t, q.EndRun(ctx, run, ReasonIdle))
+	got := totals(t, q)
+	for series, want := range map[string]float64{
+		"aaso_context_peak_tokens_count ns/agent,main":        1,
+		"aaso_context_peak_tokens_sum ns/agent,main":          60_000,
+		"aaso_context_peak_tokens_bucket ns/agent,main,1e+06": 0, // the bound is written in full
+		"aaso_context_peak_tokens_count ns/agent,subagent":    1,
+	} {
+		if got[series] != want {
+			t.Errorf("%s = %v, want %v: %v", series, got[series], want, got)
+		}
+	}
+	// It lingers, until the next run of the session says its own context.
+	if got := live(); !slices.Equal(got, []int{60_000}) {
+		t.Fatalf("after the end %v", got)
+	}
+	next := run
+	next.Run = 2
+	count(t, q, next, metrics.RunState{}, []events.Event{usage("", 70_000)}, 0, 1)
+	if got := live(); !slices.Equal(got, []int{70_000}) {
+		t.Fatalf("with a next run %v", got)
+	}
+	if c := must(q.RunContext(ctx, "u1", 1))(t); c.Main.Tokens != 60_000 || len(c.Subagents) != 1 {
+		t.Fatalf("run 1 %+v", c)
+	}
+	// A run that has said nothing yet shows that of the run before.
+	if c := must(q.RunContext(ctx, "u1", 3))(t); c.Main.Tokens != 70_000 {
+		t.Fatalf("run 3 %+v", c)
+	}
+	check(t, q.RecordRun(ctx, Run{UID: "u1", Namespace: "ns", Session: "s", Run: 1, Agent: "agent", Reason: ReasonIdle}, 1))
+	if r := must(q.GetRun(ctx, "u1", 1))(t); r.Context == nil || r.Context.Main.PeakTokens != 60_000 {
+		t.Fatalf("history %+v", r.Context)
+	}
+	check(t, q.EndRun(ctx, next, ReasonIdle))
+	_, err := q.db.Exec(ctx, `UPDATE runs SET ended_at = now() - interval '3 minutes'`)
+	check(t, err)
+	if got := live(); got != nil {
+		t.Fatalf("after the linger %v", got)
 	}
 }

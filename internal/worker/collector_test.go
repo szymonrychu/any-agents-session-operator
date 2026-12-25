@@ -25,6 +25,13 @@ func (counts) Usage(context.Context) (metrics.Usage, error) {
 	}}, nil
 }
 
+func (counts) LiveContexts(context.Context) ([]metrics.RunContext, error) {
+	return []metrics.RunContext{{Namespace: "ns", Session: "s", Pool: "ns/p", Agent: "ns/a", Context: metrics.Context{
+		Main:      &metrics.AgentContext{Tokens: 7, WindowTokens: 9},
+		Subagents: []*metrics.SubagentContext{{ID: "x", Type: "Explore", AgentContext: metrics.AgentContext{Tokens: 2}}},
+	}}}, nil
+}
+
 func (counts) Totals(context.Context) ([]metrics.Sample, error) {
 	return append(metrics.Observe(metrics.QueueWait, []string{"ns/p", "new"}, 2, metrics.WaitBuckets),
 		metrics.Sample{Name: metrics.Runs, Labels: []string{"ns/p", "ns/a", "idle"}, Value: 3},
@@ -55,7 +62,7 @@ func TestMetricsAreServed(t *testing.T) {
 	}
 	elected := make(chan struct{})
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(newCollector(counts{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(session, login("a", true), login("b", false)).Build(), elected))
+	registry.MustRegister(newCollector(counts{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(session, login("a", true), login("b", false)).Build(), elected, true))
 	gather := func() map[string]float64 {
 		families, err := registry.Gather()
 		if err != nil {
@@ -81,6 +88,7 @@ func TestMetricsAreServed(t *testing.T) {
 		metrics.QueueItems: 4, metrics.QueueOldestWait: 5, metrics.OldestTurn: 6, metrics.Sessions: 1,
 		metrics.Runs: 3, metrics.QueueWait: 2,
 		metrics.UsagePercent: 12, metrics.UsageReset: float64(collectedReset.Unix()), metrics.Cost: 1.5,
+		metrics.ContextTokens: 7, metrics.ContextWindow: 9, // the series of the main agent
 	} {
 		if got[name] != want {
 			t.Errorf("%s = %v, want %v", name, got[name], want)

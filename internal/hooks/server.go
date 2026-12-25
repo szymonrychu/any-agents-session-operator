@@ -28,13 +28,14 @@ const (
 	PostToolUseFailure = "PostToolUseFailure"
 	Stop               = "Stop"
 	StopFailure        = "StopFailure" // instead of Stop when an API error ends the turn
+	SubagentStop       = "SubagentStop"
 	Interrupt          = "Interrupt"
 	// StatusLine is served for the statusLine command, which is no hook.
 	StatusLine = "StatusLine"
 )
 
 // Events lists every served hook event.
-var Events = []string{SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop, StopFailure, Interrupt}
+var Events = []string{SessionStart, UserPromptSubmit, PostToolUse, PostToolUseFailure, Stop, StopFailure, SubagentStop, Interrupt}
 
 // MaxBodyBytes caps a hook request body.
 const MaxBodyBytes = 4 << 20
@@ -57,7 +58,21 @@ type Payload struct {
 	ErrorDetails         string          `json:"error_details"`
 	BackgroundTasks      []Task          `json:"background_tasks"` // Stop: unfinished; nil when unknown
 	SessionCrons         []Task          `json:"session_crons"`    // Stop: scheduled wakeups
-	Raw                  json.RawMessage `json:"-"`
+	AgentID              string          `json:"agent_id"`         // empty for the main agent
+	AgentType            string          `json:"agent_type"`       // empty for Claude's internal agents
+	// ContextWindow is not typed: the status line shares this struct, and a shape it does not
+	// fit must not refuse the hook.
+	ContextWindow json.RawMessage `json:"context_window"`
+	Raw           json.RawMessage `json:"-"`
+}
+
+// WindowSize is the context window of the agent's model, 0 if the payload names none.
+func (p Payload) WindowSize() int {
+	var w struct {
+		Size int `json:"context_window_size"`
+	}
+	_ = json.Unmarshal(p.ContextWindow, &w)
+	return max(w.Size, 0)
 }
 
 // Task is one entry of the Stop hook's background work.

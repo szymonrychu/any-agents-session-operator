@@ -156,6 +156,8 @@ The controller and the MCP gateway serve Prometheus metrics on port 8081, path `
 `metrics.serviceMonitor.enabled` adds a headless Service for each and one ServiceMonitor that
 keeps the `aaso_` metrics only. With `networkPolicy.enabled` port 8081 of both admits
 `networkPolicy.metricsFrom` only: list your Prometheus there.
+`metrics.contextGauges` adds `aaso_context_tokens` and `aaso_context_window_tokens`, a series per
+running session and subagent.
 
 ## CRDs
 

@@ -1,11 +1,14 @@
 package session
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
 
@@ -39,6 +42,46 @@ func TestUsageCountsTheLastRecord(t *testing.T) {
 	}
 	if want := "map[/m1:[7] /m2:[4] a/s1:[5]]"; fmt.Sprint(got) != want {
 		t.Fatalf("usage = %v, want %s", got, want)
+	}
+}
+
+func TestAgentUsageNamesTheWindowOfItsAgent(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	window := func(agent, kind string, size int) hooks.Payload {
+		return hooks.Payload{AgentID: agent, AgentType: kind,
+			ContextWindow: json.RawMessage(fmt.Sprintf(`{"context_window_size":%d}`, size))}
+	}
+	h.feed(reply("a", "s1", 1), reply("b", "t1", 1), reply("c", "u1", 1))
+	check := context.Background()
+	_ = h.sess.onToolDone(check, window("a", "Explore", 200))
+	_ = h.sess.onSubagentStop(check, window("b", "Explore", 300))
+	_ = h.sess.onSubagentStop(check, window("c", "", 400)) // an internal agent
+	h.feed(reply("a", "s2", 1), reply("b", "t2", 1), reply("c", "u2", 1))
+	h.wait("the last usage", func(e Event) bool { return e.Type == events.AgentUsage && e.AgentID == "c" })
+	got := map[string]int{}
+	for _, e := range h.events.snapshot() {
+		if e.Type == events.AgentUsage {
+			got[e.AgentID] = e.ContextWindow
+		}
+	}
+	if want := "map[a:200 b:300 c:0]"; fmt.Sprint(got) != want {
+		t.Fatalf("windows = %v, want %s", got, want)
+	}
+}
+
+func TestCompactionSaysItsSizesAfterTheUsageBeforeIt(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	h.feed(reply("", "m1", 1),
+		`{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":900,"postTokens":30}}`,
+		`{"type":"user","isCompactSummary":true,"message":{"content":"summary"}}`)
+	e := h.wait("compacted", ofType(events.SessionCompacted))
+	if e.PreTokens != 900 || e.PostTokens != 30 {
+		t.Fatalf("compacted = %+v", e)
+	}
+	if u, c := h.events.index(events.AgentUsage), h.events.index(events.SessionCompacted); u < 0 || u > c {
+		t.Fatalf("order: %v", h.events.types())
 	}
 }
 

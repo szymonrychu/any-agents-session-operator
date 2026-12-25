@@ -170,6 +170,8 @@ type Session struct {
 	conversations    []string               // ids of this run, the latest maxConversations
 	usage            map[string]*agentUsage // by agent id, "" for the main one
 	calls            map[[2]string]string   // agent and tool use id -> tool name of an open call
+	windows          map[string]int         // by agent id, the context window of its model
+	boundaries       map[string][2]int      // by agent id, the sizes of a compaction under way
 	callOrder        [][2]string
 	self             selfState
 	context          int // tokens of the main conversation, 0 while unknown
@@ -201,6 +203,8 @@ func New(cfg Config) (*Session, error) {
 
 		conversations: []string{cfg.SessionID},
 		usage:         map[string]*agentUsage{},
+		windows:       map[string]int{},
+		boundaries:    map[string][2]int{},
 		calls:         map[[2]string]string{},
 		done:          make(chan struct{}),
 		tailStop:      make(chan struct{}),
@@ -212,6 +216,7 @@ func New(cfg Config) (*Session, error) {
 		cfg.Hooks.Handle(hooks.PostToolUseFailure, s.onToolDone)
 		cfg.Hooks.Handle(hooks.Stop, s.onStop)
 		cfg.Hooks.Handle(hooks.StopFailure, s.onStopFailure)
+		cfg.Hooks.Handle(hooks.SubagentStop, s.onSubagentStop)
 		cfg.Hooks.Handle(hooks.Interrupt, s.onInterrupt)
 	}
 	return s, nil
@@ -744,8 +749,21 @@ func refMarker(ref string) string {
 func (s *Session) onToolDone(_ context.Context, p hooks.Payload) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.windowLocked(p)
 	s.startedLocked(p)
 	s.dialogOpen = false
+	return nil
+}
+
+// onSubagentStop tells the window of a subagent that used no tool. It fires for Claude's internal
+// agents too, which have no type.
+func (s *Session) onSubagentStop(_ context.Context, p hooks.Payload) error {
+	if p.AgentID == "" || p.AgentType == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.windowLocked(p)
 	return nil
 }
 
@@ -802,6 +820,7 @@ func (s *Session) onStop(_ context.Context, p hooks.Payload) error {
 	owed := s.awaitReply(p.LastAssistantMessage) // deliver the turn's records before it ends
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.windowLocked(p) // before the turn's end sends the last usage
 	if p.SessionID == "" || p.SessionID == s.knownSID() {
 		s.listedLocked(p)
 	}

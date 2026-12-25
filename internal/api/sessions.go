@@ -17,6 +17,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -35,6 +36,8 @@ type SessionView struct {
 	Key          string                `json:"key,omitempty"`
 	LastActivity *metav1.Time          `json:"lastActivity,omitempty"`
 	Message      string                `json:"message,omitempty"`
+	// Context is that of the current run, else of the last one that said it.
+	Context *metrics.Context `json:"context,omitempty"`
 }
 
 // SessionFilter: zero fields do not filter.
@@ -68,6 +71,10 @@ func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView,
 		err = nil // made with kubectl just now
 	}
 	st := sess.Status
+	var usage *metrics.Context
+	if err == nil {
+		usage, err = s.Queue.RunContext(ctx, string(sess.UID), st.Run)
+	}
 	var labels map[string]string
 	if len(sess.Spec.Labels) > 0 {
 		labels = map[string]string{}
@@ -79,7 +86,7 @@ func (s *Server) view(ctx context.Context, sess *v1alpha1.Session) (SessionView,
 		Agent: string(sess.Spec.AgentRef), Labels: labels,
 		Pool: string(sess.Spec.PoolRef), Phase: phaseOf(sess), Run: st.Run, Position: st.QueuePosition, Unread: row.Unread,
 		Key:          row.Key,
-		LastActivity: st.LastActivity, Message: st.Message}, err
+		LastActivity: st.LastActivity, Message: st.Message, Context: usage}, err
 }
 
 func target(s *v1alpha1.Session) wrapperclient.Target {
@@ -174,6 +181,7 @@ next:
 		if err != nil {
 			return err
 		}
+		v.Context = v.Context.Brief()
 		if !yield(v, nil) {
 			break
 		}
@@ -213,7 +221,9 @@ func (s *Server) Session(ctx context.Context, c Caller, namespace, name string) 
 	if err != nil {
 		return SessionView{}, err
 	}
-	return s.view(ctx, sess)
+	v, err := s.view(ctx, sess)
+	v.Context = v.Context.Fit()
+	return v, err
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request, c Caller) error {

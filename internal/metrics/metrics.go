@@ -28,6 +28,10 @@ const (
 	UsageReset      = "aaso_usage_reset_timestamp_seconds"
 	Cost            = "aaso_cost_usd_total"          // auth, agent
 	Nudges          = "aaso_compaction_nudges_total" // pool, agent, reason
+	Compactions     = "aaso_compactions_total"       // agent, kind
+	ContextTokens   = "aaso_context_tokens"          // pool, agent, session, subagent, type
+	ContextWindow   = "aaso_context_window_tokens"   // pool, agent, session, subagent, type
+	ContextPeak     = "aaso_context_peak_tokens"     // histogram: agent, kind
 )
 
 // Other stands for every name outside the set of a label.
@@ -37,6 +41,8 @@ const Other = "other"
 var (
 	WaitBuckets = []float64{1, 5, 15, 60, 300, 900, 3600, 14400}
 	TurnBuckets = []float64{5, 15, 60, 300, 900, 3600, 14400}
+	// ContextBuckets are tokens.
+	ContextBuckets = []float64{25e3, 50e3, 100e3, 150e3, 200e3, 300e3, 400e3, 600e3, 1e6}
 )
 
 const (
@@ -64,6 +70,8 @@ type RunState struct {
 	OpenSince time.Time // zero unless a turn runs
 	ExitCode  *int
 	Windows   map[string]Window // the windows the run reported, by name
+	Context   *Context          `json:"context,omitempty"`
+	Agents    map[string]*Track `json:"agents,omitempty"`
 }
 
 // Sample adds Value to one series. A histogram is kept as the series name_bucket (the last label
@@ -81,12 +89,15 @@ type Gauges struct {
 	Items, OldestWait, OldestTurn []Sample
 }
 
-// Observe is one observation of a histogram.
+// Observe is one observation of a histogram of seconds.
 func Observe(name string, labels []string, seconds float64, buckets []float64) []Sample {
-	seconds = min(max(seconds, 0), MaxSeconds)
-	out := []Sample{{Name: name + "_sum", Labels: labels, Value: seconds}, {Name: name + "_count", Labels: labels, Value: 1}}
+	return observation(name, labels, min(max(seconds, 0), MaxSeconds), buckets)
+}
+
+func observation(name string, labels []string, value float64, buckets []float64) []Sample {
+	out := []Sample{{Name: name + "_sum", Labels: labels, Value: value}, {Name: name + "_count", Labels: labels, Value: 1}}
 	for _, b := range buckets {
-		if seconds <= b {
+		if value <= b {
 			le := strconv.FormatFloat(b, 'f', -1, 64)
 			out = append(out, Sample{Name: name + "_bucket", Labels: append(slices.Clone(labels), le), Value: 1})
 		}
@@ -111,6 +122,11 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		s.ExitCode, s.OpenSince = e.ExitCode, time.Time{}
 	case events.AgentUsage:
 		out = tokens(run, models, e)
+		s.used(models, e)
+	case events.SubagentStarted:
+		s.started(e)
+	case events.SessionCompacted:
+		out = s.compacted(run, e)
 	case events.UsageReported:
 		out = s.usage(run, e)
 	case events.SessionNudged:
@@ -120,6 +136,7 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		}
 		out = []Sample{{Name: Nudges, Labels: []string{run.Pool, run.Agent, reason}, Value: 1}}
 	case events.AgentToolResult:
+		s.toolResult(e)
 		result := "ok"
 		if e.IsError {
 			result = "error"
@@ -167,14 +184,19 @@ func (s *RunState) turn(run Run, e events.Event) []Sample {
 // modelName limits what may become a label; how many per agent is up to the store.
 var modelName = regexp.MustCompile(`^claude-[a-z0-9.-]{1,60}$`)
 
+// model is the name as a label and a context entry take it.
+func model(name string, models []string) string {
+	if !modelName.MatchString(name) && !slices.Contains(models, name) {
+		return Other
+	}
+	return name
+}
+
 func tokens(run Run, models []string, e events.Event) []Sample {
 	if e.Usage == nil {
 		return nil
 	}
-	model := e.Model
-	if !modelName.MatchString(model) && !slices.Contains(models, model) {
-		model = Other
-	}
+	model := model(e.Model, models)
 	var out []Sample
 	for _, t := range []struct {
 		kind string

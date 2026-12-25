@@ -16,6 +16,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/history"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 )
 
@@ -50,6 +51,7 @@ type RunView struct {
 	EraseAt   time.Time         `json:"eraseAt"`
 	Trigger   *queue.Trigger    `json:"trigger,omitempty"` // of the Session
 	Message   string            `json:"message,omitempty"` // of the end
+	Context   *metrics.Context  `json:"context,omitempty"`
 }
 
 // Cursor names v as After of the following page.
@@ -183,7 +185,7 @@ func (s *Server) Runs(ctx context.Context, q RunQuery) (RunList, error) {
 			UID: run.UID, Namespace: run.Namespace, Session: run.Session, Run: run.Run, Agent: run.Agent, Pool: run.Pool,
 			Labels: run.Labels, Prompt: run.Prompt, Reason: run.Reason,
 			StartedAt: run.StartedAt.UTC(), EndedAt: run.EndedAt.UTC(), EraseAt: run.EraseAt.UTC(),
-			Trigger: utc(run.Trigger), Message: run.Message,
+			Trigger: utc(run.Trigger), Message: run.Message, Context: run.Context.Brief(),
 		})
 	}
 	if more {
@@ -253,7 +255,21 @@ func (s *Server) RunEvents(ctx context.Context, uid string, run int32, q history
 	if err != nil {
 		return history.Page{}, err
 	}
-	return history.Read(ctx, s.Archive, runKey(row), int(row.Run), q)
+	var context *metrics.Context
+	if q.After < 0 {
+		context = row.Context.Fit()
+	}
+	if context != nil && q.EventBytes > 0 {
+		// The page is a whole answer: the events give the context its place.
+		out, err := history.Encode(context)
+		if err != nil {
+			return history.Page{}, err
+		}
+		q.PageBytes, q.EventBytes = q.PageBytes-len(out), q.EventBytes-len(out)
+	}
+	page, err := history.Read(ctx, s.Archive, runKey(row), int(row.Run), q)
+	page.Context = context
+	return page, err
 }
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request) error {

@@ -48,6 +48,11 @@ func families() map[string]family {
 	add(metrics.UsagePercent, "Used part of a rate limit window of a subscription, in percent.", gauge, nil, "auth", "window")
 	add(metrics.UsageReset, "When a rate limit window of a subscription resets.", gauge, nil, "auth", "window")
 	add(metrics.Nudges, "Nudges to compact.", counter, nil, "pool", "agent", "reason")
+	add(metrics.Compactions, "Compactions of a conversation.", counter, nil, "agent", "kind")
+	add(metrics.ContextPeak, "Highest context of each agent of an ended run.", counter, metrics.ContextBuckets, "agent", "kind")
+	context := []string{"pool", "agent", "session", "subagent", "type"}
+	add(metrics.ContextTokens, "Context of the last message of an agent of a running session.", gauge, nil, context...)
+	add(metrics.ContextWindow, "Context window of its model.", gauge, nil, context...)
 	add(metrics.Cost, "Dollars Claude estimates for the sessions of an API key.", counter, nil, "auth", "agent")
 	return out
 }
@@ -59,14 +64,16 @@ type collector struct {
 	client   client.Client
 	elected  <-chan struct{}
 	families map[string]family
+	// contexts serves the gauges with a series per session and subagent.
+	contexts bool
 
 	mu   sync.Mutex
 	kept []prometheus.Metric
 	at   time.Time
 }
 
-func newCollector(q Queue, c client.Client, elected <-chan struct{}) *collector {
-	return &collector{queue: q, client: c, elected: elected, families: families()}
+func newCollector(q Queue, c client.Client, elected <-chan struct{}, contexts bool) *collector {
+	return &collector{queue: q, client: c, elected: elected, families: families(), contexts: contexts}
 }
 
 func (c *collector) Describe(out chan<- *prometheus.Desc) {
@@ -127,6 +134,13 @@ func (c *collector) read(ctx context.Context) ([]prometheus.Metric, error) {
 	samples = append(samples, gauges.OldestTurn...)
 	for labels, n := range phases {
 		samples = append(samples, metrics.Sample{Name: metrics.Sessions, Labels: labels[:], Value: n})
+	}
+	if c.contexts {
+		runs, err := c.queue.LiveContexts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		samples = append(samples, metrics.Full(runs)...)
 	}
 	windows, err := c.windows(ctx)
 	if err != nil {

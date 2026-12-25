@@ -305,6 +305,11 @@ type Queue interface {
 	Forget(ctx context.Context, s SessionRef) error
 	// The counters of the business metrics; Forget leaves them.
 	RunState(ctx context.Context, uid string, run int32) (metrics.RunState, int64, error)
+	// RunContext is how full the agents of the run are, else of the run of the session before it
+	// that said so; nil if none did.
+	RunContext(ctx context.Context, uid string, run int32) (*metrics.Context, error)
+	// LiveContexts are those of the runs that did not end or ended a moment ago, one per session.
+	LiveContexts(ctx context.Context) ([]metrics.RunContext, error)
 	CountEvents(ctx context.Context, run metrics.Run, upTo int64, s metrics.RunState, samples []metrics.Sample) error
 	EndRun(ctx context.Context, run metrics.Run, reason string) error
 	Totals(ctx context.Context) ([]metrics.Sample, error)

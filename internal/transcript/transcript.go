@@ -37,6 +37,8 @@ const (
 	Compacted     Kind = "compacted"  // the summary that replaced the conversation
 	// CommandOutput is system/local_command with the output of a slash command claude ran itself.
 	CommandOutput Kind = "command_output"
+	// CompactBoundary is system/compact_boundary, written before the summary; it says the sizes.
+	CompactBoundary Kind = "compact_boundary"
 	// SubagentStarted and SubagentFinished come from Subagents, not from a line.
 	SubagentStarted  Kind = "subagent_started"
 	SubagentFinished Kind = "subagent_finished"
@@ -79,6 +81,8 @@ type Event struct {
 	IsError  bool
 
 	Usage TokenUsage // UsageEvent
+
+	PreTokens, PostTokens int // CompactBoundary: the context before and after
 
 	Truncated       bool       // Text was cut to redact.MaxText
 	Bytes           int64      // size of the whole redacted Text, when Truncated
@@ -134,6 +138,9 @@ func ParseLine(line []byte, r *redact.Redactor) []Event {
 		switch str(obj["subtype"]) {
 		case "stop_hook_summary":
 			events = []Event{{Kind: TurnEnded}}
+		case "compact_boundary":
+			meta, _ := obj["compactMetadata"].(map[string]any)
+			events = []Event{{Kind: CompactBoundary, PreTokens: num(meta["preTokens"]), PostTokens: num(meta["postTokens"])}}
 		case "local_command":
 			// An error output ends nothing: a refused compaction writes it next to StopFailure.
 			if strings.HasPrefix(str(obj["content"]), "<local-command-stdout>") {
