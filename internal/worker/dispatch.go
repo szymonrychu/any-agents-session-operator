@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -145,10 +146,26 @@ func (d slots) Cancel(ctx context.Context, ref controller.SessionRef) error {
 	return d.queue.Cancel(ctx, queueRef(ref))
 }
 
-func (d slots) Event(context.Context, *v1alpha1.Session) (bool, error) { return false, nil }
-
-func (d slots) Unused(context.Context, controller.SessionRef, string) (bool, error) {
+func (d slots) Event(ctx context.Context, s *v1alpha1.Session) (bool, error) {
+	item, err := d.queue.Assigned(ctx, queue.SessionRef{Namespace: s.Namespace, Name: s.Name})
+	if err != nil || item == nil || item.Kind == queue.KindWarm {
+		return err == nil, err
+	}
+	if s.Spec.Prompt != "" || item.Prompt == "" {
+		return false, nil
+	}
+	var pool v1alpha1.SessionPool
+	err = d.client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: string(s.Spec.PoolRef)}, &pool)
+	if client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	s.Spec.Prompt, s.Spec.Priority = item.Prompt, int32(item.Priority)
+	s.Spec.Labels = poolLabels(item.Labels, pool.Labels)
 	return false, nil
+}
+
+func (d slots) Unused(ctx context.Context, ref controller.SessionRef, reason string) (bool, error) {
+	return d.queue.Unused(ctx, queueRef(ref), string(ref.UID), reason)
 }
 
 // dispatcher makes the cluster follow the queue.
@@ -212,15 +229,28 @@ func (d *dispatcher) pass(ctx context.Context) error {
 			break
 		}
 	}
-	items, err := d.Queue.Active(ctx)
+	// After the claims: what waits has the slots first.
+	ending, err := d.Queue.Warm(ctx, warmPools(pools.Items, limits))
 	if err != nil {
 		return err
 	}
 	var errs []error
+	ended := map[uuid.UUID]bool{}
+	for _, item := range ending {
+		ended[item.ID] = true
+		errs = append(errs, d.retire(ctx, item))
+	}
+	items, err := d.Queue.Active(ctx)
+	if err != nil {
+		return err
+	}
 	position := map[queue.SessionRef]int{}
 	for _, item := range items {
 		if item.State == queue.StateClaimed {
-			errs = append(errs, d.claimed(ctx, item))
+			// One that has to go is not made again.
+			if !ended[item.ID] {
+				errs = append(errs, d.claimed(ctx, item))
+			}
 		} else if item.Session.Name != "" {
 			position[item.Session] = item.Position
 		}
@@ -231,6 +261,35 @@ func (d *dispatcher) pass(ctx context.Context) error {
 		errs = append(errs, d.Queue.Purge(ctx, d.DedupRetention))
 	}
 	return errors.Join(errs...)
+}
+
+// warmPools is what each pool wants of empty Sessions.
+func warmPools(pools []v1alpha1.SessionPool, limits queue.Limits) []queue.WarmPool {
+	out := make([]queue.WarmPool, len(pools))
+	for i, p := range pools {
+		ref := queue.PoolRef{Namespace: p.Namespace, Name: p.Name}
+		out[i] = queue.WarmPool{Pool: ref, Generation: p.Generation, Want: int(p.Spec.WarmSessions),
+			Slots: limits.Pools[ref], Held: limits.Held[ref]}
+	}
+	return out
+}
+
+// retire deletes the Session of an empty one that has to go. Its reconciler ends the pod and
+// frees the slot; without an object the item is dropped here.
+func (d *dispatcher) retire(ctx context.Context, item queue.Item) error {
+	ref := item.Session
+	if !d.watches(ref.Namespace) {
+		return d.drop(ctx, item, "namespace_not_watched")
+	}
+	err := d.client.Delete(ctx, &v1alpha1.Session{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace, Name: ref.Name}})
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	alive, err := controller.PodsAlive(ctx, d.reader, ref.Namespace, client.MatchingLabels{render.LabelSession: ref.Name})
+	if err != nil || alive {
+		return err
+	}
+	return d.Queue.Drop(ctx, item.ID, "replaced")
 }
 
 // limits are the sizes of the pools whose items may be claimed: a pool that is refused or not
@@ -327,22 +386,29 @@ func (d *dispatcher) claimed(ctx context.Context, item queue.Item) error {
 	}
 	switch {
 	case apierrors.IsNotFound(err):
-		if item.Kind == queue.KindNew && item.Run == 0 {
+		if (item.Kind == queue.KindNew || item.Kind == queue.KindWarm) && item.Run == 0 {
 			return d.create(ctx, item)
 		}
 		alive, err := controller.PodsAlive(ctx, d.reader, ref.Namespace, client.MatchingLabels{render.LabelSession: ref.Name})
 		if err != nil || alive {
 			return err
 		}
+		// An empty one that lost its object ends, so that another is made.
+		if item.Kind == queue.KindWarm {
+			if unused, err := d.Queue.Unused(ctx, ref, "", "removed"); err != nil || unused {
+				return err
+			}
+		}
 		return d.Queue.Release(ctx, item.ID, true)
 	case err != nil:
 		return err
 	}
-	running := s.Status.Phase == v1alpha1.PhaseStarting || s.Status.Phase == v1alpha1.PhaseRunning
-	if item.Run != 0 && (s.Status.Run > item.Run || s.Status.Run == item.Run && !running) {
+	if item.Run != 0 && (s.Status.Run > item.Run || s.Status.Run == item.Run && !controller.Active(s.Status.Phase)) {
 		return d.Queue.ReleaseRun(ctx, ref, item.Run)
 	}
-	if item.Run == 0 || s.Status.Run < item.Run {
+	// A warm one an event took waits for its reconciler.
+	taken := s.Status.Phase == v1alpha1.PhaseWarm && item.Kind == queue.KindNew
+	if item.Run == 0 || s.Status.Run < item.Run || taken {
 		select {
 		case d.wake <- event.GenericEvent{Object: &s}:
 		default: // the reconciler asks again by itself
@@ -383,13 +449,20 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 	if apierrors.IsNotFound(err) {
 		err = d.reader.Get(ctx, name, &pool)
 	}
+	// An empty one does not go into the queue: the next pass decides about it.
+	release := func() error {
+		if item.Kind == queue.KindWarm {
+			return nil
+		}
+		return d.Queue.Release(ctx, item.ID, false)
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		return d.drop(ctx, item, "pool_deleted")
 	case err != nil:
 		return err
 	case refusedPool(&pool) != "":
-		return d.Queue.Release(ctx, item.ID, false)
+		return release()
 	}
 	labels := poolLabels(item.Labels, pool.Labels)
 	var left []string
@@ -420,7 +493,7 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 		return err
 	}
 	if missing != "" {
-		return d.Queue.Release(ctx, item.ID, false)
+		return release()
 	}
 	err = d.client.Create(ctx, s)
 	switch {
@@ -429,6 +502,11 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 	case apierrors.IsInvalid(err):
 		slog.Warn("the Session of an item is invalid", "namespace", item.Session.Namespace, "session", item.Session.Name,
 			"item", item.ID, "err", err)
+		// As a failed one, so that the pool pauses before it makes the next.
+		if item.Kind == queue.KindWarm {
+			_, err = d.Queue.Unused(ctx, item.Session, "", "failed")
+			return err
+		}
 		return d.drop(ctx, item, "invalid_session")
 	}
 	return err
@@ -629,11 +707,15 @@ func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef
 		return err
 	}
 	var errs []error
+	warm := map[queue.PoolRef]int32{}
 	for _, s := range sessions.Items {
+		if s.Status.Phase == v1alpha1.PhaseWarm && s.Status.PodIP != "" {
+			warm[poolOf(&s)]++
+		}
 		ref := queue.SessionRef{Namespace: s.Namespace, Name: s.Name}
 		// Nothing but time and the queue change these.
 		if position[ref] == 0 && s.DeletionTimestamp.IsZero() && !s.Spec.Stop && d.watches(s.Namespace) &&
-			s.Status.Phase != v1alpha1.PhaseStarting && s.Status.Phase != v1alpha1.PhaseRunning && !controller.Over(&s, d.StartRetries) {
+			!controller.Active(s.Status.Phase) && !controller.Over(&s, d.StartRetries) {
 			errs = append(errs, d.waiting(ctx, &s))
 		}
 		unread := 0
@@ -665,10 +747,10 @@ func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef
 		} else {
 			changed = meta.RemoveStatusCondition(&p.Status.Conditions, v1alpha1.ConditionWithinUsageLimit)
 		}
-		if !changed && p.Status.Queued == int32(queued) && p.Status.Running == int32(running) {
+		if !changed && p.Status.Queued == int32(queued) && p.Status.Running == int32(running) && p.Status.Warm == warm[ref] {
 			continue
 		}
-		p.Status.Queued, p.Status.Running = int32(queued), int32(running)
+		p.Status.Queued, p.Status.Running, p.Status.Warm = int32(queued), int32(running), warm[ref]
 		// Both counts are required, which a patch of a new status would not send.
 		if err := d.client.Status().Update(ctx, &p); !apierrors.IsConflict(err) { // next pass
 			errs = append(errs, client.IgnoreNotFound(err))

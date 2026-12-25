@@ -111,7 +111,10 @@ func TestAPoolHoldsAtItsLimit(t *testing.T) {
 	w.options = func(o *worker.Options) { o.ContinueBackoff = 100 * time.Millisecond }
 	p := w.pool("p", 2, limited(v1alpha1.UsageThreshold{Weekly: ptr.To[int32](80)}))
 	other := w.pool("q", 2)
+	small := w.pool("r", 1, limited(v1alpha1.UsageThreshold{Weekly: ptr.To[int32](80)}), warmed(1))
 	w.operate()
+	w.warm("r", 1)
+	kept := w.warmOnes("r")
 
 	one := w.enqueue(p, "one")
 	w.answered(name(one), "one")
@@ -122,10 +125,16 @@ func TestAPoolHoldsAtItsLimit(t *testing.T) {
 		"weekly": map[string]any{"percent": 83, "resets_at": reset.Unix()}}})
 	w.pod(name(one)).say("turn.completed", nil)
 	w.within("p", metav1.ConditionFalse, "weekly 83%, limit 80%, resets "+reset.UTC().Format(time.RFC3339))
+	w.within("r", metav1.ConditionFalse, "weekly 83%, limit 80%, resets "+reset.UTC().Format(time.RFC3339))
 	two := w.enqueue(p, "two")
+	waits := w.event(small, "three").Item
 	free := w.enqueue(other, "free")
 	w.answered(name(free), "free")
 	w.held(two)
+	w.held(waits)
+	if got := w.warmOnes("r"); !slices.Equal(got, kept) {
+		t.Errorf("the warm ones of the held pool: %v, before %v", got, kept)
+	}
 
 	w.send(name(one), "m1", "again")
 	w.answered(name(one), "again")
@@ -146,6 +155,7 @@ func TestAPoolHoldsAtItsLimit(t *testing.T) {
 	_, err = db.Exec(context.Background(), `UPDATE "`+w.schema+`".usage_windows SET resets_at = now() - interval '1 second'`)
 	must(t, err)
 	w.answered(name(two), "two")
+	w.answered(name(waits), "three")
 	w.within("p", metav1.ConditionUnknown, "no figure yet: weekly")
 	w.clean()
 }
