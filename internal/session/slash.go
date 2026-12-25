@@ -39,6 +39,26 @@ func shellSafe(text string) string {
 	return text
 }
 
+// ShellCommand is text as it is typed when claude would run it in the shell, else "".
+func ShellCommand(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if ignorable(r) {
+			return -1
+		}
+		return r
+	}, text)
+	if !strings.HasPrefix(text, "!") || strings.TrimFunc(text[1:], isJSSpace) == "" {
+		return ""
+	}
+	return text
+}
+
+// Command reports a text claude runs itself, a slash or a shell command: it carries no marker.
+func Command(text string) bool {
+	_, _, slash := SlashCommand(text)
+	return slash || ShellCommand(text) != ""
+}
+
 // Blocked reports whether text runs a command that is never typed.
 func Blocked(text string) bool {
 	name, _, ok := SlashCommand(text)
