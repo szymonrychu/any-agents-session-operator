@@ -15,7 +15,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent
@@ -24,7 +24,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
   # An idle reviewer holds a slot of the pool.
   idleTimeout: 5m
 ---
