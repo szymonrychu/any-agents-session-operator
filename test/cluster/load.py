@@ -21,6 +21,9 @@ runs = [(uid_a, session_a), (uid_b, session_b)]
 tokens = [sys.stdin.readline().strip(), sys.stdin.readline().strip()]
 mcp_token = sys.stdin.readline().strip() if mcp else ""
 end = time.time() + float(seconds)
+# 600 s for the streams at 180 s of load: one that reads slowly still ends, and the 1500 s of the
+# nightly's load phase are kept (989 s in a run whose client was throttled).
+stream_end = end + 420
 lock = threading.Lock()
 
 
@@ -102,11 +105,11 @@ def read_mcp(which):
 
 
 def read_stream(which):
-    """The API cuts a client that does not take an event within 10 s, as a busy one here may be. As
-    docs/api.md says it resumes by its last id, and still gets every event once."""
-    ids, size = [], 0
+    """The API cuts a client that does not take an event within 10 s, as a busy one here may be, again
+    and again. As docs/api.md says it resumes by its last id, and still gets every event once."""
+    ids, seen, size, idle = [], set(), 0, 0
     url = "%s/v1/events?namespace=%s&session=%s&follow=false" % (api, namespace, runs[which][1])
-    for attempt in range(5):
+    while time.time() < stream_end:
         before, rest, new = len(ids), b"", None
         try:
             with open_url(streams, url + ("&after=" + ids[-1] if ids else ""), tokens[which]) as answer:
@@ -118,18 +121,22 @@ def read_stream(which):
                         if line.startswith(b"id: "):
                             new = line[4:].decode()
                         elif not line and new:
+                            if new in seen:
+                                raise RuntimeError("an event came twice")
+                            seen.add(new)
                             ids.append(new)
                             new = None
+                    if time.time() >= stream_end:
+                        break
+                else:
+                    add(streams, "bytes", size)
+                    return len(ids)
         except http.client.IncompleteRead:
             add(streams, "cut")
-            continue
-        if attempt and len(ids) == before:
-            raise RuntimeError("cut although every event was sent")
-        if len(set(ids)) < len(ids):
-            raise RuntimeError("an event came twice")
-        add(streams, "bytes", size)
-        return len(ids)
-    raise RuntimeError("cut %d times after %s" % (attempt + 1, ids[-1:]))
+            idle = 0 if len(ids) > before else idle + 1
+            if idle == 3:
+                raise RuntimeError("3 connections with no new event after %s" % ids[-1:])
+    raise RuntimeError("out of time after %s" % ids[-1:])
 
 
 def loop(into, read, which):
