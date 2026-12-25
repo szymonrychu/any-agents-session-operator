@@ -912,7 +912,7 @@ Prometheus scrape them.
 | `aaso_compaction_nudges_total` | counter | `pool`, `agent`, `reason` (`idle`, `urgent_idle`, `size`) | Nudges to compact |
 | `aaso_compactions_total` | counter | `agent`, `kind` (`main`, `subagent`) | Compactions |
 | `aaso_context_peak_tokens` | histogram | `agent`, `kind` | Highest [context](docs/api.md#context) of each agent of an ended run |
-| `aaso_context_tokens` | gauge | `pool`, `agent`, `session`, `subagent`, `type` | Context of each agent of a running session, and of one that ended under 2 minutes ago; off by default |
+| `aaso_context_tokens` | gauge | `pool`, `agent`, `session`, `subagent`, `type` | Context of each agent of a running session, and of one that just ended, until its Session is removed (about 20 seconds); off by default |
 | `aaso_context_window_tokens` | gauge | the same | Context window of its model, absent while unknown |
 | `aaso_usage_percent` | gauge | `auth`, `window` (`5h`, `weekly`) | Used part of a window of a [monitored](docs/usage.md) subscription |
 | `aaso_usage_reset_timestamp_seconds` | gauge | `auth`, `window` | When that window resets |
