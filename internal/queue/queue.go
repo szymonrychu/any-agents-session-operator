@@ -215,6 +215,20 @@ func (m Message) WireID() string {
 	return m.ID.String() + "." + strconv.Itoa(m.Attempts)
 }
 
+// TokenFilter: empty Namespaces, Agent and Model do not filter.
+type TokenFilter struct {
+	Since, Until time.Time // days, both included
+	Namespaces   []string
+	Agent, Model string // Agent is "namespace/name"
+}
+
+// TokenDay is what an agent used of a model on one UTC day.
+type TokenDay struct {
+	Day                                     time.Time
+	Agent, Model                            string
+	Input, Output, CacheRead, CacheCreation float64
+}
+
 type Queue interface {
 	// Store takes an event for a pool.
 	Store(ctx context.Context, e Event) (Stored, error)
@@ -280,6 +294,10 @@ type Queue interface {
 	EndRun(ctx context.Context, run metrics.Run, reason string) error
 	Totals(ctx context.Context) ([]metrics.Sample, error)
 	Gauges(ctx context.Context) (metrics.Gauges, error)
+	// Usage is what the monitored logins have used.
+	Usage(ctx context.Context) (metrics.Usage, error)
+	// TokenDays returns the tokens per day, agent and model, the oldest day first.
+	TokenDays(ctx context.Context, f TokenFilter) ([]TokenDay, error)
 	// The finished runs; Forget leaves them.
 	ListRuns(ctx context.Context, f RunFilter) ([]Run, error)
 	GetRun(ctx context.Context, uid string, run int32) (Run, error)

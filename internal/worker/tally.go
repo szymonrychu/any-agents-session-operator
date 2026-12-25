@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
 	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 // tally is what one run adds to the counters. Its owner keeps the calls apart.
@@ -64,14 +66,34 @@ func (f *follower) describe(ctx context.Context, ref controller.SessionRef, t *t
 		}
 		t.models = auth.ModelNames()
 	}
+	login, err := f.loginOf(ctx, ref)
+	if err != nil {
+		return err
+	}
 	pool := "none"
 	if s.Spec.PoolRef != "" {
 		pool = ref.Namespace + "/" + string(s.Spec.PoolRef)
 	}
 	t.run = metrics.Run{UID: string(ref.UID), Run: ref.Run, Namespace: ref.Namespace, Session: ref.Name,
-		Pool: pool, Agent: ref.Namespace + "/" + string(s.Spec.AgentRef)}
+		Pool: pool, Agent: ref.Namespace + "/" + string(s.Spec.AgentRef), Login: login}
 	t.known = true
 	return nil
+}
+
+// loginOf reads the monitored login of a run from its Job, which keeps what the run was made
+// with. A Job that is gone, or one without it, has none.
+func (f *follower) loginOf(ctx context.Context, ref controller.SessionRef) (*metrics.Login, error) {
+	var job batchv1.Job
+	name := render.RunName(ref.Name, ref.UID, ref.Run)
+	if err := f.reader.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: name}, &job); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	// The operator wrote it; one that is missing or unreadable is no login.
+	var login metrics.Login
+	if json.Unmarshal([]byte(job.Annotations[render.AnnotationUsage]), &login) != nil {
+		return nil, nil
+	}
+	return &login, nil
 }
 
 // errNoCounts is a database that does not say what was counted of a run.
@@ -138,7 +160,7 @@ func (t *tally) fold(seq int64, kind events.Type, data json.RawMessage) {
 	e := events.Event{Type: kind}
 	switch kind {
 	case events.TurnStarted, events.TurnCompleted, events.TurnFailed, events.TurnInterrupted,
-		events.RunClosing, events.RunEnded, events.AgentUsage, events.AgentToolResult:
+		events.RunClosing, events.RunEnded, events.AgentUsage, events.AgentToolResult, events.UsageReported:
 		// The pod wrote it: what does not fit its field is left out, the rest counts.
 		_ = json.Unmarshal(data, &e)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 const (
@@ -44,6 +45,9 @@ func families() map[string]family {
 	add(metrics.TurnDuration, "Duration of turns of the main agent.", counter, metrics.TurnBuckets, "agent")
 	add(metrics.Tokens, "Tokens used, subagents included.", counter, nil, "agent", "model", "type")
 	add(metrics.ToolCalls, "Finished tool calls, subagents included.", counter, nil, "agent", "tool", "result")
+	add(metrics.UsagePercent, "Used part of a rate limit window of a subscription, in percent.", gauge, nil, "auth", "window")
+	add(metrics.UsageReset, "When a rate limit window of a subscription resets.", gauge, nil, "auth", "window")
+	add(metrics.Cost, "Dollars Claude estimates for the sessions of an API key.", counter, nil, "auth", "agent")
 	return out
 }
 
@@ -123,7 +127,37 @@ func (c *collector) read(ctx context.Context) ([]prometheus.Metric, error) {
 	for labels, n := range phases {
 		samples = append(samples, metrics.Sample{Name: metrics.Sessions, Labels: labels[:], Value: n})
 	}
-	return c.convert(samples), nil
+	windows, err := c.windows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.convert(append(samples, windows...)), nil
+}
+
+// windows are the known figures of the monitored subscriptions; two AgentAuths of one Secret
+// show the same.
+func (c *collector) windows(ctx context.Context) ([]metrics.Sample, error) {
+	usage, err := c.queue.Usage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var auths v1alpha1.AgentAuthList
+	if err := c.client.List(ctx, &auths); err != nil {
+		return nil, err
+	}
+	var out []metrics.Sample
+	for _, a := range auths.Items {
+		login := render.UsageLogin(&a)
+		if login == nil || login.Kind != metrics.KindPercent {
+			continue
+		}
+		for name, w := range usage.Windows[metrics.Credential{Namespace: a.Namespace, Secret: login.Secret, Key: login.Key}] {
+			labels := []string{login.Auth, name}
+			out = append(out, metrics.Sample{Name: metrics.UsagePercent, Labels: labels, Value: w.Percent},
+				metrics.Sample{Name: metrics.UsageReset, Labels: labels, Value: float64(w.ResetsAt.Unix())})
+		}
+	}
+	return out, nil
 }
 
 // histogram puts the three series of one stored histogram together.
