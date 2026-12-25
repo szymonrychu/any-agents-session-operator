@@ -13,6 +13,7 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 )
 
 // View says how much of an event is returned.
@@ -48,6 +49,8 @@ type Query struct {
 type Page struct {
 	Events []json.RawMessage `json:"events"` // never null
 	Next   *int64            `json:"next,omitempty"`
+	// Context is how full the agents of the run were, on its first page.
+	Context *metrics.Context `json:"context,omitempty"`
 }
 
 // Read returns one page of the events of a run.

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"encoding/json"
 	"maps"
 	"regexp"
 	"slices"
@@ -257,6 +258,31 @@ func (s *RunState) used(models []string, e events.Event) {
 		a.grow(grown, t.Owed)
 	}
 	t.Prompt, t.Output, t.Owed, t.Results = n, bounded(e.Usage.OutputTokens), t.Results, nil
+}
+
+// maxContextBytes is the most of a context in one answer, which a model may have to read.
+const maxContextBytes = 24 << 10
+
+// Brief is c without the growth of the subagents, for a list of many runs.
+func (c *Context) Brief() *Context {
+	if c == nil {
+		return nil
+	}
+	out := &Context{Main: c.Main, Subagents: make([]*SubagentContext, len(c.Subagents))}
+	for i, x := range c.Subagents {
+		brief := *x
+		brief.Growth = nil
+		out.Subagents[i] = &brief
+	}
+	return out
+}
+
+// Fit is c, Brief when it is too large for an answer.
+func (c *Context) Fit() *Context {
+	if out, err := json.Marshal(c); err != nil || len(out) <= maxContextBytes {
+		return c
+	}
+	return c.Brief()
 }
 
 // Peaks are the observations of the highest context of every agent of an ended run.

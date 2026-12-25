@@ -94,6 +94,10 @@ func (q *fakeQueue) AddMessage(_ context.Context, to queue.SessionRef, id, text 
 	return queue.Stored{Message: m, Session: to}, nil
 }
 
+func (q *fakeQueue) RunContext(context.Context, string, int32) (*metrics.Context, error) {
+	return nil, nil
+}
+
 func (q *fakeQueue) Usage(context.Context) (metrics.Usage, error) { return q.usage, nil }
 
 func (q *fakeQueue) TokenDays(context.Context, queue.TokenFilter) ([]queue.TokenDay, error) {

@@ -58,6 +58,35 @@ value selects the Sessions without a pool. A `namespace` that is not served give
 list. A query that cannot be parsed, a `label` without `=`, one key with two values and `ns`
 (now `namespace`) are 400 `bad_request`.
 
+## Context
+
+`context` says how full each agent of a run is. A context is the input, cache read and cache
+creation tokens of the agent's latest message, without the answer.
+
+    {"main": {"model": "claude-x", "tokens": 80000, "firstTokens": 30000, "peakTokens": 120000,
+              "windowTokens": 1000000, "compactions": 1,
+              "growth": [{"tool": "Read", "tokens": 40000, "calls": 7}]},
+     "subagents": [{"id": "a1", "type": "Explore", "parentId": "a0", "model": "claude-x", ...}]}
+
+| Where | Of which run |
+|---|---|
+| `GET /v1/sessions`, `GET /v1/sessions/{ns}/{name}` | The current one, else the last that said it. |
+| `GET /v1/history` | Each entry. |
+| `GET /v1/history/{uid}/{run}` | Beside `events`, on the first page (without `after`). |
+
+The MCP tools `session_list`, `session_get`, `history_list` and `history_get` give the same.
+
+- `context` is absent while no usage was seen, and for runs of an older version.
+- `windowTokens` is the model's window and absent while unknown. A percentage of it is of that
+  window; Claude compacts earlier.
+- `growth` is an estimate: what the context grew by between two messages, without the answer,
+  split between the tools that ran in between by the size of their results. At most 8 tools,
+  the rest under `other`.
+- At most 50 subagents have an entry; the rest share the one with `id` `other`.
+- The lists leave `growth` of the subagents out, and so does any answer whose `context` would
+  pass 24 KiB.
+- The value lags by one message.
+
 ## Messages
 
 `POST /v1/messages` takes `{id, namespace, text}` and exactly one target:
@@ -257,7 +286,8 @@ fields are there only when they say something:
 | `agent.thinking` | `text`, `turn_id` |
 | `agent.tool_use` | `tool_use_id`, `name`, `input`, `turn_id` |
 | `agent.tool_result` | `tool_use_id`, `name`, `text`, `is_error`, `turn_id` |
-| `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `turn_id` |
+| `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `context_window` of the model (absent while unknown), `turn_id` |
+| `session.compacted` | `text`, the summary; `pre_tokens` and `post_tokens`, the context before and after, when Claude said them |
 | `usage.reported` | `windows` (`5h`, `weekly`, each `percent` and `resets_at` in Unix seconds), or `cost_usd`, the dollars added; only with a monitored login |
 | `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth`, `model` |
 | `gap` | `seq`, the last one lost |
