@@ -187,7 +187,7 @@ of this month (UTC).
 `GET /v1/usage/tokens?since=&until=&agent=&model=` answers
 `{"tokens": [{"day", "agent", "model", "input", "output", "cacheRead", "cacheCreation"}]}`,
 oldest first. Days are UTC, written as `2026-12-24`; `since` and `until` are both included and
-default to the 1st of this month and today. More than 92 days, or a day that cannot be read, is
+default to the 1st of this month and today. More than 92 days, an `until` before `since`, or a day that cannot be read, is
 400 `bad_request`. `agent` is `<namespace>/<name>`.
 
 ## What a Session can reach

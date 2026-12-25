@@ -131,7 +131,7 @@ func (s *Server) Tokens(ctx context.Context, c Caller, q TokenQuery) (TokenList,
 		}
 		*[]*time.Time{&f.Since, &f.Until}[i] = day
 	}
-	if f.Until.Sub(f.Since) >= maxDays*24*time.Hour {
+	if f.Until.Before(f.Since) || f.Until.Sub(f.Since) >= maxDays*24*time.Hour {
 		return out, errBadRequest
 	}
 	days, err := s.Queue.TokenDays(ctx, f)
