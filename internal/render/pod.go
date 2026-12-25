@@ -150,6 +150,15 @@ func selfCompaction(spec v1alpha1.AgentSpec) *wrapperclient.SelfCompaction {
 	}
 }
 
+// AgentNote is what an accepted Agent says about itself, "" for nothing.
+func AgentNote(spec v1alpha1.AgentSpec) string {
+	enabled := spec.SelfCompaction == nil || ptr.Deref(spec.SelfCompaction.Enabled, true)
+	if enabled && selfCompaction(spec) == nil {
+		return "no nudges to compact: without selfCommand, the MCP server session takes the place of the wrapper's"
+	}
+	return ""
+}
+
 // literal keeps a value as written: the kubelet expands $(NAME) in values.
 func literal(value string) string { return strings.ReplaceAll(value, "$", "$$") }
 

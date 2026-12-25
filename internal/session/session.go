@@ -114,6 +114,7 @@ type turn struct {
 	timer    *time.Timer
 	local    *time.Timer // ends a command that claude handles without a Stop
 	ended    bool
+	joined   bool // a message other than a nudge was typed into the running turn and read
 }
 
 type message struct {
@@ -986,6 +987,7 @@ func (s *Session) messageReadLocked(id string) {
 		m.delivered = true
 		delete(s.queued, id)
 		s.cur.messages = append(s.cur.messages, id)
+		s.cur.joined = s.cur.joined || !nudge(m.ref)
 		s.emit(Event{Type: events.MessageDelivered, MessageID: m.id, TurnID: s.cur.id})
 	case s.state == StateReady:
 		m.delivered = true

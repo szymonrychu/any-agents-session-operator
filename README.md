@@ -669,7 +669,9 @@ What you have to know:
 - `/reload-plugins` changes no MCP tools without `--force`, which needs `reload-plugins *`.
 - `compact *` in a loop keeps a session going for ever. There is no limit.
 - `skill *`, for a skill of your own, also allows more skills in the text behind it.
-- `effort`, `config` and `autocompact` change the settings of the session.
+- `effort`, `config` and `autocompact` change the settings of the session. With
+  [self-compaction](#self-compaction) on, `autocompact` changes no window: the one of its settings
+  wins.
 - After `self_close` the conversation cannot be continued.
 
 ### Self-compaction
@@ -710,7 +712,7 @@ spec:
 - Each nudge costs one turn on the full context. The history shows it as `session.nudged` and as a
   `user.message` of source `nudge`.
 - While it is on and `selfCommand` is off, an MCP server named `session` in `mcpServerRefs` takes
-  the place of the wrapper's: there are no nudges.
+  the place of the wrapper's: there are no nudges, and the Agent's `Accepted` condition says so.
 - A change applies when the next pod of a session starts.
 
 ## Chat

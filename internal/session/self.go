@@ -35,6 +35,7 @@ func (s *Session) SelfCommand(command, next string) error {
 	if Command(next) {
 		return ErrSlashCommand
 	}
+	s.flushTranscript() // a text claude read only after its turn is a turn once its record is read
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != StateReady && s.state != StateBusy {
@@ -45,7 +46,7 @@ func (s *Session) SelfCommand(command, next string) error {
 		s.self.next = next
 	}
 	s.self.owed = true
-	if t := s.cur; t != nil && nudge(t.ref) && len(t.messages) == 0 && len(s.queued) == 0 {
+	if t := s.cur; t != nil && nudge(t.ref) && !t.joined && len(s.queued) == 0 {
 		s.self.quiet = true
 	}
 	s.selfLocked()

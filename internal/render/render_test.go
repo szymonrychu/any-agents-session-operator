@@ -995,5 +995,8 @@ func TestSelfCompactionEnv(t *testing.T) {
 				Spec: v1alpha1.McpServerSpec{URL: "https://mcp.example.com/mcp"}})
 		}
 		same(t, name, env(mustRender(t, in).Job.Spec.Template.Spec.Containers[0], "WRAPPER_SELF_COMPACTION"), c.want)
+		if said := render.AgentNote(in.Agent.Spec) != ""; said != (name == "own server session") {
+			t.Errorf("%s: note %q", name, render.AgentNote(in.Agent.Spec))
+		}
 	}
 }
