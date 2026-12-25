@@ -2,7 +2,6 @@ package queue
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,11 +14,12 @@ import (
 // takeWarm gives the event an empty Session of its pool, unless something waits there that the
 // event would overtake. It returns pgx.ErrNoRows, and changed nothing, if there is none.
 func takeWarm(ctx context.Context, tx pgx.Tx, e Event) (i Item, row uuid.UUID, uid string, err error) {
-	// Session before item. One that is locked is being ended or looked at: it is left alone.
+	// Session before item. One that is locked is waited for: every event starts a pass of Warm,
+	// which locks them all, in this order.
 	err = tx.QueryRow(ctx, `SELECT id, uid FROM sessions WHERE ns = $1 AND pool = $2 AND warm = $3 AND NOT held
 		AND ended_at IS NULL
 		AND NOT EXISTS (SELECT 1 FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state = 'queued')
-		ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+		ORDER BY created_at, id LIMIT 1 FOR UPDATE`,
 		e.Pool.Namespace, e.Pool.Name, e.PoolGeneration).Scan(&row, &uid)
 	if err != nil {
 		return Item{}, uuid.Nil, "", err
@@ -60,8 +60,8 @@ func (q *Postgres) Warm(ctx context.Context, pools []WarmPool) ([]Item, error) {
 	}
 	var out []Item
 	err := q.locked(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, ns, pool, warm, created_at FROM sessions
-			WHERE warm IS NOT NULL AND ended_at IS NULL ORDER BY id FOR UPDATE`)
+		rows, err := tx.Query(ctx, `SELECT id, ns, pool, warm FROM sessions
+			WHERE warm IS NOT NULL AND ended_at IS NULL ORDER BY created_at, id FOR UPDATE`)
 		if err != nil {
 			return err
 		}
@@ -70,7 +70,7 @@ func (q *Postgres) Warm(ctx context.Context, pools []WarmPool) ([]Item, error) {
 			r warmRow
 			p PoolRef
 		)
-		if _, err := pgx.ForEachRow(rows, []any{&r.id, &p.Namespace, &p.Name, &r.generation, &r.created}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&r.id, &p.Namespace, &p.Name, &r.generation}, func() error {
 			living[p] = append(living[p], r)
 			return nil
 		}); err != nil {
@@ -103,10 +103,10 @@ func (q *Postgres) Warm(ctx context.Context, pools []WarmPool) ([]Item, error) {
 type warmRow struct {
 	id         uuid.UUID
 	generation int64
-	created    time.Time
 }
 
-// warmUp ends what a pool has too many of, else makes what it lacks. rows are its living ones.
+// warmUp ends what a pool has too many of, else makes what it lacks. rows are its living ones,
+// the oldest first.
 func warmUp(ctx context.Context, tx pgx.Tx, p WarmPool, rows []warmRow) error {
 	var active, claimed, waiting int
 	// Of a held pool only what may still start waits.
@@ -119,7 +119,6 @@ func warmUp(ctx context.Context, tx pgx.Tx, p WarmPool, rows []warmRow) error {
 	}
 	want := max(0, min(p.Want, p.Slots-active-waiting))
 	// The oldest are taken first and are the likeliest to be up: they stay.
-	slices.SortFunc(rows, func(a, b warmRow) int { return a.created.Compare(b.created) })
 	var keep, end []uuid.UUID
 	for _, r := range rows {
 		if r.generation == p.Generation && len(keep) < want {
