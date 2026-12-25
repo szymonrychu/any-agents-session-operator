@@ -110,14 +110,17 @@ def read_stream(which):
     ids, seen, size, idle = [], set(), 0, 0
     url = "%s/v1/events?namespace=%s&session=%s&follow=false" % (api, namespace, runs[which][1])
     while time.time() < stream_end:
-        before, rest, new = len(ids), b"", None
+        # The unfinished line in pieces: copying a 700 kB one again on each 4 kB read is quadratic.
+        before, parts, new = len(ids), [], None
         try:
             with open_url(streams, url + ("&after=" + ids[-1] if ids else ""), tokens[which]) as answer:
                 # Not line by line: that takes a cut between two chunks for the end.
                 while data := answer.read1(1 << 16):
                     size += len(data)
-                    *lines, rest = (rest + data).split(b"\n")
-                    for line in lines:
+                    first, *more = data.split(b"\n")
+                    parts.append(first)
+                    for piece in more:
+                        line, parts = b"".join(parts), [piece]
                         if line.startswith(b"id: "):
                             new = line[4:].decode()
                         elif not line and new:
