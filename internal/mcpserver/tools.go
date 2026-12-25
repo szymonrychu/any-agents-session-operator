@@ -361,9 +361,14 @@ func (s *server) sessionStart(ctx context.Context, in sessionStartArgs) (any, er
 		if err := s.commands.check("text", in.Text); err != nil {
 			return nil, err
 		}
-		return s.api.Send(ctx, api.Trusted, api.MessageRequest{
+		out, err := s.api.Send(ctx, api.Trusted, api.MessageRequest{
 			ID: uuid.NewString(), Namespace: in.Namespace, Pool: in.Pool, Text: in.Text,
 		})
+		// One that waits for a slot has no name yet; it will have that of its item.
+		if err == nil && out.Session == "" && out.Item != uuid.Nil {
+			out.Session = "session-" + out.Item.String()
+		}
+		return out, err
 	}
 	// Who sends is what the MCP gateway says of the caller, never an argument.
 	header := http.Header{}

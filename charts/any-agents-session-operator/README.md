@@ -54,9 +54,10 @@ Switching it on in a running release can take the gateway to one copy for a mome
 `replicas` leaves the manifest.
 
 The gauge `aaso_mcp_gateway_pool_used_ratio` (see "Metrics") shows when more copies help, and any
-metrics adapter, for example KEDA, can scale on it. In `aaso_mcp_gateway_requests_total` the result
-`busy` (a memory pool is full) is helped by more copies, `session_limit` (one session at its own
-limit) is not.
+metrics adapter, for example KEDA, can scale on it; its label `pool` is `requests`, `answers` or
+`decoding`. In `aaso_mcp_gateway_requests_total` the result `busy` (the `requests` or `decoding`
+pool is full) is helped by more copies, `session_limit` (one session at its own limit) is not. A
+full `answers` pool makes calls wait and shows only in the gauge.
 
 Upgrading from 0.5.0: see the README of the repository.
 

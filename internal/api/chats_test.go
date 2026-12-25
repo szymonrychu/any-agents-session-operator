@@ -76,7 +76,7 @@ func TestReadingRooms(t *testing.T) {
 	h.want(404, adminToken, "GET", messages+"/"+uuid.NewString(), nil)
 	h.want(404, adminToken, "GET", "/v1/chats/other/gone/messages", nil)
 
-	for _, path := range []string{"/v1/chats", messages, messages + "/" + first} {
+	for _, path := range []string{"/v1/pools", "/v1/chats", messages, messages + "/" + first} {
 		if out := h.want(403, "pool-a", "GET", path, nil); out["error"] != "admin_only" {
 			t.Errorf("%s: %v", path, out)
 		}

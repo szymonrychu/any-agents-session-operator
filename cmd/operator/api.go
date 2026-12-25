@@ -46,9 +46,9 @@ func runAPI(args []string) error {
 	flags.StringVar(&login.Audience, "mcp-oidc-audience", "", "audience of those tokens")
 	flags.StringVar(&login.PublicURL, "mcp-public-url", "", "https://host under which clients reach the MCP server")
 	var commands mcpserver.Commands
-	flags.BoolVar(&commands.Slash, "mcp-enable-slash-commands", false, "message_send takes /command texts")
-	flags.BoolVar(&commands.At, "mcp-enable-at-commands", false, "message_send takes texts with @path or @agent-name")
-	flags.BoolVar(&commands.Excl, "mcp-enable-excl-commands", false, "message_send takes !shell texts, which run in the session pod")
+	flags.BoolVar(&commands.Slash, "mcp-enable-slash-commands", false, "message_send and session_start take /command texts")
+	flags.BoolVar(&commands.At, "mcp-enable-at-commands", false, "message_send and session_start take texts with @path or @agent-name")
+	flags.BoolVar(&commands.Excl, "mcp-enable-excl-commands", false, "message_send and session_start take !shell texts, which run in the session pod")
 	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	if err := flags.Parse(args); err != nil {
 		return err

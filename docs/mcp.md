@@ -75,8 +75,7 @@ of the room hold instead. Each kind has a value of the chart, off by default:
 | `enableExclCommands` | a `!` shell command | `excl_commands_not_allowed` |
 
 As in chats, `enableExclCommands` also lets `@` through in a `!` command. The error has `field`
-(`text`) and does not quote the text; nothing is stored. A prompt of a pool that puts the text
-elsewhere is not looked at. `POST /v1/messages` of the plain API does not check.
+(`text`) and does not quote the text; nothing is stored. `POST /v1/messages` of the plain API does not check.
 
 ## Answers and pages
 
@@ -218,8 +217,8 @@ inside: then the tool and the kind of the error.
 - `enableExclCommands` gives everyone who has `message_send` or `session_start` a shell in the
   session pods.
 - `session_start` opens **every pool** to whoever has it, so an agent can start work with the
-  rights of any of them. Remove it with `deniedTools` of the `AgentMcpServer` or `allowedTools` of
-  the Agent.
+  rights of any of them. Remove it with `deniedTools` or `allowedTools` of
+  the Agent's `mcpServerRefs`.
 - The session headers are only as good as the login: whoever holds a login can send them and
   start a Session in the name of another one.
 - One token or login reads the history of **all pools** and can delete it, and reads the

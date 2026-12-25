@@ -249,6 +249,13 @@ an `AgentMcpServer` with `sessionHeaders: true`; see [examples/chat.yaml](exampl
 `message_send` of the MCP server is for a Session only: to start one in a pool use `session_start`.
 `POST /v1/messages` is unchanged.
 
+`message_send` of the MCP server now refuses `/`, `!` and `@path` texts by default, and so does
+`session_start` without `replyChat`. `mcpServer.enableSlashCommands`, `enableExclCommands` and
+`enableAtCommands` turn each on ([commands](docs/mcp.md#commands)).
+
+If you alert on `aaso_mcp_gateway_requests_total`: the 503s of a busy gateway now count with the
+result `busy` or `session_limit`, no longer `refused`.
+
 ## Upgrading from 0.13.0
 
 Nothing changes for a pool without [`warmSessions`](#warm-sessions). Running Sessions go on, and

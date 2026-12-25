@@ -498,7 +498,8 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 						t.Errorf("%v", got)
 					}
 				case "session_start":
-					if got["state"] != "queued" || got["id"] == "" || got["item"] == nil {
+					// It waits for a slot, and is named all the same.
+					if got["state"] != "queued" || got["id"] == "" || got["session"] != fmt.Sprint("session-", got["item"]) {
 						t.Errorf("%v", got)
 					}
 				case "queue_move":
@@ -649,9 +650,14 @@ func TestSessionStartWithReplyChat(t *testing.T) {
 		t.Errorf("stored %+v", got)
 	}
 
-	for name, uid := range map[string]string{"no headers": "", "wrong uid": "uid-before"} {
-		e := newEnv(t, interceptor.Funcs{}, sender.DeepCopy(), pool.DeepCopy())
-		res := call(t, e, uid)
+	stopped := sender.DeepCopy()
+	stopped.Spec.Stop = true
+	for name, c := range map[string]struct {
+		sender *v1alpha1.Session
+		uid    string
+	}{"no headers": {sender, ""}, "wrong uid": {sender, "uid-before"}, "stopped sender": {stopped, "uid-planner"}} {
+		e := newEnv(t, interceptor.Funcs{}, c.sender.DeepCopy(), pool.DeepCopy())
+		res := call(t, e, c.uid)
 		if !res.IsError || decoded(t, text(res))["error"] != "no_sender" || len(e.queue.sent) != 0 {
 			t.Errorf("%s: %s", name, text(res))
 		}
