@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -82,6 +83,20 @@ func (p *pool) take(ctx context.Context, wait time.Duration, bytes int) (func(),
 		p.held.Add(-n)
 		p.sem.Release(n)
 	}), nil
+}
+
+var poolUsedDesc = prometheus.NewDesc("aaso_mcp_gateway_pool_used_ratio",
+	"Used share of a memory pool of the gateway.", []string{"pool"}, nil)
+
+// poolUsed reads the pools, by name, at each scrape.
+type poolUsed map[string]*pool
+
+func (poolUsed) Describe(ch chan<- *prometheus.Desc) { ch <- poolUsedDesc }
+
+func (u poolUsed) Collect(ch chan<- prometheus.Metric) {
+	for name, p := range u {
+		ch <- prometheus.MustNewConstMetric(poolUsedDesc, prometheus.GaugeValue, float64(p.held.Load())/float64(p.size), name)
+	}
 }
 
 // sessions counts what each Session has in flight.
