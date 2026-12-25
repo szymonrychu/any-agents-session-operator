@@ -28,3 +28,23 @@ func TestSlashCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestShellCommand(t *testing.T) {
+	cases := []struct{ text, typed string }{
+		{"!ls", "!ls"},
+		{"! ls", "! ls"},
+		{"!echo a\necho b", "!echo a\necho b"},
+		{"\u200b!ls", "!ls"},
+		{"\x1b!ls", "!ls"},
+		{" !ls", ""},
+		{"!", ""},
+		{"! ", ""},
+		{"a !ls", ""},
+		{"/x", ""},
+	}
+	for _, c := range cases {
+		if typed := ShellCommand(c.text); typed != c.typed {
+			t.Errorf("ShellCommand(%q) = %q, want %q", c.text, typed, c.typed)
+		}
+	}
+}
