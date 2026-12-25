@@ -720,8 +720,8 @@ func (f *follower) condition(ctx context.Context, ref controller.SessionRef, cha
 }
 
 // Recover settles the messages that went to a run which ended: those the saved transcript
-// holds are delivered, and of a run that died the rest is made pending again. A slash command
-// leaves no trace and stays as it is, and what was typed before a /clear is not looked for.
+// holds are delivered, and of a run that died the rest is made pending again. A slash or shell
+// command leaves no trace and stays as it is, and what was typed before a /clear is not looked for.
 func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died bool) (bool, error) {
 	messages, err := f.Queue.Messages(ctx, queueRef(ref))
 	if err != nil {
@@ -732,9 +732,9 @@ func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died 
 		if m.Reason != "" || m.SentRun != ref.Run || m.State == queue.MessageUnconfirmed {
 			continue
 		}
-		if name, _, ok := session.SlashCommand(m.Text); !ok {
+		if !session.Command(m.Text) {
 			typed = append(typed, m)
-		} else if strings.TrimPrefix(name, "/") == "clear" {
+		} else if name, _, _ := session.SlashCommand(m.Text); strings.TrimPrefix(name, "/") == "clear" {
 			typed = nil
 		}
 	}

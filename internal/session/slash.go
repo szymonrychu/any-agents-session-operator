@@ -30,8 +30,8 @@ var (
 // blockedCommands would end the process or change its credentials.
 var blockedCommands = map[string]bool{"exit": true, "quit": true, "login": true, "logout": true}
 
-// shellSafe keeps claude from running text in the shell: it does so for a leading "!", and a
-// space in front prevents it.
+// shellSafe keeps claude from running a text that is no shell command in the shell, a lone "!":
+// a space in front prevents it, else the marker behind it would run.
 func shellSafe(text string) string {
 	if strings.HasPrefix(strings.TrimLeftFunc(text, ignorable), "!") {
 		return " " + text

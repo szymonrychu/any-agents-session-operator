@@ -149,7 +149,7 @@ func checkCommand(list []string, command, next string) error {
 	if next == "" {
 		return nil
 	}
-	if _, _, ok := session.SlashCommand(next); ok {
+	if session.Command(next) {
 		return errors.New("next is a message, not a command")
 	}
 	if reason := session.CheckText(next); reason != "" {

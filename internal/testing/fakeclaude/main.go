@@ -9,6 +9,11 @@
 // text starting with "!" runs in the shell without UserPromptSubmit, and a message queued while
 // busy runs UserPromptSubmit at once.
 //
+// A "!" text writes no record while it runs ("seconds" of its turn), then both records of the
+// command, and is answered like any turn. With "quiet" (respondToBashCommands false) a caveat
+// comes first and no answer and no Stop follow. ESC while it runs leaves no record and no hook,
+// and the text goes back into the box.
+//
 // Environment:
 //
 //	CLAUDE_CONFIG_DIR             config root; transcripts go to projects/<dir>/<session>.jsonl
@@ -137,6 +142,9 @@ type turnSpec struct {
 	// LateFlush writes the text records that many seconds after they were made, past the Stop
 	// hook, as claude's buffered transcript writer does.
 	LateFlush float64 `json:"late_flush"`
+	// Seconds is how long a "!" command runs; Quiet is one claude does not answer.
+	Seconds float64 `json:"seconds"`
+	Quiet   bool    `json:"quiet"`
 	// Self is a turn claude starts by itself after this one (a background task reporting back).
 	Self *selfSpec `json:"self"`
 }
@@ -824,18 +832,32 @@ func (f *fake) runOne(prompt string, spec turnSpec, submitHook bool) string {
 		}
 	}
 	esc := &escState{ignore: spec.IgnoreEsc}
-	if strings.HasPrefix(prompt, "!") {
+	shell := strings.HasPrefix(prompt, "!")
+	if shell {
 		f.log(map[string]any{"event": "shell", "command": prompt})
+		if !f.nap(time.Duration(spec.Seconds*float64(time.Second)), esc) {
+			f.restore(prompt)
+			f.emit("\r\n" + footerText + "\r\n")
+			return f.next(spec)
+		}
+		if spec.Quiet {
+			f.write(map[string]any{"type": "user", "isMeta": true, "message": map[string]any{"role": "user",
+				"content": "<local-command-caveat>The command below was run directly in Claude Code.</local-command-caveat>"}})
+		}
 		f.userLine("<bash-input>" + prompt[1:] + "</bash-input>")
-		f.hook("Stop", map[string]any{"stop_hook_active": false})
-		return f.next(spec)
+		f.userLine("<bash-stdout>(Bash completed with no output)</bash-stdout><bash-stderr></bash-stderr>")
+		if spec.Quiet {
+			f.emit("\r\n" + footerText + "\r\n")
+			return f.next(spec)
+		}
+	} else {
+		if submitHook && !f.promptHook(prompt) {
+			return f.next(spec)
+		}
+		f.log(map[string]any{"event": "turn", "prompt": prompt})
+		f.userLine(prompt)
 	}
-	if submitHook && !f.promptHook(prompt) {
-		return f.next(spec)
-	}
-	f.log(map[string]any{"event": "turn", "prompt": prompt})
-	f.userLine(prompt)
-	replied := false
+	replied := shell // an interrupted answer to a command leaves its line
 	// interrupt ends the turn as claude does: with no reply yet the prompt goes back into the
 	// box and the transcript says nothing.
 	interrupt := func(suffix string) {
