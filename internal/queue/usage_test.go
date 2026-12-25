@@ -136,3 +136,20 @@ func TestUsageIsKept(t *testing.T) {
 		t.Errorf("%d models, %+v", len(got), got)
 	}
 }
+
+func TestAHeldPoolIsClaimed(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	add(t, q, poolA, "new", 9)
+	resume := must(q.EnqueueResume(ctx, SessionRef{"ns", "old"}, poolA, 0))(t)
+	other := add(t, q, poolB, "other", 0)
+	l := Limits{Default: 5, Held: map[PoolRef]bool{poolA: true}}
+	for _, want := range []Item{resume, other} {
+		if i := must(q.Claim(ctx, l))(t); i == nil || i.ID != want.ID {
+			t.Fatalf("claimed %+v, want %+v", i, want)
+		}
+	}
+	if i := must(q.Claim(ctx, l))(t); i != nil {
+		t.Fatalf("a new item of the held pool: %+v", i)
+	}
+}
