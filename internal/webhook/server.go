@@ -181,6 +181,7 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 		Pool: pool, PoolGeneration: generation, Trigger: trigger, Log: entry,
 		Prompt: start, PromptReason: prompt.Unfit(start, startErr),
 		Followup: followup, FollowupReason: prompt.Unfit(followup, followupErr),
+		Key: string(hook.Spec.Key),
 	}
 	if hook.Spec.Reuse {
 		event.Key = "webhook/" + hook.Name

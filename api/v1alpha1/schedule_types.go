@@ -2,6 +2,7 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// +kubebuilder:validation:XValidation:rule="!(has(self.key) && has(self.reuse) && self.reuse)",message="set key or reuse, not both"
 type ScheduleSpec struct {
 	// PoolRef is a SessionPool of the same namespace.
 	PoolRef ObjectName `json:"poolRef"`
@@ -12,6 +13,8 @@ type ScheduleSpec struct {
 	TimeZone string `json:"timeZone,omitempty"`
 	// Reuse sends a run to the session of this Schedule while it is alive.
 	Reuse bool `json:"reuse,omitempty"`
+	// Key is static text, not with reuse.
+	Key SessionKey `json:"key,omitempty"`
 	// QueueMissed makes up a missed run instead of dropping it.
 	QueueMissed bool `json:"queueMissed,omitempty"`
 	// StartPrompt is plain text.

@@ -47,6 +47,9 @@ metadata:
 spec:
   poolRef: dreams
   schedule: "0 3 * * *"
+  # To send each run into the Session of a Matrix room (docs/triggers.md, "Key"), set poolRef to
+  # the pool of the room and:
+  # key: matrix/<room object>
   startPrompt: >-
     Look over the runs that ended since the last dream and keep what is worth
     keeping.

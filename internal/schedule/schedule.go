@@ -177,9 +177,13 @@ func (r *reconciler) run(ctx context.Context, s *v1alpha1.Schedule, a accepted, 
 	e := queue.Event{
 		Pool: p, PoolGeneration: a.pool.Generation, DedupID: "aaso:" + id.String(), Trigger: trigger, Log: entry,
 		Prompt: s.Spec.StartPrompt, PromptReason: session.CheckText(s.Spec.StartPrompt),
+		Key: string(s.Spec.Key),
 	}
 	if s.Spec.Reuse {
-		e.Key, e.Followup = "schedule/"+s.Name, s.Spec.FollowupPrompt
+		e.Key = "schedule/" + s.Name
+	}
+	if e.Key != "" {
+		e.Followup = s.Spec.FollowupPrompt
 		if e.Followup != "" {
 			e.FollowupReason = session.CheckText(e.Followup)
 		}

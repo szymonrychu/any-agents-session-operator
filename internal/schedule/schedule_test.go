@@ -346,6 +346,18 @@ func TestReuse(t *testing.T) {
 	}
 }
 
+func TestKey(t *testing.T) {
+	w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.Key = "matrix/owner" })
+	w.reconcile(noon.Add(time.Second))
+	w.reconcile(minute(1))
+	first := w.claim()
+	w.reconcile(minute(2)) // living, the pool is full
+	if got := w.texts(first.Name); !slices.Equal(got, []string{"again"}) {
+		t.Fatalf("messages: %q", got)
+	}
+	w.want("12:01 started", "12:02 sent")
+}
+
 func TestAChangedSchedule(t *testing.T) {
 	t.Run("a new prompt loses no missed run", func(t *testing.T) {
 		w := newWorld(t, func(s *v1alpha1.ScheduleSpec) { s.QueueMissed = true })
