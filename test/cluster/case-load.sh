@@ -109,7 +109,8 @@ else
   case_history_expiry() {
     local old old_uid kept kept_uid
     check 'history-expiry needs PSQL, S3_URL and S3_USER: see run.sh' test -n "${PSQL:-}" -a -n "${S3_URL:-}" -a -n "${S3_USER:-}"
-    check 'control: PSQL does not reach the database' test "$(sql 'SELECT 1')" = 1
+    # The tables of the operator are in a schema of their own, aaso.
+    check 'control: PSQL does not reach the table of the history' test "$(sql "SELECT to_regclass('aaso.history') IS NOT NULL")" = t
     outside_pod aaso-test-s3
     past_run "$run-expiry"
     old=$source_session old_uid=$source_uid
@@ -123,7 +124,7 @@ else
       'def t: sub("[.][0-9]+"; "") | fromdateiso8601; any(.[]; .uid == $u and (.eraseAt | t) - (.endedAt | t) == 72 * 3600)' \
       <<<"$(history_runs "pool=$pool")"
     check 'the end of its time was not set back' test \
-      "$(sql "UPDATE history SET erase_at = now() - interval '1 second' WHERE session_uid = '$old_uid'")" = 'UPDATE 1'
+      "$(sql "UPDATE aaso.history SET erase_at = now() - interval '1 second' WHERE session_uid = '$old_uid'")" = 'UPDATE 1'
     check 'after its time it is listed' listed "$old_uid" 0
     check 'after its time it is readable' test "$(run_answers "$old_uid")" = 404
     check 'control: the other run is not listed' listed "$kept_uid" 1

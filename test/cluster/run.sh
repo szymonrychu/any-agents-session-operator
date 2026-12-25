@@ -357,6 +357,8 @@ done
 
 run_case() {
   case=$1 n=0 session=
+  set -E # the last failed command is what ended a case that died
+  trap 'echo "${BASH_SOURCE[0]##*/}:$LINENO: $BASH_COMMAND" >"$tmp/$case.died"' ERR
   "case_${case//-/_}"
   ((n > 0)) || fail 'asserted nothing'
   echo "ok $case" >"$tmp/$case"
@@ -398,7 +400,7 @@ done
 
 passed=0
 for c in "${cases[@]}"; do
-  line=$(cat "$tmp/$c" 2>/dev/null) || line="FAIL $c: the case died"
+  line=$(cat "$tmp/$c" 2>/dev/null) || line="FAIL $c: the case died at $(head -n 1 "$tmp/$c.died" 2>/dev/null)"
   echo "$line"
   [[ $line != "ok $c" ]] || passed=$((passed + 1))
 done

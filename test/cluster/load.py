@@ -6,6 +6,7 @@ JSON line of counts, never a token or an event. With an MCP address as an eighth
 MCP token as a third line, the readers read over MCP: history_get view=full to its end, and every
 cut event whole with event_get.
 """
+import http.client
 import json
 import sys
 import threading
@@ -24,7 +25,7 @@ lock = threading.Lock()
 
 
 def totals():
-    return {"done": 0, "failed": 0, "busy": 0, "bytes": 0, "errors": [], "events": [set(), set()]}
+    return {"done": 0, "failed": 0, "busy": 0, "cut": 0, "bytes": 0, "errors": [], "events": [set(), set()]}
 
 
 readers, streams = totals(), totals()
@@ -101,14 +102,34 @@ def read_mcp(which):
 
 
 def read_stream(which):
-    events, size = 0, 0
+    """The API cuts a client that does not take an event within 10 s, as a busy one here may be. As
+    docs/api.md says it resumes by its last id, and still gets every event once."""
+    ids, size = [], 0
     url = "%s/v1/events?namespace=%s&session=%s&follow=false" % (api, namespace, runs[which][1])
-    with open_url(streams, url, tokens[which]) as answer:
-        for line in answer:
-            size += len(line)
-            events += line.startswith(b"data:")
-    add(streams, "bytes", size)
-    return events
+    for attempt in range(5):
+        before, rest, new = len(ids), b"", None
+        try:
+            with open_url(streams, url + ("&after=" + ids[-1] if ids else ""), tokens[which]) as answer:
+                # Not line by line: that takes a cut between two chunks for the end.
+                while data := answer.read1(1 << 16):
+                    size += len(data)
+                    *lines, rest = (rest + data).split(b"\n")
+                    for line in lines:
+                        if line.startswith(b"id: "):
+                            new = line[4:].decode()
+                        elif not line and new:
+                            ids.append(new)
+                            new = None
+        except http.client.IncompleteRead:
+            add(streams, "cut")
+            continue
+        if attempt and len(ids) == before:
+            raise RuntimeError("cut although every event was sent")
+        if len(set(ids)) < len(ids):
+            raise RuntimeError("an event came twice")
+        add(streams, "bytes", size)
+        return len(ids)
+    raise RuntimeError("cut %d times after %s" % (attempt + 1, ids[-1:]))
 
 
 def loop(into, read, which):
