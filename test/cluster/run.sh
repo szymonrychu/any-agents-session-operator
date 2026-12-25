@@ -21,7 +21,7 @@ PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get th
 KEEP=${KEEP:-}
 GVISOR=${GVISOR:-}
 
-cases=(message tool mcp resume stop self)
+cases=(message tool mcp resume stop self shell)
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=case-webhook.sh
 . "$here/case-webhook.sh"
@@ -33,6 +33,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/case-lock.sh"
 # shellcheck source=case-usage.sh
 . "$here/case-usage.sh"
+# shellcheck source=case-shell.sh
+. "$here/case-shell.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=

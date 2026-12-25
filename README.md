@@ -248,6 +248,10 @@ drops it from stored objects without a word. Running Sessions without `mounts` g
 3. Upgrade the chart, then apply the pools with the new fields at once. The old CRD does not know
    them, so they cannot go first. A pool that was not edited starts Sessions without a volume.
 
+A text that starts with `!`, from any caller, now runs in the [shell](docs/wrapper.md#shell-commands)
+with the wrapper image of 0.13.0. An older image still types it as text. Look at your
+[webhook templates](docs/triggers.md#login-filter-and-prompts) first.
+
 ## Upgrading from 0.11.0
 
 Running Sessions go on. The migration only adds tables and the wrapper protocol stays `4`. Nothing
@@ -555,7 +559,7 @@ container inside [gVisor](#gvisor).
   `/bin/sh`.
 - **Idle end.** `idleTimeout` (default `1h`, `0` never) is how long Claude may be idle before the
   Session [ends](docs/triggers.md#alive-or-ended).
-- **Stopping.** `stopMessage` (at most 16 KiB, no slash command) is typed to Claude when the
+- **Stopping.** `stopMessage` (at most 16 KiB, no slash or shell command) is typed to Claude when the
   pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
   180, at least 30). On a hard kill or the loss of the node, nothing runs.
 
