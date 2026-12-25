@@ -19,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -445,6 +446,40 @@ func (w *world) left(s *v1alpha1.Session, runs ...int) {
 	}
 }
 
+// Go would write the size back as 1Gi and leave out readOnly, and the spec is immutable.
+func TestASessionAsWrittenByHandGoes(t *testing.T) {
+	w := newWorld(t)
+	w.create(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Session",
+		"metadata": map[string]any{"name": "s", "namespace": w.ns, "finalizers": []any{"any-agents.io/cleanup"}},
+		"spec": map[string]any{
+			"agentRef": "a",
+			"volumeClaimTemplates": []any{map[string]any{
+				"metadata": map[string]any{"name": "work"},
+				"spec": map[string]any{
+					"accessModes": []any{"ReadWriteOnce"},
+					"resources":   map[string]any{"requests": map[string]any{"storage": "1024Mi"}},
+				},
+			}},
+			"volumeMounts": []any{map[string]any{"name": "work", "mountPath": "/work", "readOnly": false}},
+		},
+	}})
+	w.status("s", v1alpha1.PhaseFinished, 1)
+	s := w.object("s")
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: w.meta("s.work"), Spec: s.Spec.VolumeClaimTemplates[0].Spec}
+	claim.Labels = map[string]string{render.LabelCreatedBy: "s"}
+	claim.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Session", Name: "s", UID: s.UID}}
+	w.create(claim)
+
+	must(t, w.cleanUp(w.cleanerOptions(), k8s, "s"))
+	if !w.gone("s") {
+		t.Error("the Session is there")
+	}
+	if err := w.get("s.work", claim); !apierrors.IsNotFound(err) && (err != nil || claim.DeletionTimestamp == nil) {
+		t.Errorf("the volume stays: %v", err)
+	}
+}
+
 // With the whole operator, whose hourly clean-up then erases the run that was kept.
 func TestExpiryKeepsRunsWithTimeLeft(t *testing.T) {
 	w := newWorld(t)
@@ -556,11 +591,11 @@ func TestExpirySurvivesACrash(t *testing.T) {
 	fail := func() error { return errInjected }
 	// update fails the writes of a Session that is being deleted, or of one that is not.
 	update := func(deleting bool) interceptor.Funcs {
-		return interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+		return interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
 			if _, ok := o.(*v1alpha1.Session); ok && o.GetDeletionTimestamp().IsZero() != deleting {
 				return errInjected
 			}
-			return c.Update(ctx, o, opts...)
+			return c.Patch(ctx, o, p, opts...)
 		}}
 	}
 	for _, c := range []struct {
