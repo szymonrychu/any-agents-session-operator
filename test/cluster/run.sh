@@ -33,6 +33,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/case-lock.sh"
 # shellcheck source=case-usage.sh
 . "$here/case-usage.sh"
+# shellcheck source=case-warm.sh
+. "$here/case-warm.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
@@ -47,6 +49,7 @@ cleanup() {
   end_pools aaso-test aaso-test-chat || failed=1
   cleanup_lock || failed=1
   cleanup_usage || failed=1
+  cleanup_warm || failed=1
   k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
   k delete agent/aaso-test agent/aaso-test-chat agentschat/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
     pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
@@ -397,6 +400,7 @@ run_case() {
 }
 
 setup || setup_failed 'see the lines above'
+[[ ${1:-} != warm ]] || cases=(warm) # by name only
 for c in "${cases[@]}"; do
   run_case "$c" >&2 &
 done
