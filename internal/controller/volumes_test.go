@@ -2,14 +2,17 @@ package controller_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -86,4 +89,53 @@ func TestVolumesOfAPool(t *testing.T) {
 	p.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{claimTemplate("work")}
 	must(t, k8s.Patch(context.Background(), p, before))
 	accepted(metav1.ConditionTrue, "")
+}
+
+// byHand is a Session in the words of its author: Go would write the size back as 1Gi and leave
+// out readOnly, and the spec is immutable.
+func byHand(ns string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Session",
+		"metadata": map[string]any{"name": "s", "namespace": ns},
+		"spec": map[string]any{
+			"agentRef": "a",
+			"volumeClaimTemplates": []any{map[string]any{
+				"metadata": map[string]any{"name": "work"},
+				"spec": map[string]any{
+					"accessModes": []any{"ReadWriteOnce"},
+					"resources":   map[string]any{"requests": map[string]any{"storage": "1024Mi"}},
+				},
+			}},
+			"volumeMounts": []any{map[string]any{"name": "work", "mountPath": "/work", "readOnly": false}},
+		},
+	}}
+}
+
+func TestASessionAsWrittenByHand(t *testing.T) {
+	w := newWorld(t)
+	w.create(byHand(w.ns))
+	w.slots.grant("s-1")
+	w.reconcile("s")
+	if got := w.session("s").Finalizers; !slices.Contains(got, controller.SlotFinalizer) {
+		t.Errorf("finalizers %v", got)
+	}
+	if got := w.jobs(); !slices.Equal(got, []string{"s-1"}) {
+		t.Fatalf("jobs %v", got)
+	}
+
+	// Holds the Session, so that it can be read after it lost the slot finalizer.
+	s := w.session("s")
+	before := client.MergeFrom(s.DeepCopy())
+	s.Finalizers = append(s.Finalizers, "test/hold")
+	must(t, k8s.Patch(context.Background(), s, before))
+	must(t, k8s.Delete(context.Background(), s))
+	w.reconcile("s")
+	job := &batchv1.Job{}
+	must(t, w.get("s-1", job))
+	job.Finalizers = nil // the garbage collector's part
+	must(t, k8s.Update(context.Background(), job))
+	w.reconcile("s")
+	if got := w.session("s").Finalizers; !slices.Equal(got, []string{"test/hold"}) {
+		t.Errorf("finalizers %v", got)
+	}
 }

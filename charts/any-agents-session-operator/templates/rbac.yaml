@@ -49,7 +49,7 @@ rules:
     verbs: [update]
   - apiGroups: [any-agents.io]
     resources: [sessions]
-    verbs: [create, delete, get, list, update, watch]
+    verbs: [create, delete, get, list, patch, watch]
   - apiGroups: [any-agents.io]
     resources: [agentschats]
     verbs: [get, list, watch]

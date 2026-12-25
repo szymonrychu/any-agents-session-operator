@@ -32,7 +32,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
 
-// +kubebuilder:rbac:groups=any-agents.io,resources=sessions,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=any-agents.io,resources=sessions,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=any-agents.io,resources=sessions/status,verbs=update
 // +kubebuilder:rbac:groups=any-agents.io,resources=sessions/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
@@ -173,12 +173,13 @@ func (r *SessionReconciler) reconcile(ctx context.Context, req ctrl.Request) (ct
 	if !s.DeletionTimestamp.IsZero() {
 		return r.deleted(ctx, s)
 	}
+	before := s.DeepCopy()
 	added := controllerutil.AddFinalizer(s, SlotFinalizer)
 	for _, f := range r.Finalizers {
 		added = controllerutil.AddFinalizer(s, f) || added
 	}
 	if added {
-		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Client.Update(ctx, s)
+		return ctrl.Result{RequeueAfter: time.Millisecond}, PatchSession(ctx, r.Client, s, before)
 	}
 	switch {
 	case s.Spec.Stop:
@@ -221,8 +222,15 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 	if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run)); err != nil {
 		return ctrl.Result{}, err
 	}
+	before := s.DeepCopy()
 	controllerutil.RemoveFinalizer(s, SlotFinalizer)
-	return ctrl.Result{}, r.Client.Update(ctx, s)
+	return ctrl.Result{}, PatchSession(ctx, r.Client, s, before)
+}
+
+// PatchSession writes what changed of s since before, unless it changed in the cluster too. An
+// update would write the whole spec back in other words, 1024Mi as 1Gi, and the spec is immutable.
+func PatchSession(ctx context.Context, c client.Client, s, before *v1alpha1.Session) error {
+	return c.Patch(ctx, s, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // teardown deletes the Job of the current run with its pod and saves what is left to save. It
