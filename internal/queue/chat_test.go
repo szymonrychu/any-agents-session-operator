@@ -125,6 +125,26 @@ func TestSendChat(t *testing.T) {
 	}
 }
 
+func TestSendChatWithAKey(t *testing.T) {
+	q, _ := newQueue(t)
+	send := func(text string) Stored {
+		t.Helper()
+		var out Stored
+		s := chatSend(text)
+		s.Pool, s.Key, s.Followup, s.Stored = "b", "matrix/room", "again: "+text, &out
+		if refs := must(q.SendChat(t.Context(), s))(t); !slices.Equal(refs, []SessionRef{out.Session}) {
+			t.Fatalf("got %v, stored %+v", refs, out)
+		}
+		return out
+	}
+
+	first, second := send("one"), send("two")
+	if first.Outcome != OutcomeStarted || first.Item.Prompt != chatSend("one").Prompt ||
+		second.Outcome != OutcomeSent || second.Session != first.Session || second.Message.Text != "again: two" {
+		t.Fatalf("first %+v, second %+v", first, second)
+	}
+}
+
 func TestSendChatAgainstTheEnd(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()

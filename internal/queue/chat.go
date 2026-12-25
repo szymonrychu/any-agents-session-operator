@@ -42,6 +42,10 @@ type ChatSend struct {
 	Pool    string    // instead of To: a new session there
 	// PoolGeneration is that of Pool, as Event.PoolGeneration.
 	PoolGeneration int64
+	// Key, Followup and Stored are for Pool: Key and Followup as those of Event, and Stored, if
+	// set, gets what became of the message.
+	Key, Followup string
+	Stored        *Stored
 }
 
 // ChatFilter: zero fields do not filter.
@@ -56,6 +60,7 @@ type ChatFilter struct {
 type Living struct {
 	Ref       SessionRef
 	UID, Pool string
+	Key       string
 	Working   bool // its last run has an open turn
 }
 
@@ -76,11 +81,14 @@ func (q *Postgres) SendChat(ctx context.Context, s ChatSend) ([]SessionRef, erro
 	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
 		if s.Pool != "" {
 			out, err := storeEvent(ctx, tx, Event{Pool: PoolRef{m.Namespace, s.Pool}, Prompt: s.Prompt, Trigger: t, Log: l,
-				PoolGeneration: s.PoolGeneration})
+				PoolGeneration: s.PoolGeneration, Key: s.Key, Followup: s.Followup})
 			if err != nil {
 				return err
 			}
 			sent = []SessionRef{out.Session}
+			if s.Stored != nil {
+				*s.Stored = out
+			}
 		} else {
 			for _, r := range to {
 				_, err := addMessage(ctx, tx, r.Ref, r.UID, "", s.Prompt, LaneRegular, t, l)
@@ -207,13 +215,13 @@ func (q *Postgres) receivers(ctx context.Context, messages []ChatMessage) error 
 // object too, by name.
 func (q *Postgres) Living(ctx context.Context, namespace string) ([]Living, error) {
 	rows, err := q.db.Query(ctx, `SELECT ns, name, uid, pool, coalesce((SELECT r.ended = '' AND r.open_since IS NOT NULL
-			FROM runs r WHERE r.session_uid = s.uid AND s.uid <> '' ORDER BY r.run DESC LIMIT 1), false)
+			FROM runs r WHERE r.session_uid = s.uid AND s.uid <> '' ORDER BY r.run DESC LIMIT 1), false), key
 		FROM sessions s WHERE ns = $1 AND ended_at IS NULL AND warm IS NULL ORDER BY name`, namespace)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (l Living, err error) {
-		err = r.Scan(&l.Ref.Namespace, &l.Ref.Name, &l.UID, &l.Pool, &l.Working)
+		err = r.Scan(&l.Ref.Namespace, &l.Ref.Name, &l.UID, &l.Pool, &l.Working, &l.Key)
 		return l, err
 	})
 }
