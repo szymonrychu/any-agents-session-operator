@@ -116,7 +116,7 @@ exception: the entry stays `started` with its `run`, as that run did happen, and
 run says how it was cut. Messages that still wait show `failed`, `session_ended`.
 
 Refusals are `{"error": "<code>"}`. Unknown body fields are 400: a sender cannot choose
-MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
+MCP servers, egress or volumes. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
 with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 

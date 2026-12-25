@@ -207,7 +207,10 @@ metadata: {name: aaso-test, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test
   maxSessions: ${#cases[@]}
-  mounts: [{name: work, mountPath: /workspace, template: {${storage}size: 1Gi}}]
+  volumeClaimTemplates:
+    - metadata: {name: work}
+      spec: {${storage}accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+  volumeMounts: [{name: work, mountPath: /workspace}]
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
