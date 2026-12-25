@@ -252,6 +252,9 @@ A pool with `maxUsageThreshold` starts no new Session once its login has used th
   image have no `windowTokens` and no sizes of compactions. A migration adds a column to
   `history` and one to `runs`; the version before runs beside it, but what it counts or records
   during the upgrade has no context.
+- `firstTokens` is the first context this version saw in a run. It is not the base load (system
+  prompt, tools, memory, first prompt) of a resumed run, which holds the old conversation, or of
+  a run alive during the upgrade.
 
 ## Upgrading from 0.14.0
 

@@ -156,7 +156,8 @@ func from[T any](entries []T, after string, key func(T) string) ([]T, error) {
 // contextHelp tells a model how to read the field context.
 const contextHelp = "context says how full the main agent and each subagent are, in tokens of input and cache " +
 	"of their latest message, without the answer. windowTokens is the model's window: a percentage is of that " +
-	"window, while Claude compacts earlier. growth (not in lists) estimates what the results of each tool added."
+	"window, while Claude compacts earlier. growth estimates what the results of each " +
+	"tool added; that of subagents is not in lists, and is left out of an answer whose context is too large."
 
 func (s *server) tools() {
 	a := s.api

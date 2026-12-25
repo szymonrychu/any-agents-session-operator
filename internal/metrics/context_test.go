@@ -90,7 +90,7 @@ func TestCompactionIsCountedAndGrowsNothing(t *testing.T) {
 	var s RunState
 	fold(&s, result("Read", "x"), used("", 100, 1))
 	got := fold(&s, events.Event{Type: events.SessionCompacted, PreTokens: 900, PostTokens: 30})
-	if m := s.Context.Main; m.Compactions != 1 || m.PeakTokens != 900 || m.Tokens != 30 {
+	if m := s.Context.Main; m.Compactions != 1 || m.PeakTokens != 900 || m.Tokens != 130 { // postTokens and the first context
 		t.Fatalf("main %+v", m)
 	}
 	if len(got) != 1 || got[0].Name != Compactions || got[0].Labels[1] != "main" {
@@ -99,5 +99,16 @@ func TestCompactionIsCountedAndGrowsNothing(t *testing.T) {
 	fold(&s, used("", 200, 1))
 	if s.Context.Main.Growth != nil {
 		t.Fatalf("growth %v", s.Context.Main.Growth)
+	}
+}
+
+func TestTheFirstTypeOfASubagentStays(t *testing.T) {
+	var s RunState
+	started := func(kind string) events.Event {
+		return events.Event{Type: events.SubagentStarted, AgentID: "x", AgentType: kind}
+	}
+	fold(&s, started(""), used("x", 10, 1), started("Explore"), started("other-1"), started(""))
+	if x := s.Context.Subagents[0]; x.Type != "Explore" {
+		t.Fatalf("type %q", x.Type)
 	}
 }

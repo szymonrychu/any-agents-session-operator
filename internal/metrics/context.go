@@ -146,7 +146,11 @@ func (s *RunState) started(e events.Event) {
 	if t == nil {
 		return
 	}
-	t.Type, t.ParentID = clip(e.AgentType), clip(e.ParentAgentID)
+	// The type is a label and comes from a file the agent can write: the first one stays.
+	if t.Type == "" {
+		t.Type = clip(e.AgentType)
+	}
+	t.ParentID = clip(e.ParentAgentID)
 	if s.Context == nil {
 		return
 	}
@@ -223,8 +227,10 @@ func (s *RunState) compacted(run Run, e events.Event) []Sample {
 	if a := s.entry(id); a != nil {
 		a.Compactions++
 		a.PeakTokens = max(a.PeakTokens, bounded(e.PreTokens))
+		// postTokens lack what every request holds (system prompt, tools, memory), which the
+		// first context stands in for: an estimate until the next message.
 		if n := bounded(e.PostTokens); n > 0 {
-			a.Tokens = n
+			a.Tokens = min(n+a.FirstTokens, a.PeakTokens)
 		}
 	}
 	return []Sample{{Name: Compactions, Labels: []string{run.Agent, kind}, Value: 1}}

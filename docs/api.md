@@ -83,8 +83,10 @@ The MCP tools `session_list`, `session_get`, `history_list` and `history_get` gi
   split between the tools that ran in between by the size of their results. At most 8 tools,
   the rest under `other`.
 - At most 50 subagents have an entry; the rest share the one with `id` `other`.
-- The lists leave `growth` of the subagents out, and so does any answer whose `context` would
-  pass 24 KiB.
+- The lists leave out the `growth` of the subagents only, not that of the main agent. An answer
+  whose `context` would pass 24 KiB leaves out the `growth` of the subagents too.
+- After a compaction `tokens` is an estimate until the next message: the size Claude gives for
+  the compacted conversation plus `firstTokens`, at most `peakTokens`.
 - The value lags by one message.
 
 ## Messages
