@@ -47,6 +47,14 @@ AgentAuth "claude" is used by Session "a" (Agent "planner"), Session "b" (Agent 
 After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, `AgentAuth`,
 `AgentMcpServer`, `AgentMcpServerToolOverride`, `AgentHttpEgress`, `AgentsChat` and `SessionPool`.
 
+- An update is refused in one case. An `AgentAuth` cannot switch `monitorUsage` off or change the
+  kind of its login while an enabled [usage limit](usage.md) of a pool relies on it. Pools count,
+  with or without Sessions:
+
+  ```
+  SessionPool "a", SessionPool "b" rely on it: maxUsageThreshold: monitorUsage of AgentAuth "claude" is off
+  ```
+
 - A Session is living while it may still run: also while it is queued, while its next try is due,
   or while it is to be continued after a crash. One that is being stopped or deleted counts until
   its pod is gone, not until its history is cleaned up.
@@ -54,7 +62,7 @@ After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, 
   Agent, its old Sessions lock the old Agent and not the new one.
 - The garbage collector is refused like everybody else: an object in use whose owner was deleted
   stays, and goes by itself once the Sessions ended.
-- Nothing is locked by configuration that only refers: an Agent and a pool without a Session can
+- Configuration that only refers locks no deletion: an Agent and a pool without a Session can
   lose anything.
 - Not guarded: `Webhook`, `Schedule` and `Session` themselves, Secrets, volumes, Services, and
   objects of other operators. A missing Secret shows on the Session when it starts.

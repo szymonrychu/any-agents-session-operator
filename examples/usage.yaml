@@ -1,0 +1,31 @@
+# A pool that starts no new Session once its subscription has used 90% of the week or 80% of five
+# hours. See docs/usage.md. The Claude token is in the Secret claude-login of the namespace.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata:
+  name: monitored
+spec:
+  monitorUsage: true
+  subscription:
+    secretKeyRef: {name: claude-login, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: monitored
+spec:
+  authRef: monitored
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata:
+  name: monitored
+spec:
+  agentRef: monitored
+  maxSessions: 2
+  maxUsageThreshold:
+    enabled: true
+    5h: 80
+    weekly: 90

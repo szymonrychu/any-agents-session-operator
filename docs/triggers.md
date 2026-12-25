@@ -295,6 +295,10 @@ A run is missed when the operator was down at its time (more than 1 minute late)
 Session is needed and the pool has no free slot. Every Session that waits in the pool takes one
 of the free slots, and an idle Session still holds its slot.
 
+A pool at its [usage limit](usage.md) starts no new Session. With `queueMissed: true` a run waits.
+Else runs are `no_slot` once what waits fills `maxSessions`. A run of a `reuse: true` Schedule
+still goes to its living Session.
+
 A run also waits while something the pool [needs](references.md#what-a-session-needs) is missing,
 and what waits takes the pool's slots.
 
