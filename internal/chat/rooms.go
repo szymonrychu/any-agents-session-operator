@@ -291,11 +291,13 @@ func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1a
 		return err
 	}
 	if req.Pool != "" {
-		if !slices.ContainsFunc(pools, func(p v1alpha1.SessionPool) bool {
+		i := slices.IndexFunc(pools, func(p v1alpha1.SessionPool) bool {
 			return p.Name == req.Pool && refTo(p.Spec.ChatRefs, req.Chat) >= 0
-		}) {
+		})
+		if i < 0 {
 			return errNoPool
 		}
+		send.PoolGeneration = pools[i].Generation
 		return nil
 	}
 	all, err := r.living(ctx, sender.Namespace, pools)

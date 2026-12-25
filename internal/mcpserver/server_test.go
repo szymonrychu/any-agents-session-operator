@@ -510,6 +510,23 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 	}
 }
 
+func TestWarmSessionsAreListed(t *testing.T) {
+	warm := object("team", "w")
+	warm.Status.Phase = v1alpha1.PhaseWarm
+	e := newEnv(t, interceptor.Funcs{}, warm)
+	e.queue.items = append(e.queue.items, queue.Item{
+		ID: uuid.New(), Kind: queue.KindWarm, State: queue.StateClaimed, Pool: queue.PoolRef{Namespace: "team", Name: "p"},
+		Session: queue.SessionRef{Namespace: "team", Name: "w"},
+	})
+	if got := e.all("session_list", "sessions", map[string]any{"phase": "Warm"}); len(got) != 1 || got[0]["name"] != "w" {
+		t.Errorf("session_list: %v", got)
+	}
+	got := e.object("queue_list", map[string]any{"namespace": "team", "pool": "p"})
+	if counts := got["counts"].(map[string]any); len(got["items"].([]any)) != 3 || counts["warm"] != 1.0 || counts["running"] != 1.0 {
+		t.Errorf("queue_list: %v", got)
+	}
+}
+
 // all reads a list to its end and returns the entries in order.
 func (e *env) all(tool, field string, args map[string]any) []map[string]any {
 	e.t.Helper()
