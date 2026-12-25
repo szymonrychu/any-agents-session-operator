@@ -199,6 +199,10 @@ networkPolicy:
   also in the middle of a path and in `json`; the filter sees the nulls.
 - A field asked of a text or a list, such as `.body.action.name` when `action` is a text, cannot be
   printed: the event is `failed`, `template`.
+- Begin a template with your own words. If it begins with text from the event, its sender can run
+  `/command` and `!command` in the session. Own words in front do not help against `@path`: Claude
+  Code adds that file to the conversation wherever the word stands. The operator does not check
+  templates.
 
 ### Reuse
 
@@ -295,6 +299,10 @@ A run is missed when the operator was down at its time (more than 1 minute late)
 Session is needed and the pool has no free slot. Every Session that waits in the pool takes one
 of the free slots, and an idle Session still holds its slot.
 
+A pool at its [usage limit](usage.md) starts no new Session. With `queueMissed: true` a run waits.
+Else runs are `no_slot` once what waits fills `maxSessions`. A run of a `reuse: true` Schedule
+still goes to its living Session.
+
 A run also waits while something the pool [needs](references.md#what-a-session-needs) is missing,
 and what waits takes the pool's slots.
 
@@ -314,8 +322,8 @@ the day they go back runs twice. With `30 2 * * *` in `Europe/Warsaw` there is n
 Webhooks and input from outside:
 
 - A path is not a login. Without `auth` anyone who knows the address starts Sessions.
-- Text from outside goes into the prompt as it is. Write the template with that in mind; if it
-  starts with the event's text, a `/command` in it runs.
+- Text from outside goes into the prompt as it is.
+  [Write the template](#login-filter-and-prompts) with that in mind.
 - With `reuse: true` all events of a Webhook share one conversation, unrelated pull requests too.
 - A sender that repeats a delivery starts it twice.
 - Agents that trigger each other over GitHub go on for ever, unless the filter leaves out their

@@ -49,7 +49,7 @@ rules:
     verbs: [update]
   - apiGroups: [any-agents.io]
     resources: [sessions]
-    verbs: [create, delete, get, list, update, watch]
+    verbs: [create, delete, get, list, patch, watch]
   - apiGroups: [any-agents.io]
     resources: [agentschats]
     verbs: [get, list, watch]
@@ -84,6 +84,10 @@ rules:
   - apiGroups: [any-agents.io]
     resources: [agentauths, agenthttpegresses, agentmcpservers, agentmcpservertooloverrides, agents]
     verbs: [get]
+  # GET /v1/usage lists the monitored logins.
+  - apiGroups: [any-agents.io]
+    resources: [agentauths]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

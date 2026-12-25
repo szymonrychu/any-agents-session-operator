@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -49,6 +50,8 @@ type Config struct {
 	SelfCommand []string
 	// ChatURL is where the chat tools send their calls, with a trailing slash; empty offers none.
 	ChatURL string
+	// Usage is what of the status line is reported, metrics.KindPercent or KindCost; empty nothing.
+	Usage string
 	// HookDir holds the hook files, <phase>-<NN>-<name>. HookTimeout bounds all start or resume
 	// hooks together; 0 no limit.
 	HookDir     string
@@ -91,6 +94,12 @@ func FromEnv(environ []string) (Config, error) {
 
 		StopMessage: vars["WRAPPER_STOP_MESSAGE"],
 		ChatURL:     vars["WRAPPER_CHAT_URL"],
+		Usage:       vars["WRAPPER_USAGE"],
+	}
+	switch cfg.Usage {
+	case "", metrics.KindPercent, metrics.KindCost:
+	default:
+		return Config{}, fmt.Errorf("WRAPPER_USAGE: %q, want %s or %s", cfg.Usage, metrics.KindPercent, metrics.KindCost)
 	}
 	if list := vars["WRAPPER_SELF_COMMAND"]; list != "" {
 		if err := json.Unmarshal([]byte(list), &cfg.SelfCommand); err != nil {

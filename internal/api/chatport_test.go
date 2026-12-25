@@ -30,7 +30,7 @@ func chatPort(t *testing.T) *harness {
 	check(t, h.kube.Create(t.Context(), &v1alpha1.AgentsChat{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "dev"}}))
 	for _, name := range []string{"s-a", "s-b"} {
 		s := h.session(name)
-		s.Spec.ChatRefs = []v1alpha1.ChatRef{{Name: "dev"}}
+		s.Spec.ChatRefs = []v1alpha1.ChatRef{{Name: "dev", AllowRoomMessages: true}}
 		check(t, h.kube.Update(t.Context(), s))
 		h.status(name, v1alpha1.PhaseRunning, 1, "")
 	}

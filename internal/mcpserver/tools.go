@@ -75,6 +75,18 @@ type chatMessageArgs struct {
 	ID        string `json:"id"`
 }
 
+type usageListArgs struct {
+	After string `json:"after,omitempty" jsonschema:"next of the page before"`
+}
+
+type tokenListArgs struct {
+	Since string `json:"since,omitempty" jsonschema:"first day, as 2026-01-31; default the 1st of this month"`
+	Until string `json:"until,omitempty" jsonschema:"last day, included; default today"`
+	Agent string `json:"agent,omitempty" jsonschema:"namespace/name"`
+	Model string `json:"model,omitempty"`
+	After string `json:"after,omitempty" jsonschema:"next of the page before"`
+}
+
 type triggerArgs struct {
 	ID string `json:"id"`
 }
@@ -243,6 +255,32 @@ func (s *server) tools() {
 				return nil, err
 			}
 			return chatMessage(v)
+		})
+	add(s, "usage_list", "What each monitored login (AgentAuth) has used: percentages of a subscription, or dollars of this month. While there is a next, pass it as after.", false, nil,
+		func(ctx context.Context, in usageListArgs) (any, error) {
+			out, err := a.Usage(ctx, api.Trusted)
+			if err != nil {
+				return nil, err
+			}
+			key := func(v api.UsageView) string { return v.Namespace + "/" + v.Auth }
+			all, err := from(out.Usage, in.After, key)
+			if err != nil {
+				return nil, err
+			}
+			return list("usage", each(all), key, "")
+		})
+	add(s, "usage_token_list", "List the tokens per day, Agent and model, oldest first, at most 92 days. While there is a next, pass it as after.", false, nil,
+		func(ctx context.Context, in tokenListArgs) (any, error) {
+			out, err := a.Tokens(ctx, api.Trusted, api.TokenQuery{Since: in.Since, Until: in.Until, Agent: in.Agent, Model: in.Model})
+			if err != nil {
+				return nil, err
+			}
+			key := func(v api.TokenView) string { return v.Day + " " + v.Agent + " " + v.Model }
+			all, err := from(out.Tokens, in.After, key)
+			if err != nil {
+				return nil, err
+			}
+			return list("tokens", each(all), key, "")
 		})
 	add(s, "message_send", "Send a message to a pool, which starts a Session, or to a Session: give pool or session. With a key the message to a pool goes to the living Session of that key, as followupText if given. priority, labels, key, followupText and trigger are for a pool only; lane is for a session only: next (default) or interrupt. An id is taken once: the same id again sends nothing.", true,
 		func(m api.MessageRequest) string { return m.Namespace + "/" + m.Pool + m.Session },

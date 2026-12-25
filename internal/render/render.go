@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -101,7 +102,7 @@ func Run(in Input) (Objects, error) {
 	if g := in.Agent.Spec.GVisor; g.Enabled && cmp.Or(g.Image, in.GVisorImage) == "" {
 		return out, fmt.Errorf("agent %s: gVisor.image: required, the operator has no default", in.Agent.Name)
 	}
-	if err := validateMounts(in); err != nil {
+	if err := CheckVolumes(in.Session.Spec.VolumeClaimTemplates, in.Session.Spec.VolumeMounts, in.Agent.Spec); err != nil {
 		return out, fmt.Errorf("session %s: %w", in.Session.Name, err)
 	}
 	if _, err := AgentLogin(in.Agent.Spec, in.Auth, in.Egresses); err != nil {
@@ -176,29 +177,22 @@ func (in Input) meta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: in.Session.Namespace, Labels: in.labels(), OwnerReferences: in.owner()}
 }
 
-// PVCName of a mount template. The dot keeps two sessions from sharing a name.
-func PVCName(session, mount string) string { return session + "." + mount }
+// PVCName of a volume claim template. The dot keeps two sessions from sharing a name.
+func PVCName(session, template string) string { return session + "." + template }
 
 func (in Input) pvcs() []*corev1.PersistentVolumeClaim {
 	var out []*corev1.PersistentVolumeClaim
-	for _, m := range in.Session.Spec.Mounts {
-		if m.Template == nil {
-			continue
-		}
-		modes := m.Template.AccessModes
-		if len(modes) == 0 {
-			modes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
-		}
+	for _, t := range in.Session.Spec.VolumeClaimTemplates {
+		// Copies: the Session comes from the cache.
+		labels := map[string]string{}
+		maps.Copy(labels, t.Metadata.Labels)
+		labels[LabelCreatedBy] = in.Session.Name
 		out = append(out, &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: PVCName(in.Session.Name, m.Name), Namespace: in.Session.Namespace,
-				Labels: map[string]string{LabelCreatedBy: in.Session.Name}, OwnerReferences: in.owner(),
+				Name: PVCName(in.Session.Name, t.Metadata.Name), Namespace: in.Session.Namespace,
+				Labels: labels, Annotations: maps.Clone(t.Metadata.Annotations), OwnerReferences: in.owner(),
 			},
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes:      modes,
-				StorageClassName: m.Template.StorageClassName,
-				Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: m.Template.Size}},
-			},
+			Spec: *t.Spec.DeepCopy(),
 		})
 	}
 	return out

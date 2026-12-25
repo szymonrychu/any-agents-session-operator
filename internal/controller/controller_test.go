@@ -574,6 +574,16 @@ func TestSessionSpecIsImmutableExceptStop(t *testing.T) {
 		t.Errorf("prompt changed: %v", err)
 	}
 	s = w.session("s")
+	s.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{claimTemplate("work")}
+	if err := k8s.Update(context.Background(), s); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "volumeClaimTemplates is immutable") {
+		t.Errorf("volumeClaimTemplates changed: %v", err)
+	}
+	s = w.session("s")
+	s.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "work", MountPath: "/work"}}
+	if err := k8s.Update(context.Background(), s); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "volumeMounts is immutable") {
+		t.Errorf("volumeMounts changed: %v", err)
+	}
+	s = w.session("s")
 	s.Spec.Stop = true
 	must(t, k8s.Update(context.Background(), s))
 }

@@ -78,23 +78,27 @@ func as(t *testing.T, user string) client.Client {
 	return out
 }
 
-func TestTheLock(t *testing.T) {
+// lock runs the admission webhook for the namespace of w, as the chart configures it.
+func lock(t *testing.T, w *world) *httptest.Server {
+	t.Helper()
 	ctx := context.Background()
-	w := newWorld(t) // Agent "a" and AgentAuth "auth" are there already.
-	chart := admissionChart(t, w.ns)
-
 	server := httptest.NewTLSServer((&api.Server{Reader: k8s}).AdmissionHandler())
-	defer server.Close()
-	config := admissionConfig(t, chart)
+	t.Cleanup(server.Close)
+	config := admissionConfig(t, admissionChart(t, w.ns))
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	for i := range config.Webhooks {
 		config.Webhooks[i].ClientConfig = admissionregistrationv1.WebhookClientConfig{URL: &server.URL, CABundle: ca}
 	}
 	must(t, k8s.Create(ctx, &config))
-	t.Cleanup(func() {
-		must(t, k8s.Delete(ctx, &config))
-		must(t, k8s.DeleteAllOf(ctx, &v1alpha1.Session{}, client.InNamespace(w.ns)))
-	})
+	t.Cleanup(func() { must(t, k8s.Delete(ctx, &config)) })
+	return server
+}
+
+func TestTheLock(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t) // Agent "a" and AgentAuth "auth" are there already.
+	server := lock(t, w)
+	t.Cleanup(func() { must(t, k8s.DeleteAllOf(ctx, &v1alpha1.Session{}, client.InNamespace(w.ns))) })
 
 	session := func(name string, spec v1alpha1.SessionSpec) *v1alpha1.Session {
 		return &v1alpha1.Session{ObjectMeta: w.meta(name), Spec: spec}
@@ -180,6 +184,54 @@ func TestTheLock(t *testing.T) {
 	}
 	must(t, as(t, "system:serviceaccount:kube-system:namespace-controller").Delete(ctx, a))
 	must(t, controller.Create(ctx, session("own", v1alpha1.SessionSpec{AgentRef: "a"})))
+}
+
+func TestMonitoringInUse(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	lock(t, w)
+	login := &v1alpha1.AgentAuth{ObjectMeta: w.meta("login"), Spec: v1alpha1.AgentAuthSpec{
+		MonitorUsage: true,
+		Subscription: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}}}
+	w.create(login)
+	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("watched"), Spec: v1alpha1.AgentSpec{AuthRef: "login", Harness: v1alpha1.Harness{Image: "img:1"}}})
+	weekly := int32(80)
+	pools := []*v1alpha1.SessionPool{}
+	for _, name := range []string{"a", "b"} {
+		pool := &v1alpha1.SessionPool{ObjectMeta: w.meta(name), Spec: v1alpha1.SessionPoolSpec{
+			AgentRef: "watched", MaxSessions: 1,
+			MaxUsageThreshold: &v1alpha1.UsageThreshold{Enabled: true, Weekly: &weekly}}}
+		w.create(pool)
+		pools = append(pools, pool)
+	}
+	change := func(edit func(*v1alpha1.AgentAuth), options ...client.UpdateOption) error {
+		a := &v1alpha1.AgentAuth{}
+		must(t, w.get("login", a))
+		edit(a)
+		return k8s.Update(ctx, a, options...)
+	}
+	off := func(a *v1alpha1.AgentAuth) { a.Spec.MonitorUsage = false }
+
+	const want = `SessionPool "a", SessionPool "b" rely on it: maxUsageThreshold: monitorUsage of AgentAuth "login" is off`
+	// The API server takes a moment to use a new configuration.
+	eventually(t, "the webhook", func() bool { return apierrors.IsForbidden(change(off, client.DryRunAll)) })
+	if err := change(off); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want) {
+		t.Errorf("monitoring off: %v", err)
+	}
+	err := change(func(a *v1alpha1.AgentAuth) { a.Spec.APIKey, a.Spec.Subscription = a.Spec.Subscription, nil })
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "is an API key") {
+		t.Errorf("another kind: %v", err)
+	}
+	must(t, change(func(a *v1alpha1.AgentAuth) {
+		a.Labels = map[string]string{"team": "x"}
+		a.Spec.Subscription.SecretKeyRef.Name = "other"
+	}))
+	for _, pool := range pools {
+		must(t, w.get(pool.Name, pool))
+		pool.Spec.MaxUsageThreshold.Enabled = false
+		must(t, k8s.Update(ctx, pool))
+	}
+	must(t, change(off))
 }
 
 func TestTheAdmissionCertificate(t *testing.T) {

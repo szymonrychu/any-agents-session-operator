@@ -247,7 +247,8 @@ func (c *chunk) add(ctx context.Context, kind events.Type, e archive.Event) bool
 // could write such events without end. Its seq is then missing, a gap to whoever reads.
 func (c *chunk) drops(kind string) bool {
 	return c.total >= maxRunBytes && (strings.HasPrefix(kind, "agent.") ||
-		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent."))
+		strings.HasPrefix(kind, "user.") || strings.HasPrefix(kind, "subagent.") ||
+		strings.HasPrefix(kind, "usage."))
 }
 
 // drop counts an event that is left out of the archive.
@@ -256,7 +257,8 @@ func (c *chunk) drop(seq int64, kind events.Type, data json.RawMessage) {
 	defer c.mu.Unlock()
 	n := len(c.tally.samples)
 	c.tally.fold(seq, kind, data)
-	if len(c.tally.samples) > n {
+	// Windows are kept in the state, not as samples.
+	if len(c.tally.samples) > n || kind == events.UsageReported {
 		c.tally.dropped = true
 		c.retry()
 	}
@@ -718,8 +720,8 @@ func (f *follower) condition(ctx context.Context, ref controller.SessionRef, cha
 }
 
 // Recover settles the messages that went to a run which ended: those the saved transcript
-// holds are delivered, and of a run that died the rest is made pending again. A slash command
-// leaves no trace and stays as it is, and what was typed before a /clear is not looked for.
+// holds are delivered, and of a run that died the rest is made pending again. A slash or shell
+// command leaves no trace and stays as it is, and what was typed before a /clear is not looked for.
 func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died bool) (bool, error) {
 	messages, err := f.Queue.Messages(ctx, queueRef(ref))
 	if err != nil {
@@ -730,9 +732,9 @@ func (f *follower) Recover(ctx context.Context, ref controller.SessionRef, died 
 		if m.Reason != "" || m.SentRun != ref.Run || m.State == queue.MessageUnconfirmed {
 			continue
 		}
-		if name, _, ok := session.SlashCommand(m.Text); !ok {
+		if !session.Command(m.Text) {
 			typed = append(typed, m)
-		} else if strings.TrimPrefix(name, "/") == "clear" {
+		} else if name, _, _ := session.SlashCommand(m.Text); strings.TrimPrefix(name, "/") == "clear" {
 			typed = nil
 		}
 	}

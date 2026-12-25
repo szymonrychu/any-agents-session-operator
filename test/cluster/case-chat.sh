@@ -74,7 +74,7 @@ metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test-chat
   maxSessions: 3
-  chatRefs: [{name: aaso-test, allowNewSessions: true}]
+  chatRefs: [{name: aaso-test, allowNewSessions: true, allowRoomMessages: true}]
 YAML
     k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
     k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return

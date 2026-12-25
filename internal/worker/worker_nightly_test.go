@@ -54,7 +54,7 @@ func TestCleanupDeletesOnlyWhatTheSessionMade(t *testing.T) {
 	w.create(&v1alpha1.Agent{ObjectMeta: w.meta("stays"), Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"}}})
 	short := w.pool("short", 1, func(p *v1alpha1.SessionPool) {
 		p.Spec.HistoryHours = ptr.To[int32](0) // with history the events of a run outlive it
-		p.Spec.Mounts = []v1alpha1.Mount{{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{Size: resource.MustParse("1Gi")}}}
+		w.volume(p)
 	})
 	long := w.pool("long", 1, func(p *v1alpha1.SessionPool) { p.Spec.AgentRef = "stays" })
 	kept, gone := w.enqueue(long, "kept"), w.enqueue(short, "gone")

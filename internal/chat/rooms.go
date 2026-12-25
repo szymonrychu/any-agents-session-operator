@@ -283,6 +283,8 @@ func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1a
 		return Error{"own_session", "this is your own session"}
 	case req.Pool != "" && !ref.AllowNewSessions:
 		return Error{"new_sessions_not_allowed", "your session may not start sessions in this chat"}
+	case req.Room && !ref.AllowRoomMessages:
+		return Error{"room_messages_not_allowed", "your session may not message the whole chat"}
 	}
 	pools, err := r.pools(ctx, sender.Namespace)
 	if err != nil {
@@ -322,29 +324,41 @@ var unfit = map[string]string{
 	"blocked_command": "the prompt of this chat would be a blocked command",
 }
 
-// fill is the text the receivers get: the start prompt for a new session, else the followup one.
+// fill is the text the receivers get: a command the room allows as it came, to a living session,
+// else the start prompt for a new session or the followup one.
 func fill(spec v1alpha1.AgentsChatSpec, sender *v1alpha1.Session, req SendRequest, id uuid.UUID) (string, error) {
-	var text, reason string
-	prompts, err := Compile(spec)
-	if err != nil {
+	var text, own, reason string
+	if req.Pool == "" {
+		text = rawCommand(spec, req.Text)
+	}
+	if text != "" {
+		reason = prompt.Unfit(text, nil)
+	} else if prompts, err := Compile(spec); err != nil {
 		reason = "template"
 	} else {
 		t := prompts.Followup
 		if req.Pool != "" {
 			t = prompts.Start
 		}
-		text, err = prompt.Fill(t, map[string]any{
-			"chat": req.Chat, "id": id.String(), "text": req.Text, "toRoom": req.Room,
-			"from": map[string]any{
-				"session": sender.Name, "pool": string(sender.Spec.PoolRef), "agent": string(sender.Spec.AgentRef),
-			},
-		})
+		render := func(words string) (string, error) {
+			return prompt.Fill(t, map[string]any{
+				"chat": req.Chat, "id": id.String(), "text": words, "toRoom": req.Room,
+				"from": map[string]any{
+					"session": sender.Name, "pool": string(sender.Spec.PoolRef), "agent": string(sender.Spec.AgentRef),
+				},
+			})
+		}
+		text, err = render(req.Text)
 		reason = prompt.Unfit(text, err)
+		// A stand-in no sender can guess. A template that cannot take it has nothing of its own.
+		if own, err = render("x" + uuid.NewString()); err != nil {
+			own = ""
+		}
 	}
 	if reason != "" {
 		return "", Error{reason, unfit[reason]}
 	}
-	return text, nil
+	return text, forbidden(spec, text, own)
 }
 
 // History is a page of the messages of the room, the newest first, and whether there are more.

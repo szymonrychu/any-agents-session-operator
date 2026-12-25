@@ -143,7 +143,7 @@ func (s *Session) sourceLocked(ev transcript.Event) string {
 		return fromStop
 	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, events.SelfMessageID) }) || s.selfRecordLocked(ev.Text):
 		return SourceSelf
-	case len(ids) > 0 || strings.HasPrefix(ev.Text, "<command-"):
+	case len(ids) > 0 || strings.HasPrefix(ev.Text, "<command-") || strings.HasPrefix(ev.Text, "<bash-input>"):
 		return fromUser
 	}
 	return fromSystem

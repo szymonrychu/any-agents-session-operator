@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"iter"
 	"net/http"
 	"slices"
 	"strings"
@@ -256,4 +257,35 @@ func TestStreamsAreLimitedPerPool(t *testing.T) {
 	// and so does the end of the Session.
 	check(t, h.kube.Delete(t.Context(), h.session("s-a")))
 	freed(adminToken, "s-b")
+}
+
+// slowArchive takes long to say that it holds no more.
+type slowArchive struct {
+	archive.Archive
+	wait time.Duration
+}
+
+func (a slowArchive) Events(ctx context.Context, key archive.SessionKey, after archive.Cursor) iter.Seq2[archive.Event, error] {
+	return func(yield func(archive.Event, error) bool) {
+		a.Archive.Events(ctx, key, after)(yield)
+		time.Sleep(a.wait)
+	}
+}
+
+// The end of the response has its own time, not what is left of the last event's.
+func TestStreamEndsCleanlyLongAfterItsLastEvent(t *testing.T) {
+	h := newHarness(t)
+	h.archive.add(keyA, 1, 1, 2)
+	h.server.Archive = slowArchive{h.archive, 600 * time.Millisecond}
+	h.server.WriteWait, h.server.Heartbeat = 300*time.Millisecond, time.Hour
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url+eventsURL+"&follow=false", nil)
+	check(t, err)
+	req.Header.Set("Authorization", "Bearer pool-a")
+	res, err := http.DefaultClient.Do(req)
+	check(t, err)
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || !strings.Contains(string(body), "id: 1.2\n") {
+		t.Fatalf("%v: %q", err, body)
+	}
 }

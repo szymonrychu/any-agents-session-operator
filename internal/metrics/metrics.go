@@ -24,6 +24,9 @@ const (
 	TurnDuration    = "aaso_turn_duration_seconds"     // histogram: agent
 	Tokens          = "aaso_tokens_total"              // agent, model, type
 	ToolCalls       = "aaso_tool_calls_total"          // agent, tool, result
+	UsagePercent    = "aaso_usage_percent"             // auth, window
+	UsageReset      = "aaso_usage_reset_timestamp_seconds"
+	Cost            = "aaso_cost_usd_total" // auth, agent
 )
 
 // Other stands for every name outside the set of a label.
@@ -47,6 +50,7 @@ type Run struct {
 	UID                             string
 	Run                             int32
 	Namespace, Session, Pool, Agent string
+	Login                           *Login // nil: the usage of the run is not counted
 }
 
 // RunState is what the events of a run said so far.
@@ -58,6 +62,7 @@ type RunState struct {
 	Closing   bool
 	OpenSince time.Time // zero unless a turn runs
 	ExitCode  *int
+	Windows   map[string]Window // the windows the run reported, by name
 }
 
 // Sample adds Value to one series. A histogram is kept as the series name_bucket (the last label
@@ -105,6 +110,8 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		s.ExitCode, s.OpenSince = e.ExitCode, time.Time{}
 	case events.AgentUsage:
 		out = tokens(run, models, e)
+	case events.UsageReported:
+		out = s.usage(run, e)
 	case events.AgentToolResult:
 		result := "ok"
 		if e.IsError {

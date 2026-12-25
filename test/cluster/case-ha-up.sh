@@ -37,7 +37,10 @@ metadata: {name: $1, labels: {aaso-test: "true", aaso-test-case: $case}}
 spec:
   agentRef: $1
   maxSessions: $2
-  mounts: [{name: work, mountPath: /workspace, template: {${storage}size: 100Mi}}]
+  volumeClaimTemplates:
+    - metadata: {name: work}
+      spec: {${storage}accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Mi}}}
+  volumeMounts: [{name: work, mountPath: /workspace}]
 YAML
   }
 

@@ -84,15 +84,17 @@ func (c *cleaner) unmark(ctx context.Context, s *v1alpha1.Session) error {
 	if _, noted := s.Annotations[expiredNote]; !noted {
 		return nil
 	}
+	before := s.DeepCopy()
 	delete(s.Annotations, expiredNote)
-	return client.IgnoreNotFound(c.client.Update(ctx, s))
+	return client.IgnoreNotFound(controller.PatchSession(ctx, c.client, s, before))
 }
 
 // expire notes on s that the operator deletes it, then does, unless s changed in between.
 func (c *cleaner) expire(ctx context.Context, s *v1alpha1.Session) error {
 	if run := strconv.Itoa(int(s.Status.Run)); s.Annotations[expiredNote] != run {
+		before := s.DeepCopy()
 		metav1.SetMetaDataAnnotation(&s.ObjectMeta, expiredNote, run)
-		if err := c.client.Update(ctx, s); err != nil {
+		if err := controller.PatchSession(ctx, c.client, s, before); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 	}
@@ -158,8 +160,9 @@ func (c *cleaner) remove(ctx context.Context, s *v1alpha1.Session) (ctrl.Result,
 	if err := c.Queue.Forget(ctx, ref); err != nil {
 		return out, err
 	}
+	before := s.DeepCopy()
 	controllerutil.RemoveFinalizer(s, cleanupFinalizer)
-	if err := c.client.Update(ctx, s); err != nil {
+	if err := controller.PatchSession(ctx, c.client, s, before); err != nil {
 		return out, err
 	}
 	slog.Info("session ended", line...)

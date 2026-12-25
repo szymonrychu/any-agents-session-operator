@@ -126,7 +126,7 @@ func newHarness(t *testing.T, scenarioJSON string, mutate ...func(*Config)) *har
 		t.Fatal(err)
 	}
 	settingsPath := filepath.Join(dir, "settings.json")
-	if err := settings.Write(settingsPath, srv); err != nil {
+	if err := settings.Write(settingsPath, srv, false); err != nil {
 		t.Fatal(err)
 	}
 	h.cfg = Config{

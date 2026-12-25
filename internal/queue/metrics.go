@@ -64,7 +64,14 @@ func (q *Postgres) CountEvents(ctx context.Context, run metrics.Run, upTo int64,
 		if err := q.limitModels(ctx, tx, run.Agent, fresh); err != nil {
 			return err
 		}
+		// Always counters, days, windows: two runs must not take their rows in opposite order.
 		if err := addCounters(ctx, tx, fresh); err != nil {
+			return err
+		}
+		if err := addDays(ctx, tx, fresh); err != nil {
+			return err
+		}
+		if err := setWindows(ctx, tx, run, s.Windows); err != nil {
 			return err
 		}
 		var since *time.Time
@@ -109,9 +116,15 @@ func (q *Postgres) limitModels(ctx context.Context, tx pgx.Tx, agent string, sam
 	return nil
 }
 
-// addCounters adds the samples, one row per series in one order for all writers, so that two of
-// them cannot deadlock.
+// addCounters adds the samples to the totals.
 func addCounters(ctx context.Context, tx pgx.Tx, samples []metrics.Sample) error {
+	return addSeries(ctx, tx, samples, `INSERT INTO counters (name, labels, value) VALUES ($1, $2, $3)
+		ON CONFLICT (name, labels) DO UPDATE SET value = counters.value + excluded.value`)
+}
+
+// addSeries runs the statement with name, labels and value once per series, in one order for all
+// writers, so that two of them cannot deadlock.
+func addSeries(ctx context.Context, tx pgx.Tx, samples []metrics.Sample, statement string) error {
 	order := func(a, b metrics.Sample) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), slices.Compare(a.Labels, b.Labels))
 	}
@@ -122,8 +135,7 @@ func addCounters(ctx context.Context, tx pgx.Tx, samples []metrics.Sample) error
 		for ; i < len(sorted) && order(sorted[i], x) == 0; i++ {
 			value += sorted[i].Value
 		}
-		batch.Queue(`INSERT INTO counters (name, labels, value) VALUES ($1, $2, $3)
-			ON CONFLICT (name, labels) DO UPDATE SET value = counters.value + excluded.value`, x.Name, x.Labels, value)
+		batch.Queue(statement, x.Name, x.Labels, value)
 	}
 	return tx.SendBatch(ctx, batch).Close()
 }

@@ -110,6 +110,9 @@ func AgentLogin(spec v1alpha1.AgentSpec, a *v1alpha1.AgentAuth, egresses []*v1al
 	if err := refuseModelSettings(spec, a); err != nil {
 		return nil, err
 	}
+	if err := refuseStatusLine(spec, a); err != nil {
+		return nil, err
+	}
 	out := &v1alpha1.AgentLogin{Host: r.host, Port: r.port, Paths: r.paths}
 	if r.inject != nil {
 		out.Header = r.inject.Name
@@ -152,12 +155,12 @@ func refuseLoginSettings(doc map[string]any) error {
 // refuseModelSettings rejects the settings that would replace the own models of an endpoint.
 func refuseModelSettings(spec v1alpha1.AgentSpec, a *v1alpha1.AgentAuth) error {
 	e := a.Spec.Endpoint
-	if e == nil || e.Models == nil || spec.ClaudeSettings == nil || len(spec.ClaudeSettings.Raw) == 0 {
+	if e == nil || e.Models == nil {
 		return nil
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(spec.ClaudeSettings.Raw, &doc); err != nil {
-		return errors.New("claudeSettings: must be an object")
+	doc, err := claudeSettings(spec)
+	if err != nil {
+		return err
 	}
 	keys := []string{"modelOverrides", "availableModels", "deniedModels"}
 	if e.Models.Default != "" {
@@ -169,4 +172,32 @@ func refuseModelSettings(spec v1alpha1.AgentSpec, a *v1alpha1.AgentAuth) error {
 		}
 	}
 	return nil
+}
+
+// refuseStatusLine rejects an own status line while the login is monitored: the wrapper's one
+// would lose against it, and the figures would silently stop.
+func refuseStatusLine(spec v1alpha1.AgentSpec, a *v1alpha1.AgentAuth) error {
+	if UsageLogin(a) == nil {
+		return nil
+	}
+	doc, err := claudeSettings(spec)
+	if err != nil {
+		return err
+	}
+	if _, ok := doc["statusLine"]; ok {
+		return fmt.Errorf("claudeSettings.statusLine: agentauth %s monitors the usage with it", a.Name)
+	}
+	return nil
+}
+
+// claudeSettings reads the own settings of an Agent; without any it is empty.
+func claudeSettings(spec v1alpha1.AgentSpec) (map[string]any, error) {
+	var doc map[string]any
+	if spec.ClaudeSettings == nil || len(spec.ClaudeSettings.Raw) == 0 {
+		return doc, nil
+	}
+	if err := json.Unmarshal(spec.ClaudeSettings.Raw, &doc); err != nil {
+		return nil, errors.New("claudeSettings: must be an object")
+	}
+	return doc, nil
 }

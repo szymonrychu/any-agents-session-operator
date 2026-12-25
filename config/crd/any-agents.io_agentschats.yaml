@@ -37,6 +37,15 @@ spec:
             type: object
           spec:
             properties:
+              enableAtCommands:
+                default: false
+                type: boolean
+              enableExclCommands:
+                default: false
+                type: boolean
+              enableSlashCommands:
+                default: false
+                type: boolean
               followupPrompt:
                 maxLength: 262144
                 type: string
