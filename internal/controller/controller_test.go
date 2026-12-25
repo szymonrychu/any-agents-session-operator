@@ -69,6 +69,11 @@ type slots struct {
 	mu       sync.Mutex
 	assigned map[string]bool
 	released []string
+	// warm names the Sessions made for a pool, taken holds the prompt of the event that took
+	// one, unused why one ended without one.
+	warm   map[string]bool
+	taken  map[string]string
+	unused map[string]string
 }
 
 func key(r controller.SessionRef) string { return r.Name + "-" + strconv.Itoa(int(r.Run)) }
@@ -106,10 +111,26 @@ func (s *slots) End(context.Context, controller.SessionRef, string) error { retu
 
 func (s *slots) Cancel(context.Context, controller.SessionRef) error { return nil }
 
-func (s *slots) Event(context.Context, *v1alpha1.Session) (bool, error) { return false, nil }
+func (s *slots) Event(_ context.Context, session *v1alpha1.Session) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prompt, taken := s.taken[session.Name]
+	if taken && session.Spec.Prompt == "" {
+		session.Spec.Prompt, session.Spec.Labels, session.Spec.Priority = prompt, map[string]v1alpha1.LabelValue{"from": "event"}, 1
+	}
+	return s.warm[session.Name] && !taken, nil
+}
 
-func (s *slots) Unused(context.Context, controller.SessionRef, string) (bool, error) {
-	return false, nil
+func (s *slots) Unused(_ context.Context, r controller.SessionRef, reason string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, taken := s.taken[r.Name]; taken || !s.warm[r.Name] {
+		return false, nil
+	}
+	if s.unused[r.Name] == "" {
+		s.unused[r.Name] = reason
+	}
+	return true, nil
 }
 
 func (s *slots) Continue(context.Context, *v1alpha1.Session, controller.SessionRef, int32, string, bool) error {
@@ -133,9 +154,16 @@ type pod struct {
 	id    string
 	// lose takes the next start and loses the answer.
 	lose bool
+	// deaf answers no probe.
+	deaf bool
 }
 
-func (p *pod) Ready(context.Context, wrapperclient.Target) error { return nil }
+func (p *pod) Ready(context.Context, wrapperclient.Target) error {
+	if p.deaf {
+		return errors.New("connection refused")
+	}
+	return nil
+}
 
 func (p *pod) State(context.Context, wrapperclient.Target) (wrapperclient.State, error) {
 	if p.state == "" {

@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
@@ -933,5 +934,36 @@ func TestARunWithARoom(t *testing.T) {
 	in.Chat = chat
 	if all := whole(t, mustRender(t, in)); strings.Contains(all, "aaso-chat") || strings.Contains(all, "WRAPPER_CHAT_URL") {
 		t.Error(all)
+	}
+}
+
+func TestRevision(t *testing.T) {
+	input := func() render.Input {
+		in := goldenInput()
+		in.Egresses = append(in.Egresses, egress(v1alpha1.EgressRule{Host: "db.sessions.svc", Port: 5432}))
+		in.Services = map[string]render.Service{"db.sessions.svc:5432": {Namespace: "sessions", Selector: map[string]string{"app": "db"}, TargetPort: intstr.FromInt32(5432)}}
+		return in
+	}
+	first, second := mustRender(t, input()), mustRender(t, input())
+	if first.CASecret.Data["ca.crt"] == nil || first.CACert.Data["ca.crt"] == second.CACert.Data["ca.crt"] {
+		t.Fatal("the CA of two runs has to differ for this test to say anything")
+	}
+	if first.Revision() != second.Revision() {
+		t.Error("the same input gives two revisions")
+	}
+	for what, change := range map[string]func(in *render.Input){
+		"image":  func(in *render.Input) { in.Agent.Spec.Harness.Image = "img:2" },
+		"hook":   func(in *render.Input) { in.Agent.Spec.StartHooks[0].Shell = "git clone y" },
+		"secret": func(in *render.Input) { in.Auth.Spec.Subscription.SecretKeyRef.Name = "other" },
+		"host":   func(in *render.Input) { in.Egresses[0].Spec.Rules[0].Host = "gitlab.com" },
+		"targetPort": func(in *render.Input) {
+			in.Services["db.sessions.svc:5432"] = render.Service{Namespace: "sessions", Selector: map[string]string{"app": "db"}, TargetPort: intstr.FromInt32(6432)}
+		},
+	} {
+		in := input()
+		change(&in)
+		if mustRender(t, in).Revision() == first.Revision() {
+			t.Errorf("another %s, the same revision", what)
+		}
 	}
 }
