@@ -5,33 +5,25 @@ import (
 	"encoding/hex"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// VolumeTemplate is a PVC the operator creates for one Session.
-type VolumeTemplate struct {
-	StorageClassName *string           `json:"storageClassName,omitempty"`
-	Size             resource.Quantity `json:"size"`
-	// +kubebuilder:validation:MaxItems=4
-	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+// VolumeClaimTemplate is a PersistentVolumeClaim the operator makes for one Session.
+// +kubebuilder:validation:XValidation:rule="has(self.spec.accessModes) && size(self.spec.accessModes) > 0",message="spec.accessModes is required"
+// +kubebuilder:validation:XValidation:rule="has(self.spec.resources) && has(self.spec.resources.requests) && 'storage' in self.spec.resources.requests",message="spec.resources.requests.storage is required"
+type VolumeClaimTemplate struct {
+	Metadata VolumeClaimMetadata              `json:"metadata"`
+	Spec     corev1.PersistentVolumeClaimSpec `json:"spec"`
 }
 
-// Mount is a volume of the agent container.
-// +kubebuilder:validation:XValidation:rule="has(self.existingClaim) != has(self.template)",message="set exactly one of existingClaim and template"
-type Mount struct {
-	// +kubebuilder:validation:MaxLength=40
+// VolumeClaimMetadata is what a VolumeClaimTemplate says about its claim.
+type VolumeClaimMetadata struct {
+	// Name is the name of the volume in the pod.
+	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-	Name string `json:"name"`
-	// +kubebuilder:validation:MaxLength=1024
-	// +kubebuilder:validation:Pattern=`^/`
-	MountPath string `json:"mountPath"`
-	// +kubebuilder:validation:MaxLength=1024
-	SubPath  string `json:"subPath,omitempty"`
-	ReadOnly bool   `json:"readOnly,omitempty"`
-	// +kubebuilder:validation:MaxLength=253
-	ExistingClaim string          `json:"existingClaim,omitempty"`
-	Template      *VolumeTemplate `json:"template,omitempty"`
+	Name        string            `json:"name"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // ObjectName is the name of another object of the namespace.
@@ -42,7 +34,8 @@ type ObjectName string
 // SessionSpec is immutable except stop and description.
 // +kubebuilder:validation:XValidation:rule="self.agentRef == oldSelf.agentRef",message="agentRef is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts) || self.mounts == oldSelf.mounts)",message="mounts is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.volumeClaimTemplates) == has(oldSelf.volumeClaimTemplates) && (!has(self.volumeClaimTemplates) || self.volumeClaimTemplates == oldSelf.volumeClaimTemplates)",message="volumeClaimTemplates is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.volumeMounts) == has(oldSelf.volumeMounts) && (!has(self.volumeMounts) || self.volumeMounts == oldSelf.volumeMounts)",message="volumeMounts is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.priority) == has(oldSelf.priority) && (!has(self.priority) || self.priority == oldSelf.priority)",message="priority is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef) || self.poolRef == oldSelf.poolRef)",message="poolRef is immutable"
@@ -51,11 +44,13 @@ type SessionSpec struct {
 	AgentRef ObjectName `json:"agentRef"`
 	// +kubebuilder:validation:MaxLength=262144
 	Prompt string `json:"prompt,omitempty"`
+	// VolumeClaimTemplates are the volumes of this Session alone.
 	// +kubebuilder:validation:MaxItems=16
-	// +listType=map
-	// +listMapKey=name
-	Mounts   []Mount `json:"mounts,omitempty"`
-	Priority int32   `json:"priority,omitempty"`
+	VolumeClaimTemplates []VolumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
+	// VolumeMounts are where the agent container has them.
+	// +kubebuilder:validation:MaxItems=16
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
+	Priority     int32                `json:"priority,omitempty"`
 	// +kubebuilder:validation:MaxProperties=64
 	Labels  map[string]LabelValue `json:"labels,omitempty"`
 	PoolRef ObjectName            `json:"poolRef,omitempty"`
@@ -128,10 +123,11 @@ type SessionList struct {
 
 type SessionPoolSpec struct {
 	AgentRef ObjectName `json:"agentRef"`
-	// +listType=map
-	// +listMapKey=name
+	// VolumeClaimTemplates and VolumeMounts are copied into the new Sessions of the pool.
 	// +kubebuilder:validation:MaxItems=16
-	Mounts []Mount `json:"mounts,omitempty"`
+	VolumeClaimTemplates []VolumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
+	// +kubebuilder:validation:MaxItems=16
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	MaxSessions int32 `json:"maxSessions"`
 	// HistoryHours is how long a finished run stays readable; 0: no history.

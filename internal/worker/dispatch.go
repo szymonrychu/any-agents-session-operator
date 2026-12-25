@@ -402,7 +402,8 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 			Finalizers: []string{controller.SlotFinalizer, cleanupFinalizer},
 		},
 		Spec: v1alpha1.SessionSpec{
-			AgentRef: pool.Spec.AgentRef, Mounts: pool.Spec.Mounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
+			AgentRef: pool.Spec.AgentRef, VolumeClaimTemplates: pool.Spec.VolumeClaimTemplates,
+			VolumeMounts: pool.Spec.VolumeMounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
 			Labels: labels, Prompt: item.Prompt, ChatRefs: pool.Spec.ChatRefs, Description: pool.Spec.Description,
 		},
 	}

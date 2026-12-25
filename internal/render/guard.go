@@ -33,7 +33,7 @@ var annotationPrefixes = []string{"prometheus.io/", "checksum/", "cluster-autosc
 var operatorVolumes = []string{volProxyConfig, volCA, volCACert, volAgentConfig, volManaged, volWorkspace, volHome, volGVisor, volGVisorRun}
 
 func reservedVolume(name string) bool {
-	return slices.Contains(operatorVolumes, name) || strings.HasPrefix(name, volCred) || strings.HasPrefix(name, volMount)
+	return slices.Contains(operatorVolumes, name) || strings.HasPrefix(name, volCred)
 }
 
 func within(p, dir string) bool {
@@ -112,10 +112,10 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 		}
 		volumes = append(volumes, v.Name)
 	}
-	if err := checkMounts("volumeMounts", spec.VolumeMounts, volumes, agentPaths(spec)); err != nil {
+	if err := checkMounts("volumeMounts", spec.VolumeMounts, "volumes", volumes, agentPaths(spec)); err != nil {
 		return err
 	}
-	if err := checkMounts("proxy.volumeMounts", spec.Proxy.VolumeMounts, volumes, proxyPaths); err != nil {
+	if err := checkMounts("proxy.volumeMounts", spec.Proxy.VolumeMounts, "volumes", volumes, proxyPaths); err != nil {
 		return err
 	}
 	// A pod with the operator's labels would pass the ingress rule of other sessions.
@@ -135,10 +135,11 @@ func ValidateAgent(spec v1alpha1.AgentSpec, operatorLabels map[string]string) er
 	return checkHooks(spec)
 }
 
-func checkMounts(field string, mounts []corev1.VolumeMount, volumes, reserved []string) error {
+// checkMounts: every mount names one of the volumes of list.
+func checkMounts(field string, mounts []corev1.VolumeMount, list string, volumes, reserved []string) error {
 	for i, m := range mounts {
 		if !slices.Contains(volumes, m.Name) {
-			return fmt.Errorf("%s[%d].name: %s is not in volumes", field, i, m.Name)
+			return fmt.Errorf("%s[%d].name: %s is not in %s", field, i, m.Name, list)
 		}
 		if err := checkMountPath(fmt.Sprintf("%s[%d].mountPath", field, i), m.MountPath, reserved); err != nil {
 			return err
@@ -226,23 +227,34 @@ func checkPodSecurityContext(c *corev1.PodSecurityContext) error {
 	return fmt.Errorf("securityContext.%s: not allowed", field)
 }
 
-func validateMounts(in Input) error {
+// CheckVolumes returns why the volume claim templates and volume mounts of a Session or a pool
+// cannot be used with the Agent. Only its own templates are mounted: the volumes of the Agent
+// may be there for the proxy or a sidecar alone.
+func CheckVolumes(templates []v1alpha1.VolumeClaimTemplate, mounts []corev1.VolumeMount, agent v1alpha1.AgentSpec) error {
+	var names []string
+	for i, t := range templates {
+		name := t.Metadata.Name
+		field := fmt.Sprintf("volumeClaimTemplates[%d].metadata.name", i)
+		if reservedVolume(name) {
+			return fmt.Errorf("%s: %s is a volume of the operator", field, name)
+		}
+		if slices.ContainsFunc(agent.Volumes, func(v corev1.Volume) bool { return v.Name == name }) {
+			return fmt.Errorf("%s: %s is a volume of the Agent", field, name)
+		}
+		names = append(names, name)
+	}
+	if err := checkMounts("volumeMounts", mounts, "volumeClaimTemplates", names, agentPaths(agent)); err != nil {
+		return err
+	}
 	paths := map[string]bool{}
-	for _, m := range in.Agent.Spec.VolumeMounts {
+	for _, m := range agent.VolumeMounts {
 		paths[m.MountPath] = true
 	}
-	for i, m := range in.Session.Spec.Mounts {
-		field := fmt.Sprintf("mounts[%d].mountPath", i)
-		if err := checkMountPath(field, m.MountPath, agentPaths(in.Agent.Spec)); err != nil {
-			return err
-		}
+	for i, m := range mounts {
 		if paths[m.MountPath] {
-			return fmt.Errorf("%s: %q is mounted twice", field, m.MountPath)
+			return fmt.Errorf("volumeMounts[%d].mountPath: %q is mounted twice", i, m.MountPath)
 		}
 		paths[m.MountPath] = true
-		if (m.ExistingClaim != "") == (m.Template != nil) {
-			return fmt.Errorf("mounts[%d]: set exactly one of existingClaim and template", i)
-		}
 	}
 	return nil
 }

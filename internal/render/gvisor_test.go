@@ -27,7 +27,8 @@ func TestGVisorChangesOnlyTheAgentContainer(t *testing.T) {
 		{Name: "tools", MountPath: "/tools", ReadOnly: true},
 	}
 	spec.Harness.SecurityContext = &corev1.SecurityContext{RunAsGroup: ptr.To[int64](1000)}
-	in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "data", MountPath: "/data", SubPath: "s", ReadOnly: true, ExistingClaim: "c"}}
+	in.Session.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{claimTemplate("data")}
+	in.Session.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "data", MountPath: "/data", SubPath: "s", ReadOnly: true}}
 	in.GVisorImage = "gvisor:1"
 
 	old := mustRender(t, in).Job.Spec.Template.Spec

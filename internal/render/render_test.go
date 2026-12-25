@@ -13,6 +13,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -434,8 +435,16 @@ func TestGuardrails(t *testing.T) {
 		"proxy.volumeMounts[0].mountPath": agent(func(a *v1alpha1.AgentSpec) {
 			a.Volumes, a.Proxy.VolumeMounts = mine, []corev1.VolumeMount{{Name: "mine", MountPath: "/creds/cred-0"}}
 		}),
-		"mounts[0].mountPath": func(in *render.Input) {
-			in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "m", MountPath: "/etc", ExistingClaim: "c"}}
+		`volumeMounts[0].mountPath: "/etc"`:                           sessionVolume("m", "m", "/etc"),
+		"volumeMounts[0].name: cred-0 is not in volumeClaimTemplates": sessionVolume("m", "cred-0", "/x"),
+		"volumeMounts[0].name: mine is not in volumeClaimTemplates": func(in *render.Input) {
+			sessionVolume("m", "mine", "/x")(in)
+			in.Agent.Spec.Volumes = mine
+		},
+		"volumeClaimTemplates[0].metadata.name: ca is a volume of the operator": sessionVolume("ca", "ca", "/x"),
+		"volumeClaimTemplates[0].metadata.name: cache is a volume of the Agent": func(in *render.Input) {
+			sessionVolume("cache", "cache", "/x")(in)
+			in.Agent.Spec.Volumes = []corev1.Volume{{Name: "cache"}}
 		},
 		"envs[0].name": agent(func(a *v1alpha1.AgentSpec) {
 			a.Envs = []corev1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
@@ -457,9 +466,9 @@ func TestGuardrails(t *testing.T) {
 			in.Agent.Spec.GVisor.Enabled = true
 			volumeMount("mine", "/aaso/x")(in)
 		},
-		`mounts[0].mountPath: "/aaso"`: func(in *render.Input) {
+		`volumeMounts[0].mountPath: "/aaso"`: func(in *render.Input) {
 			in.Agent.Spec.GVisor.Enabled, in.GVisorImage = true, "gvisor:1"
-			in.Session.Spec.Mounts = []v1alpha1.Mount{{Name: "m", MountPath: "/aaso", ExistingClaim: "c"}}
+			sessionVolume("m", "m", "/aaso")(in)
 		},
 	} {
 		t.Run(field, func(t *testing.T) {
@@ -586,20 +595,67 @@ func TestUserSettingsCannotWeakenTheFixedPart(t *testing.T) {
 	}
 }
 
-func TestMountTemplatesBecomePVCs(t *testing.T) {
-	in := goldenInput()
-	in.Session.Spec.Mounts = []v1alpha1.Mount{
-		{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{}},
-		{Name: "cache", MountPath: "/cache", ExistingClaim: "shared"},
+// claimTemplate is the smallest template the API server takes.
+func claimTemplate(name string) v1alpha1.VolumeClaimTemplate {
+	return v1alpha1.VolumeClaimTemplate{
+		Metadata: v1alpha1.VolumeClaimMetadata{Name: name},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		},
 	}
+}
+
+func sessionVolume(template, name, path string) func(in *render.Input) {
+	return func(in *render.Input) {
+		in.Session.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{claimTemplate(template)}
+		in.Session.Spec.VolumeMounts = []corev1.VolumeMount{{Name: name, MountPath: path}}
+	}
+}
+
+func TestVolumeClaimTemplates(t *testing.T) {
+	in := goldenInput()
+	work := claimTemplate("work")
+	work.Metadata.Labels = map[string]string{"team": "a", "any-agents.io/created-by-session": "other"}
+	work.Metadata.Annotations = map[string]string{"backup": "no"}
+	work.Spec.StorageClassName = new("fast")
+	work.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"disk": "ssd"}}
+	work.Spec.DataSource = &corev1.TypedLocalObjectReference{Kind: "PersistentVolumeClaim", Name: "seed"}
+	work.Spec.VolumeAttributesClassName = new("gold")
+	mount := corev1.VolumeMount{Name: "work", MountPath: "/workspace", SubPathExpr: "$(HOME)"}
+	in.Session.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{work}
+	in.Session.Spec.VolumeMounts = []corev1.VolumeMount{mount}
+	sidecar := corev1.VolumeMount{Name: "work", MountPath: "/src"}
+	in.Agent.Spec.SidecarContainers = []corev1.Container{{Name: "index", Image: "indexer", VolumeMounts: []corev1.VolumeMount{sidecar}}}
+	given := in.Session.DeepCopy()
+
 	out := mustRender(t, in)
-	if len(out.PVCs) != 1 || out.PVCs[0].Name != "s1.work" || out.PVCs[0].Labels["any-agents.io/created-by-session"] != "s1" {
+	if len(out.PVCs) != 1 {
 		t.Fatalf("%+v", out.PVCs)
 	}
-	got := strings.Join(mounts(out.Job.Spec.Template.Spec, out.Job.Spec.Template.Spec.Containers[0]), ";")
-	if strings.Contains(got, "emptyDir /workspace") {
-		t.Error("the mount does not replace the emptyDir: " + got)
+	claim := out.PVCs[0]
+	same(t, "name", claim.Name, "s1.work")
+	same(t, "spec", claim.Spec, work.Spec)
+	same(t, "annotations", claim.Annotations, work.Metadata.Annotations)
+	same(t, "labels", claim.Labels, map[string]string{"team": "a", "any-agents.io/created-by-session": "s1"})
+	same(t, "owners", []string{fmt.Sprint(len(claim.OwnerReferences)), claim.OwnerReferences[0].Kind, claim.OwnerReferences[0].Name},
+		[]string{"1", "Session", "s1"})
+	same(t, "the Session of the caller", in.Session, given)
+
+	pod := out.Job.Spec.Template.Spec
+	if !slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool {
+		return v.Name == "work" && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "s1.work"
+	}) {
+		t.Errorf("volumes %+v", pod.Volumes)
 	}
+	var at []corev1.VolumeMount
+	for _, m := range pod.Containers[0].VolumeMounts {
+		if m.MountPath == "/workspace" {
+			at = append(at, m)
+		}
+	}
+	same(t, "the mount", at, []corev1.VolumeMount{mount})
+	same(t, "the sidecar", pod.InitContainers[len(pod.InitContainers)-1].VolumeMounts, []corev1.VolumeMount{sidecar})
 }
 
 func TestHooksKeepTheirOrder(t *testing.T) {
