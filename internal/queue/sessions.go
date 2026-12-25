@@ -40,10 +40,18 @@ func (q *Postgres) Store(ctx context.Context, e Event) (Stored, error) {
 		return err
 	}
 	var err error
-	if e.Slots > 0 {
-		err = q.locked(ctx, store) // no claim runs beside the look for a free slot
-	} else {
-		err = pgx.BeginFunc(ctx, q.db, store)
+	for {
+		if e.Slots > 0 {
+			err = q.locked(ctx, store) // no claim runs beside the look for a free slot
+		} else {
+			err = pgx.BeginFunc(ctx, q.db, store)
+		}
+		// Another caller with the key took an empty Session first: its Session is there now.
+		var pe *pgconn.PgError
+		if ctx.Err() == nil && errors.As(err, &pe) && pe.ConstraintName == "sessions_key" {
+			continue
+		}
+		break
 	}
 	if err != nil {
 		return Stored{}, typed(err)
@@ -78,6 +86,15 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 			return Stored{}, err
 		}
 		return Stored{Outcome: OutcomeFailed, Log: log}, taken(uuid.Nil, uuid.Nil, uuid.Nil, log)
+	}
+	if e.Key != "" && e.PoolGeneration > 0 {
+		// Events of one key take turns: beside each other they could lock every empty Session
+		// and lose the key to one that found none left and made a new one.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
+			'aaso-key:' || current_schema() || ':' || $1 || '/' || $2 || '/' || $3, 0))`,
+			e.Pool.Namespace, e.Pool.Name, e.Key); err != nil {
+			return Stored{}, err
+		}
 	}
 	for ctx.Err() == nil {
 		if e.Key != "" {
@@ -118,10 +135,27 @@ func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {
 		if e.PromptReason != "" {
 			return unfit(e.PromptReason)
 		}
+		if e.PoolGeneration > 0 {
+			i, row, uid, err := takeWarm(ctx, tx, e)
+			switch {
+			case err == nil:
+				entry.Outcome, entry.Session, entry.SessionUID, entry.Run = OutcomeStarted, i.Session.Name, uid, i.Run
+				log, err := startEntry(ctx, tx, row, entry, e.Log)
+				if err != nil {
+					return Stored{}, err
+				}
+				if err := addFirst(ctx, tx, i.Session, promptID, e.Prompt); err != nil {
+					return Stored{}, err
+				}
+				return Stored{Outcome: OutcomeStarted, Session: i.Session, Item: i, Log: log}, taken(row, i.ID, uuid.Nil, log)
+			case !errors.Is(err, pgx.ErrNoRows):
+				return Stored{}, err
+			}
+		}
 		if e.Slots > 0 {
 			var waiting, claimed int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state = 'queued'), count(*) FILTER (WHERE state = 'claimed')
-				FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state IN ('queued', 'claimed')`,
+				FROM items WHERE pool_ns = $1 AND pool_name = $2 AND state IN ('queued', 'claimed') AND kind <> 'warm'`,
 				e.Pool.Namespace, e.Pool.Name).Scan(&waiting, &claimed); err != nil {
 				return Stored{}, err
 			}
@@ -229,7 +263,7 @@ func (q *Postgres) EnqueueSession(ctx context.Context, s SessionRef, uid string,
 			p.Namespace, p.Name, s.Namespace, s.Name, priority, row); err != nil {
 			return err
 		}
-		out, err = findItem(ctx, tx, `WHERE session_ns = $1 AND session_name = $2 AND kind = 'new'`, s.Namespace, s.Name)
+		out, err = findItem(ctx, tx, `WHERE session_ns = $1 AND session_name = $2 AND kind <> 'resume'`, s.Namespace, s.Name)
 		return err
 	})
 	if err != nil {
@@ -238,12 +272,14 @@ func (q *Postgres) EnqueueSession(ctx context.Context, s SessionRef, uid string,
 	return out, nil
 }
 
-// objectRow finds or makes the row of the Session object uid and returns its id.
+// objectRow finds or makes the row of the Session object uid and returns its id. An empty one
+// that ended before its object was seen stays ended.
 func objectRow(ctx context.Context, tx pgx.Tx, s SessionRef, uid string, p PoolRef, t Trigger, l Log) (uuid.UUID, error) {
 	for ctx.Err() == nil {
 		var row uuid.UUID
 		err := tx.QueryRow(ctx, `SELECT id FROM sessions WHERE ns = $1 AND name = $2
-			AND (($3 <> '' AND uid = $3) OR (ended_at IS NULL AND (uid = '' OR $3 = '')))`+lastFirst+` FOR UPDATE`,
+			AND (($3 <> '' AND uid = $3) OR (ended_at IS NULL AND (uid = '' OR $3 = ''))
+				OR (warm IS NOT NULL AND uid = ''))`+lastFirst+` FOR UPDATE`,
 			s.Namespace, s.Name, uid).Scan(&row)
 		if err == nil {
 			_, err = tx.Exec(ctx, `UPDATE sessions SET uid = $2 WHERE id = $1 AND uid = ''`, row, uid)
@@ -381,8 +417,9 @@ func addMessage(ctx context.Context, tx pgx.Tx, s SessionRef, want, dedupID, tex
 		uid, pool string
 		alive     = true
 	)
+	// An empty Session takes no message: it is nobody yet.
 	err := tx.QueryRow(ctx, `SELECT id, uid, pool FROM sessions WHERE ns = $1 AND name = $2 AND ended_at IS NULL
-		AND ($3 = '' OR uid IN ('', $3)) FOR UPDATE`, s.Namespace, s.Name, want).Scan(&row, &uid, &pool)
+		AND warm IS NULL AND ($3 = '' OR uid IN ('', $3)) FOR UPDATE`, s.Namespace, s.Name, want).Scan(&row, &uid, &pool)
 	if errors.Is(err, pgx.ErrNoRows) {
 		alive = false
 		err = tx.QueryRow(ctx, `SELECT id FROM sessions WHERE ns = $1 AND name = $2`+lastFirst, s.Namespace, s.Name).Scan(&row)
@@ -421,13 +458,17 @@ func addMessage(ctx context.Context, tx pgx.Tx, s SessionRef, want, dedupID, tex
 // AddFirst does nothing for a Session that ended or has no row. The starting prompt has the
 // trigger and the log entry of its Session.
 func (q *Postgres) AddFirst(ctx context.Context, s SessionRef, dedupID, text string) error {
-	_, err := q.db.Exec(ctx, `INSERT INTO messages (session_ns, session_name, session, dedup_id, text, lane, trigger, log, seq)
+	return typed(addFirst(ctx, q.db, s, dedupID, text))
+}
+
+func addFirst(ctx context.Context, db execer, s SessionRef, dedupID, text string) error {
+	_, err := db.Exec(ctx, `INSERT INTO messages (session_ns, session_name, session, dedup_id, text, lane, trigger, log, seq)
 		SELECT $1, $2, id, $3, $4, $5, CASE WHEN $3 = $6 THEN trigger END, CASE WHEN $3 = $6 THEN log END,
 			(SELECT coalesce(min(seq) - 1, nextval('messages_seq_seq')) FROM messages
 				WHERE session_ns = $1 AND session_name = $2)
 		FROM sessions WHERE ns = $1 AND name = $2 AND ended_at IS NULL ON CONFLICT DO NOTHING`,
 		s.Namespace, s.Name, dedupID, text, LaneRegular, promptID)
-	return typed(err)
+	return err
 }
 
 func (q *Postgres) Pending(ctx context.Context, s SessionRef) ([]Message, error) {
