@@ -20,7 +20,7 @@ func TestChatRefsAreFixed(t *testing.T) {
 		refs    []v1alpha1.ChatRef
 	}{
 		"lose":   {"in", nil},
-		"change": {"in", []v1alpha1.ChatRef{{Name: "a-room", AllowNewSessions: true}}},
+		"change": {"in", []v1alpha1.ChatRef{{Name: "a-room", AllowRoomMessages: true}}},
 		"gain":   {"out", room},
 	} {
 		s := w.session(c.session)

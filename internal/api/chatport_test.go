@@ -129,7 +129,7 @@ func TestSendAndReadOverTheChatPort(t *testing.T) {
 		{404, "not_found", "history", map[string]any{"chat": "nope"}},
 		{404, "not_found", "send", map[string]any{"chat": "dev", "text": "x", "session": "s-nobody"}},
 		{409, "own_session", "send", map[string]any{"chat": "dev", "text": "x", "session": "s-a"}},
-		{403, "new_sessions_not_allowed", "send", map[string]any{"chat": "dev", "text": "x", "pool": "a"}},
+		{400, "bad_request", "send", map[string]any{"chat": "dev", "text": "x", "pool": "a"}},
 		{422, "bad_text", "send", map[string]any{"chat": "dev", "room": true}},
 		{400, "bad_request", "history", map[string]any{"chat": "dev", "limit": 201}},
 		{400, "bad_request", "history", map[string]any{"chat": "dev", "after": "x"}},

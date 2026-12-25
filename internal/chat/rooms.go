@@ -62,15 +62,9 @@ type Member struct {
 	You         bool   `json:"you"`
 }
 
-type MemberPool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
 type Room struct {
-	Name     string       `json:"name"`
-	Sessions []Member     `json:"sessions"`
-	Pools    []MemberPool `json:"pools"`
+	Name     string   `json:"name"`
+	Sessions []Member `json:"sessions"`
 }
 
 type MembersAnswer struct {
@@ -81,7 +75,6 @@ type SendRequest struct {
 	Chat    string `json:"chat"`
 	Text    string `json:"text"`
 	Session string `json:"session"`
-	Pool    string `json:"pool"`
 	Room    bool   `json:"room"`
 }
 
@@ -135,7 +128,7 @@ type living struct {
 }
 
 // living joins the Sessions that did not end with their objects. One that waits for a slot has
-// no object yet and is what its pool will make of it.
+// no object yet and is in the rooms of its pool.
 func (r *Rooms) living(ctx context.Context, namespace string, pools []v1alpha1.SessionPool) ([]living, error) {
 	rows, err := r.Queue.Living(ctx, namespace)
 	if err != nil {
@@ -152,8 +145,7 @@ func (r *Rooms) living(ctx context.Context, namespace string, pools []v1alpha1.S
 			if row.UID != "" || i < 0 { // the object is gone
 				continue
 			}
-			p := pools[i].Spec
-			l.Agent, l.Description, l.rooms = string(p.AgentRef), p.Description, p.ChatRefs
+			l.rooms = pools[i].Spec.ChatRefs
 		case err != nil:
 			return nil, fmt.Errorf("reading a session: %w", err)
 		case row.UID != "" && row.UID != string(s.UID), s.Spec.Stop, s.DeletionTimestamp != nil:
@@ -176,7 +168,8 @@ func (r *Rooms) living(ctx context.Context, namespace string, pools []v1alpha1.S
 	return out, nil
 }
 
-// Members lists who is in the room name, or in every room of the sender if it is empty.
+// Members lists the sessions that work, idle or start in the room name, or in every room of the
+// sender if it is empty.
 func (r *Rooms) Members(ctx context.Context, sender *v1alpha1.Session, name string) (MembersAnswer, error) {
 	out := MembersAnswer{Chats: []Room{}}
 	var names []string
@@ -206,16 +199,11 @@ func (r *Rooms) Members(ctx context.Context, sender *v1alpha1.Session, name stri
 		return out, err
 	}
 	for _, name := range names {
-		room := Room{Name: name, Sessions: []Member{}, Pools: []MemberPool{}}
+		room := Room{Name: name, Sessions: []Member{}}
 		for _, l := range all {
-			if refTo(l.rooms, name) >= 0 {
+			if l.State != "waiting" && refTo(l.rooms, name) >= 0 {
 				l.You = l.Name == sender.Name
 				room.Sessions = append(room.Sessions, l.Member)
-			}
-		}
-		for _, p := range pools {
-			if refTo(p.Spec.ChatRefs, name) >= 0 {
-				room.Pools = append(room.Pools, MemberPool{Name: p.Name, Description: p.Spec.Description})
 			}
 		}
 		out.Chats = append(out.Chats, room)
@@ -225,39 +213,74 @@ func (r *Rooms) Members(ctx context.Context, sender *v1alpha1.Session, name stri
 
 // Send stores a message and its deliveries; it does not wait for an answer.
 func (r *Rooms) Send(ctx context.Context, sender *v1alpha1.Session, req SendRequest) (SendAnswer, error) {
-	targets := 0
-	for _, given := range []bool{req.Session != "", req.Pool != "", req.Room} {
-		if given {
-			targets++
-		}
+	if (req.Session != "") == req.Room {
+		return SendAnswer{}, Error{"bad_request", "give exactly one of session and room"}
 	}
-	if targets != 1 {
-		return SendAnswer{}, Error{"bad_request", "give exactly one of session, pool and room"}
-	}
-	room, ref, err := r.room(ctx, sender, req.Chat)
+	room, ref, send, err := r.message(ctx, sender, req.Chat, req.Text)
 	if err != nil {
 		return SendAnswer{}, err
 	}
-	if req.Text == "" || strings.ContainsRune(req.Text, 0) {
-		return SendAnswer{}, Error{"bad_text", "the text is empty or holds a NUL byte"}
+	send.Room = req.Room
+	if err := r.receivers(ctx, sender, ref, req, &send); err != nil {
+		return SendAnswer{}, err
+	}
+	return r.store(ctx, room.Spec, sender, send)
+}
+
+// Start is a message that starts a new session in a pool of the room. It goes into the start
+// prompt of the room, which says who sent it and how to answer.
+func (r *Rooms) Start(ctx context.Context, sender *v1alpha1.Session, name, pool, text string) (SendAnswer, error) {
+	room, _, send, err := r.message(ctx, sender, name, text)
+	if err != nil {
+		return SendAnswer{}, err
+	}
+	pools, err := r.pools(ctx, sender.Namespace)
+	if err != nil {
+		return SendAnswer{}, err
+	}
+	i := slices.IndexFunc(pools, func(p v1alpha1.SessionPool) bool {
+		return p.Name == pool && refTo(p.Spec.ChatRefs, name) >= 0
+	})
+	if i < 0 {
+		return SendAnswer{}, errNoPool
+	}
+	send.Pool, send.PoolGeneration = pool, pools[i].Generation
+	return r.store(ctx, room.Spec, sender, send)
+}
+
+// message checks that the sender is in the room and that the text can be kept, and is the
+// message without its receivers.
+func (r *Rooms) message(ctx context.Context, sender *v1alpha1.Session, name, text string) (
+	*v1alpha1.AgentsChat, v1alpha1.ChatRef, queue.ChatSend, error,
+) {
+	room, ref, err := r.room(ctx, sender, name)
+	if err != nil {
+		return nil, ref, queue.ChatSend{}, err
+	}
+	if text == "" || strings.ContainsRune(text, 0) {
+		return nil, ref, queue.ChatSend{}, Error{"bad_text", "the text is empty or holds a NUL byte"}
 	}
 	// The prompt may leave the text out, and the log stores it all the same.
-	if len(req.Text) > session.MaxText {
-		return SendAnswer{}, Error{"too_large", "the text is over 256 KiB"}
+	if len(text) > session.MaxText {
+		return nil, ref, queue.ChatSend{}, Error{"too_large", "the text is over 256 KiB"}
 	}
-	send := queue.ChatSend{
+	return room, ref, queue.ChatSend{
 		Message: queue.ChatMessage{
-			ID: uuid.New(), Namespace: sender.Namespace, Chat: req.Chat, Text: req.Text,
+			ID: uuid.New(), Namespace: sender.Namespace, Chat: name, Text: text,
 			From: queue.ChatSide{
 				Session: sender.Name, SessionUID: string(sender.UID), Run: sender.Status.Run, Pool: string(sender.Spec.PoolRef),
 			},
 		},
-		Hours: ptr.Deref(room.Spec.HistoryHours, defaultHours), Room: req.Room, Pool: req.Pool,
-	}
-	if err := r.receivers(ctx, sender, ref, req, &send); err != nil {
-		return SendAnswer{}, err
-	}
-	if send.Prompt, err = fill(room.Spec, sender, req, send.Message.ID); err != nil {
+		Hours: ptr.Deref(room.Spec.HistoryHours, defaultHours),
+	}, nil
+}
+
+// store fills the prompt of the room and keeps the message.
+func (r *Rooms) store(ctx context.Context, spec v1alpha1.AgentsChatSpec, sender *v1alpha1.Session,
+	send queue.ChatSend,
+) (SendAnswer, error) {
+	var err error
+	if send.Prompt, err = fill(spec, sender, send); err != nil {
 		return SendAnswer{}, err
 	}
 	sent, err := r.Queue.SendChat(ctx, send)
@@ -274,31 +297,19 @@ func (r *Rooms) Send(ctx context.Context, sender *v1alpha1.Session, req SendRequ
 	return out, nil
 }
 
-// receivers checks the target and fills To, unless it is a pool.
+// receivers checks the target and fills To.
 func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1alpha1.ChatRef, req SendRequest,
 	send *queue.ChatSend,
 ) error {
 	switch {
 	case req.Session == sender.Name:
 		return Error{"own_session", "this is your own session"}
-	case req.Pool != "" && !ref.AllowNewSessions:
-		return Error{"new_sessions_not_allowed", "your session may not start sessions in this chat"}
 	case req.Room && !ref.AllowRoomMessages:
 		return Error{"room_messages_not_allowed", "your session may not message the whole chat"}
 	}
 	pools, err := r.pools(ctx, sender.Namespace)
 	if err != nil {
 		return err
-	}
-	if req.Pool != "" {
-		i := slices.IndexFunc(pools, func(p v1alpha1.SessionPool) bool {
-			return p.Name == req.Pool && refTo(p.Spec.ChatRefs, req.Chat) >= 0
-		})
-		if i < 0 {
-			return errNoPool
-		}
-		send.PoolGeneration = pools[i].Generation
-		return nil
 	}
 	all, err := r.living(ctx, sender.Namespace, pools)
 	if err != nil {
@@ -328,10 +339,11 @@ var unfit = map[string]string{
 
 // fill is the text the receivers get: a command the room allows as it came, to a living session,
 // else the start prompt for a new session or the followup one.
-func fill(spec v1alpha1.AgentsChatSpec, sender *v1alpha1.Session, req SendRequest, id uuid.UUID) (string, error) {
+func fill(spec v1alpha1.AgentsChatSpec, sender *v1alpha1.Session, send queue.ChatSend) (string, error) {
 	var text, own, reason string
-	if req.Pool == "" {
-		text = rawCommand(spec, req.Text)
+	m := send.Message
+	if send.Pool == "" {
+		text = rawCommand(spec, m.Text)
 	}
 	if text != "" {
 		reason = prompt.Unfit(text, nil)
@@ -339,18 +351,18 @@ func fill(spec v1alpha1.AgentsChatSpec, sender *v1alpha1.Session, req SendReques
 		reason = "template"
 	} else {
 		t := prompts.Followup
-		if req.Pool != "" {
+		if send.Pool != "" {
 			t = prompts.Start
 		}
 		render := func(words string) (string, error) {
 			return prompt.Fill(t, map[string]any{
-				"chat": req.Chat, "id": id.String(), "text": words, "toRoom": req.Room,
+				"chat": m.Chat, "id": m.ID.String(), "text": words, "toRoom": send.Room,
 				"from": map[string]any{
 					"session": sender.Name, "pool": string(sender.Spec.PoolRef), "agent": string(sender.Spec.AgentRef),
 				},
 			})
 		}
-		text, err = render(req.Text)
+		text, err = render(m.Text)
 		reason = prompt.Unfit(text, err)
 		// A stand-in no sender can guess. A template that cannot take it has nothing of its own.
 		if own, err = render("x" + uuid.NewString()); err != nil {

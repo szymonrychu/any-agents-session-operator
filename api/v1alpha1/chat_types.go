@@ -6,14 +6,13 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 type ChatRef struct {
 	// Name is an AgentsChat of the same namespace.
 	Name ObjectName `json:"name"`
-	// AllowNewSessions lets the session start sessions in the pools of the room.
-	AllowNewSessions bool `json:"allowNewSessions,omitempty"`
 	// AllowRoomMessages lets the session send a message to the whole room at once.
 	AllowRoomMessages bool `json:"allowRoomMessages,omitempty"`
 }
 
 type AgentsChatSpec struct {
-	// StartPrompt is a Go template for a session that a message starts; empty: the default text.
+	// StartPrompt is a Go template for a session that session_start with replyChat starts; empty:
+	// the default text.
 	// +kubebuilder:validation:MaxLength=262144
 	StartPrompt string `json:"startPrompt,omitempty"`
 	// FollowupPrompt goes to a living session; empty: the default text.

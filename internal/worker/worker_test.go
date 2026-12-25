@@ -282,7 +282,7 @@ func TestSessionsGetTheRoomsOfTheirPool(t *testing.T) {
 		o.Chat = render.Gateway{Service: "aaso-chat", Port: 8070, Key: []byte("0123456789abcdef0123456789abcdef")}
 	}
 	w.create(&v1alpha1.AgentsChat{ObjectMeta: w.meta("feature")})
-	rooms := []v1alpha1.ChatRef{{Name: "feature", AllowNewSessions: true}}
+	rooms := []v1alpha1.ChatRef{{Name: "feature", AllowRoomMessages: true}}
 	p := w.pool("p", 2, func(p *v1alpha1.SessionPool) { p.Spec.ChatRefs, p.Spec.Description = rooms, "reviews" })
 	one := w.enqueue(p, "one")
 	w.operate()
