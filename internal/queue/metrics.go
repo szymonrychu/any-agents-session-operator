@@ -30,6 +30,36 @@ func (q *Postgres) RunState(ctx context.Context, uid string, run int32) (metrics
 	return s, seq, err
 }
 
+// RunContext is how full the agents of a run are, or were in the last run before that said so.
+func (q *Postgres) RunContext(ctx context.Context, uid string, run int32) (*metrics.Context, error) {
+	var out *metrics.Context
+	err := q.db.QueryRow(ctx, `SELECT state->'context' FROM runs
+		WHERE session_uid = $1 AND run <= $2 AND state ? 'context' ORDER BY run DESC LIMIT 1`, uid, run).Scan(&out)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return out, err
+}
+
+// lingerSeconds is how long the context of an ended run stays a gauge: two scrapes of 30 s.
+const lingerSeconds = 120
+
+// LiveContexts returns the context of the runs that did not end or ended a moment ago. Of the
+// runs of one session name only the newest is given: its labels name one series.
+func (q *Postgres) LiveContexts(ctx context.Context) ([]metrics.RunContext, error) {
+	rows, err := q.db.Query(ctx, `SELECT DISTINCT ON (session_ns, session_name)
+			session_ns, session_name, pool, agent, state->'context'
+		FROM runs WHERE (ended = '' OR ended_at > now() - make_interval(secs => $1)) AND state ? 'context'
+		ORDER BY session_ns, session_name, ended <> '', ended_at DESC, run DESC`, lingerSeconds)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (x metrics.RunContext, err error) {
+		err = r.Scan(&x.Namespace, &x.Session, &x.Pool, &x.Agent, &x.Context)
+		return x, err
+	})
+}
+
 // inRun runs f in a transaction that holds the row of the run.
 func (q *Postgres) inRun(ctx context.Context, run metrics.Run, f func(tx pgx.Tx, counted int64) error) error {
 	return pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
@@ -146,11 +176,18 @@ func (q *Postgres) EndRun(ctx context.Context, run metrics.Run, reason string) e
 		reason = metrics.Other
 	}
 	return q.inRun(ctx, run, func(tx pgx.Tx, _ int64) error {
-		tag, err := tx.Exec(ctx, `UPDATE runs SET ended = $3 WHERE session_uid = $1 AND run = $2 AND ended = ''`, run.UID, run.Run, reason)
-		if err != nil || tag.RowsAffected() == 0 {
+		// The same statement ends the run and reads it: its peaks are observed once.
+		var s metrics.RunState
+		err := tx.QueryRow(ctx, `UPDATE runs SET ended = $3, ended_at = now()
+			WHERE session_uid = $1 AND run = $2 AND ended = '' RETURNING state`, run.UID, run.Run, reason).Scan(&s)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		return addCounters(ctx, tx, []metrics.Sample{{Name: metrics.Runs, Labels: []string{run.Pool, run.Agent, reason}, Value: 1}})
+		return addCounters(ctx, tx, append(metrics.Peaks(run.Agent, s.Context),
+			metrics.Sample{Name: metrics.Runs, Labels: []string{run.Pool, run.Agent, reason}, Value: 1}))
 	})
 }
 

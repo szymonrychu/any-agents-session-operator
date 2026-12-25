@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 )
 
 // Run is a finished run in the history.
@@ -18,6 +20,7 @@ type Run struct {
 	Message                     string   // of the end
 	Trigger                     *Trigger // of the Session; RecordRun does not read it
 	StartedAt, EndedAt, EraseAt time.Time
+	Context                     *metrics.Context // RecordRun does not read it
 }
 
 // RunCursor names a run in the order of the list.
@@ -37,12 +40,12 @@ type RunFilter struct {
 	Limit                  int
 }
 
-const runColumns = `session_uid, namespace, session, run, agent, pool, labels, prompt, reason, started_at, ended_at, erase_at, message, trigger`
+const runColumns = `session_uid, namespace, session, run, agent, pool, labels, prompt, reason, started_at, ended_at, erase_at, message, trigger, context`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
 	err := row.Scan(&r.UID, &r.Namespace, &r.Session, &r.Run, &r.Agent, &r.Pool, &r.Labels, &r.Prompt, &r.Reason,
-		&r.StartedAt, &r.EndedAt, &r.EraseAt, &r.Message, &r.Trigger)
+		&r.StartedAt, &r.EndedAt, &r.EraseAt, &r.Message, &r.Trigger, &r.Context)
 	return r, err
 }
 
@@ -66,7 +69,8 @@ func (q *Postgres) RecordRun(ctx context.Context, r Run, hours int32) error {
 	_, err := q.db.Exec(ctx, `INSERT INTO history (`+runColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce((SELECT max(claimed_at) FROM items
 			WHERE session_ns = $2 AND session_name = $3 AND run = $4), now()), now(), now() + make_interval(hours => $10),
-			$11, (SELECT trigger FROM sessions WHERE uid = $1 ORDER BY created_at DESC LIMIT 1))
+			$11, (SELECT trigger FROM sessions WHERE uid = $1 ORDER BY created_at DESC LIMIT 1),
+			(SELECT state->'context' FROM runs WHERE session_uid = $1 AND run = $4))
 		ON CONFLICT DO NOTHING`,
 		r.UID, r.Namespace, r.Session, r.Run, r.Agent, r.Pool, labels, clean(r.Prompt), r.Reason, hours, clean(r.Message))
 	return err

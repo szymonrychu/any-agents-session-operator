@@ -300,6 +300,9 @@ spec:
             {{- end }}
             - --operator-labels=app.kubernetes.io/name={{ $root.Chart.Name }},app.kubernetes.io/instance={{ $root.Release.Name }}
             - --gvisor-image={{ $c.gvisorImage.repository }}:{{ $c.gvisorImage.tag | default $root.Chart.AppVersion }}
+            {{- if $v.metrics.contextGauges }}
+            - --context-gauges
+            {{- end }}
             {{- with $s.pull }}
             - --session-pull-secret={{ .name }}
             {{- end }}

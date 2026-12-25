@@ -88,6 +88,8 @@ type Options struct {
 	DedupRetention time.Duration
 	// Registry gets the business metrics; without one they are not served.
 	Registry prometheus.Registerer
+	// ContextGauges serves the context of each running session and subagent: a series each.
+	ContextGauges bool
 	// Poll is how often the queue is looked at without a notification.
 	Poll time.Duration
 }
@@ -153,7 +155,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	}
 	var registered error
 	if o.Registry != nil {
-		registered = o.Registry.Register(newCollector(o.Queue, mgr.GetClient(), mgr.Elected()))
+		registered = o.Registry.Register(newCollector(o.Queue, mgr.GetClient(), mgr.Elected(), o.ContextGauges))
 	}
 	return errors.Join(
 		registered,

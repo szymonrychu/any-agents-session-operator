@@ -206,6 +206,9 @@ networkPolicy:
 # A ServiceMonitor of the Prometheus Operator, whose CRD must be there, for the aaso_ metrics
 # of the controller and the gateway. labels: what your Prometheus selects ServiceMonitors by.
 metrics:
+  # aaso_context_tokens and aaso_context_window_tokens of each running session and subagent. Off:
+  # every session is a series of its own, named by the label `session`.
+  contextGauges: false
   serviceMonitor:
     enabled: false
     interval: 30s

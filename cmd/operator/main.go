@@ -85,6 +85,7 @@ func runController(args []string) error {
 	saveInterval := flags.Duration("save-interval", 30*time.Second, "how often the transcript of a running turn is saved")
 	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	retention := flags.Duration("dedup-retention", 720*time.Hour, "refuse a repeated event this long after its Session is gone")
+	contextGauges := flags.Bool("context-gauges", false, "serve the context of each running session and subagent as metrics, a series each")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -164,6 +165,7 @@ func runController(args []string) error {
 			SessionPullSecret:   *pullSecret,
 			DefaultHistoryHours: int32(*historyHours),
 			Registry:            ctrlmetrics.Registry,
+			ContextGauges:       *contextGauges,
 		}),
 		mgr.AddHealthzCheck("healthz", healthz.Ping),
 		mgr.AddReadyzCheck("readyz", healthz.Ping),

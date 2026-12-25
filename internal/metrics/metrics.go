@@ -29,6 +29,9 @@ const (
 	Cost            = "aaso_cost_usd_total"          // auth, agent
 	Nudges          = "aaso_compaction_nudges_total" // pool, agent, reason
 	Compactions     = "aaso_compactions_total"       // agent, kind
+	ContextTokens   = "aaso_context_tokens"          // pool, agent, session, subagent, type
+	ContextWindow   = "aaso_context_window_tokens"   // pool, agent, session, subagent, type
+	ContextPeak     = "aaso_context_peak_tokens"     // histogram: agent, kind
 )
 
 // Other stands for every name outside the set of a label.
@@ -38,6 +41,8 @@ const Other = "other"
 var (
 	WaitBuckets = []float64{1, 5, 15, 60, 300, 900, 3600, 14400}
 	TurnBuckets = []float64{5, 15, 60, 300, 900, 3600, 14400}
+	// ContextBuckets are tokens.
+	ContextBuckets = []float64{25e3, 50e3, 100e3, 150e3, 200e3, 300e3, 400e3, 600e3, 1e6}
 )
 
 const (
@@ -84,12 +89,15 @@ type Gauges struct {
 	Items, OldestWait, OldestTurn []Sample
 }
 
-// Observe is one observation of a histogram.
+// Observe is one observation of a histogram of seconds.
 func Observe(name string, labels []string, seconds float64, buckets []float64) []Sample {
-	seconds = min(max(seconds, 0), MaxSeconds)
-	out := []Sample{{Name: name + "_sum", Labels: labels, Value: seconds}, {Name: name + "_count", Labels: labels, Value: 1}}
+	return observation(name, labels, min(max(seconds, 0), MaxSeconds), buckets)
+}
+
+func observation(name string, labels []string, value float64, buckets []float64) []Sample {
+	out := []Sample{{Name: name + "_sum", Labels: labels, Value: value}, {Name: name + "_count", Labels: labels, Value: 1}}
 	for _, b := range buckets {
-		if seconds <= b {
+		if value <= b {
 			le := strconv.FormatFloat(b, 'f', -1, 64)
 			out = append(out, Sample{Name: name + "_bucket", Labels: append(slices.Clone(labels), le), Value: 1})
 		}

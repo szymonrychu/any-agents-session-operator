@@ -19,6 +19,8 @@ const (
 	maxBytes = 1 << 40 // of the results of one tool between two messages
 	// synthetic is the model of the records Claude writes itself: they hold no tokens.
 	synthetic = "<synthetic>"
+
+	kindMain, kindSubagent = "main", "subagent"
 )
 
 // Context is how full the agents of a run are.
@@ -210,9 +212,9 @@ func (a *AgentContext) grow(tokens int, results map[string]Results) {
 // compacted counts a compaction. What the context does across it is no growth of a tool.
 func (s *RunState) compacted(run Run, e events.Event) []Sample {
 	id, t := s.agent(e.AgentID)
-	kind := "main"
+	kind := kindMain
 	if e.AgentID != "" {
-		kind = "subagent"
+		kind = kindSubagent
 	}
 	if t != nil {
 		t.Prompt, t.Output, t.Results, t.Owed = 0, 0, nil, nil
@@ -255,4 +257,49 @@ func (s *RunState) used(models []string, e events.Event) {
 		a.grow(grown, t.Owed)
 	}
 	t.Prompt, t.Output, t.Owed, t.Results = n, bounded(e.Usage.OutputTokens), t.Results, nil
+}
+
+// Peaks are the observations of the highest context of every agent of an ended run.
+func Peaks(agent string, c *Context) []Sample {
+	if c == nil {
+		return nil
+	}
+	var out []Sample
+	observe := func(kind string, a *AgentContext) {
+		out = append(out, observation(ContextPeak, []string{agent, kind}, float64(a.PeakTokens), ContextBuckets)...)
+	}
+	if c.Main != nil {
+		observe(kindMain, c.Main)
+	}
+	for _, x := range c.Subagents {
+		observe(kindSubagent, &x.AgentContext)
+	}
+	return out
+}
+
+// RunContext is the context of one run with the labels of its gauges.
+type RunContext struct {
+	Namespace, Session, Pool, Agent string
+	Context                         Context
+}
+
+// Full are the gauges of the runs.
+func Full(runs []RunContext) []Sample {
+	var out []Sample
+	for _, r := range runs {
+		add := func(id, kind string, a *AgentContext) {
+			labels := []string{r.Pool, r.Agent, r.Namespace + "/" + r.Session, id, kind}
+			out = append(out, Sample{Name: ContextTokens, Labels: labels, Value: float64(a.Tokens)})
+			if a.WindowTokens > 0 {
+				out = append(out, Sample{Name: ContextWindow, Labels: labels, Value: float64(a.WindowTokens)})
+			}
+		}
+		if r.Context.Main != nil {
+			add("", "", r.Context.Main)
+		}
+		for _, x := range r.Context.Subagents {
+			add(x.ID, x.Type, &x.AgentContext)
+		}
+	}
+	return out
 }
