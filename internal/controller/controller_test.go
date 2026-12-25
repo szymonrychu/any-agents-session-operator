@@ -106,6 +106,12 @@ func (s *slots) End(context.Context, controller.SessionRef, string) error { retu
 
 func (s *slots) Cancel(context.Context, controller.SessionRef) error { return nil }
 
+func (s *slots) Event(context.Context, *v1alpha1.Session) (bool, error) { return false, nil }
+
+func (s *slots) Unused(context.Context, controller.SessionRef, string) (bool, error) {
+	return false, nil
+}
+
 func (s *slots) Continue(context.Context, *v1alpha1.Session, controller.SessionRef, int32, string, bool) error {
 	return nil
 }
@@ -586,6 +592,31 @@ func TestSessionSpecIsImmutableExceptStop(t *testing.T) {
 	s = w.session("s")
 	s.Spec.Stop = true
 	must(t, k8s.Update(context.Background(), s))
+
+	w.create(&v1alpha1.Session{ObjectMeta: w.meta("bare"), Spec: v1alpha1.SessionSpec{AgentRef: "a"}})
+	patch := func(spec string) error {
+		return k8s.Patch(context.Background(), &v1alpha1.Session{ObjectMeta: w.meta("bare")},
+			client.RawPatch(types.MergePatchType, []byte(`{"spec":`+spec+`}`)))
+	}
+	if err := patch(`{"labels":{"a":"b"}}`); !apierrors.IsInvalid(err) {
+		t.Errorf("labels without a prompt: %v", err)
+	}
+	must(t, patch(`{"prompt":"go","labels":{"a":"b"},"priority":1}`))
+	if err := patch(`{"prompt":"again"}`); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "prompt is immutable once set") {
+		t.Errorf("second prompt: %v", err)
+	}
+}
+
+func TestWarmSessionsFitThePool(t *testing.T) {
+	w := newWorld(t)
+	pool := func(name string, warm int32) error {
+		return k8s.Create(context.Background(), &v1alpha1.SessionPool{ObjectMeta: w.meta(name),
+			Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 2, WarmSessions: warm}})
+	}
+	if err := pool("over", 3); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "warmSessions must not be above maxSessions") {
+		t.Errorf("3 of 2: %v", err)
+	}
+	must(t, pool("full", 2))
 }
 
 // TestManager runs the controllers as the operator does, against the watches.

@@ -40,6 +40,8 @@ type ChatSend struct {
 	To      []Session // Ref and UID; living ones
 	Room    bool      // nobody left is no error
 	Pool    string    // instead of To: a new session there
+	// PoolGeneration is that of Pool, as Event.PoolGeneration.
+	PoolGeneration int64
 }
 
 // ChatFilter: zero fields do not filter.

@@ -241,9 +241,8 @@ spec:
             x-kubernetes-validations:
             - message: agentRef is immutable
               rule: self.agentRef == oldSelf.agentRef
-            - message: prompt is immutable
-              rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
-                || self.prompt == oldSelf.prompt)
+            - message: prompt is immutable once set
+              rule: '!has(oldSelf.prompt) || (has(self.prompt) && self.prompt == oldSelf.prompt)'
             - message: volumeClaimTemplates is immutable
               rule: has(self.volumeClaimTemplates) == has(oldSelf.volumeClaimTemplates)
                 && (!has(self.volumeClaimTemplates) || self.volumeClaimTemplates ==
@@ -252,11 +251,12 @@ spec:
               rule: has(self.volumeMounts) == has(oldSelf.volumeMounts) && (!has(self.volumeMounts)
                 || self.volumeMounts == oldSelf.volumeMounts)
             - message: priority is immutable
-              rule: has(self.priority) == has(oldSelf.priority) && (!has(self.priority)
-                || self.priority == oldSelf.priority)
+              rule: (has(self.priority) == has(oldSelf.priority) && (!has(self.priority)
+                || self.priority == oldSelf.priority)) || (!has(oldSelf.prompt) &&
+                has(self.prompt))
             - message: labels is immutable
-              rule: has(self.labels) == has(oldSelf.labels) && (!has(self.labels)
-                || self.labels == oldSelf.labels)
+              rule: (has(self.labels) == has(oldSelf.labels) && (!has(self.labels)
+                || self.labels == oldSelf.labels)) || (!has(oldSelf.prompt) && has(self.prompt))
             - message: poolRef is immutable
               rule: has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef)
                 || self.poolRef == oldSelf.poolRef)
@@ -319,6 +319,7 @@ spec:
               phase:
                 enum:
                 - Queued
+                - Warm
                 - Starting
                 - Running
                 - Finished

@@ -145,6 +145,12 @@ func (d slots) Cancel(ctx context.Context, ref controller.SessionRef) error {
 	return d.queue.Cancel(ctx, queueRef(ref))
 }
 
+func (d slots) Event(context.Context, *v1alpha1.Session) (bool, error) { return false, nil }
+
+func (d slots) Unused(context.Context, controller.SessionRef, string) (bool, error) {
+	return false, nil
+}
+
 // dispatcher makes the cluster follow the queue.
 type dispatcher struct {
 	Options
