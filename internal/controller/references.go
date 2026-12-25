@@ -175,6 +175,10 @@ func LimitsBroken(ctx context.Context, r client.Reader, before, after *v1alpha1.
 
 // uses reports that what a Session names is still needed: it may run, or its pod is not gone.
 func uses(s *v1alpha1.Session) bool {
+	// An empty one locks nothing: its pool replaces it, so nothing it names could ever go.
+	if s.Status.Phase == v1alpha1.PhaseWarm {
+		return false
+	}
 	if !s.DeletionTimestamp.IsZero() {
 		return controllerutil.ContainsFinalizer(s, SlotFinalizer)
 	}

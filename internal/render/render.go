@@ -3,6 +3,7 @@ package render
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -28,6 +29,9 @@ const (
 	LabelCreatedBy = "any-agents.io/created-by-session"
 	roleAgent      = "agent"
 )
+
+// AnnotationRevision on the Job of an empty Session is the Revision it was made from.
+const AnnotationRevision = "any-agents.io/revision"
 
 // DefaultProxyImage is the reviewed iron-proxy v0.65.0.
 const DefaultProxyImage = "docker.io/ironsh/iron-proxy@sha256:f27364d022e255a3454f997679f1d8a0eb103eeac56bd58735e20a46ac9488fe"
@@ -73,6 +77,14 @@ type Objects struct {
 	KeySecret *corev1.Secret
 	Policy    *unstructured.Unstructured
 	PVCs      []*corev1.PersistentVolumeClaim
+}
+
+// Revision is the SHA-256 of all but CA, key and claims: equal for two renderings of the same
+// input, whose CAs differ.
+func (o Objects) Revision() string {
+	// Kubernetes objects and strings only, so it always marshals.
+	raw, _ := json.Marshal([]any{o.Job, o.ProxyConfig, o.AgentConfig, o.Policy})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 // RunName names the Job and the policy of a run and prefixes its other objects. The piece of
