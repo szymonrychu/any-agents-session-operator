@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestLargeAnswers(t *testing.T) {
@@ -97,9 +99,39 @@ func TestCallsPerSession(t *testing.T) {
 	if res := h.post(toolCall("items")); res.status != http.StatusServiceUnavailable {
 		t.Errorf("one more: %+v", res)
 	}
+	if n := testutil.ToFloat64(h.gateway.Requests.WithLabelValues(http.MethodPost, "session_limit")); n != 1 {
+		t.Errorf("%v at the session limit", n)
+	}
 	close(server.release)
 	for range sessionCalls {
 		<-done
+	}
+}
+
+// A full pool shows in the gauge, and what it refuses counts as busy.
+func TestFullPool(t *testing.T) {
+	h := newHarness(t)
+	h.gateway.wait = 10 * time.Millisecond
+	release, err := h.gateway.requests.take(t.Context(), 0, requestPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if res := h.post(toolCall("items")); res.status != http.StatusServiceUnavailable {
+		t.Errorf("%+v", res)
+	}
+	if n := testutil.ToFloat64(h.gateway.Requests.WithLabelValues(http.MethodPost, "busy")); n != 1 {
+		t.Errorf("%v busy", n)
+	}
+	want := `
+# HELP aaso_mcp_gateway_pool_used_ratio Used share of a memory pool of the gateway.
+# TYPE aaso_mcp_gateway_pool_used_ratio gauge
+aaso_mcp_gateway_pool_used_ratio{pool="answers"} 0
+aaso_mcp_gateway_pool_used_ratio{pool="decoding"} 0
+aaso_mcp_gateway_pool_used_ratio{pool="requests"} 1
+`
+	if err := testutil.CollectAndCompare(h.gateway.PoolUsed, strings.NewReader(want)); err != nil {
+		t.Error(err)
 	}
 }
 

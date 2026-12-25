@@ -182,6 +182,7 @@ func runGateway(args []string) error {
 	if err := errors.Join(
 		mcpgateway.SetupDiscovery(mgr, gateway),
 		metrics.Registry.Register(gateway.Requests),
+		metrics.Registry.Register(gateway.PoolUsed),
 		mgr.Add(server),
 		mgr.AddHealthzCheck("healthz", healthz.Ping),
 		mgr.AddReadyzCheck("readyz", server.ready),

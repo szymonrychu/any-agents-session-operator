@@ -53,6 +53,11 @@ calls for up to 60s and ends its streams, which clients open again. With the gra
 Switching it on in a running release can take the gateway to one copy for a moment, because
 `replicas` leaves the manifest.
 
+The gauge `aaso_mcp_gateway_pool_used_ratio` (see "Metrics") shows when more copies help, and any
+metrics adapter, for example KEDA, can scale on it. In `aaso_mcp_gateway_requests_total` the result
+`busy` (a memory pool is full) is helped by more copies, `session_limit` (one session at its own
+limit) is not.
+
 Upgrading from 0.5.0: see the README of the repository.
 
 In a rolling update a stopping copy of the API or the gateway accepts for 5s more and gives

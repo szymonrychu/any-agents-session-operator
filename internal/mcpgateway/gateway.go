@@ -74,6 +74,8 @@ type Gateway struct {
 
 	// Requests counts the requests by method and result.
 	Requests *prometheus.CounterVec
+	// PoolUsed is the used share of each memory pool.
+	PoolUsed prometheus.Collector
 }
 
 // New returns a Gateway.
@@ -86,6 +88,7 @@ func New(o Options) *Gateway {
 			Name: "aaso_mcp_gateway_requests_total", Help: "Requests of session pods.",
 		}, []string{"method", "result"}),
 	}
+	g.PoolUsed = poolUsed{"requests": g.requests, "answers": g.answers, "decoding": g.decoding}
 	if o.ServiceNamespaces != nil {
 		g.serviceNamespaces = map[string]bool{}
 		for _, ns := range o.ServiceNamespaces {
@@ -244,7 +247,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	leave, ok := g.sessions.add(&g.sessions.calls, c.claims.Namespace+"/"+c.claims.UID, 1, sessionCalls)
 	if !ok {
-		g.busy(w, r)
+		g.busy(w, r, "session_limit")
 		return
 	}
 	defer leave()
@@ -328,9 +331,11 @@ func (g *Gateway) rejected(w http.ResponseWriter, r *http.Request, method string
 	g.refuse(w, r, method, status, id, code, text)
 }
 
-// busy refuses a request that was not sent to the server, so it is safe to repeat.
-func (g *Gateway) busy(w http.ResponseWriter, r *http.Request) {
-	g.refuse(w, r, "", http.StatusServiceUnavailable, nil, codeInternal, errBusy.Error())
+// busy refuses a request that was not sent to the server, so it is safe to repeat. result says
+// which limit was reached: "busy" for a pool, "session_limit" for the Session's own.
+func (g *Gateway) busy(w http.ResponseWriter, r *http.Request, result string) {
+	g.count(methodLabel(r), result)
+	writeError(w, http.StatusServiceUnavailable, nil, codeInternal, errBusy.Error())
 }
 
 func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
@@ -348,13 +353,13 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 	}
 	unhold, ok := g.sessions.add(&g.sessions.bytes, c.claims.Namespace+"/"+c.claims.UID, size, sessionRequests)
 	if !ok {
-		g.busy(w, r)
+		g.busy(w, r, "session_limit")
 		return
 	}
 	defer unhold()
 	release, err := g.requests.take(r.Context(), g.wait, size)
 	if err != nil {
-		g.busy(w, r)
+		g.busy(w, r, "busy")
 		return
 	}
 	defer release()
@@ -384,7 +389,7 @@ func (g *Gateway) post(w http.ResponseWriter, r *http.Request, c call) {
 func (g *Gateway) message(r *http.Request, c call, data []byte) (*exchange, func(http.ResponseWriter)) {
 	done, err := g.decoding.take(r.Context(), g.wait, decodeCost(data))
 	if err != nil {
-		return nil, func(w http.ResponseWriter) { g.busy(w, r) }
+		return nil, func(w http.ResponseWriter) { g.busy(w, r, "busy") }
 	}
 	defer done()
 	m, err := parseRequest(data)
@@ -485,12 +490,21 @@ func errorMessage(id any, code int, text string) []byte {
 
 func (g *Gateway) refuse(w http.ResponseWriter, r *http.Request, method string, status int, id any, code int, text string) {
 	if method == "" {
-		method = r.Method
-		if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, method) {
-			method = "other"
-		}
+		method = methodLabel(r)
 	}
 	g.count(method, "refused")
+	writeError(w, status, id, code, text)
+}
+
+// methodLabel is the HTTP method as a label of bounded values.
+func methodLabel(r *http.Request) string {
+	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, r.Method) {
+		return "other"
+	}
+	return r.Method
+}
+
+func writeError(w http.ResponseWriter, status int, id any, code int, text string) {
 	w.Header().Set("Content-Type", "application/json")
 	write(w, status, errorMessage(id, code, text))
 }
