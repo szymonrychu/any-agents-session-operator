@@ -46,6 +46,8 @@ webhooks:
     (dict "name" "references.any-agents.io" "operation" "DELETE"
       "resources" (list "agents" "agentauths" "agentmcpservers" "agentmcpservertooloverrides" "agenthttpegresses" "agentschats" "sessionpools")
       "condition" "not-a-namespace-deletion" "expression" "!(request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager'])")
+    (dict "name" "usage.any-agents.io" "operation" "UPDATE" "resources" (list "agentauths")
+      "condition" "is-monitored" "expression" "has(oldObject.spec.monitorUsage) && oldObject.spec.monitorUsage")
   }}
   {{- range $hooks }}
   - name: {{ .name }}
