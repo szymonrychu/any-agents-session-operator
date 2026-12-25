@@ -187,7 +187,7 @@ of this month (UTC).
 `GET /v1/usage/tokens?since=&until=&agent=&model=` answers
 `{"tokens": [{"day", "agent", "model", "input", "output", "cacheRead", "cacheCreation"}]}`,
 oldest first. Days are UTC, written as `2026-12-24`; `since` and `until` are both included and
-default to the 1st of this month and today. More than 92 days, or a day that cannot be read, is
+default to the 1st of this month and today. More than 92 days, an `until` before `since`, or a day that cannot be read, is
 400 `bad_request`. `agent` is `<namespace>/<name>`.
 
 ## What a Session can reach
@@ -217,7 +217,7 @@ A stream also ends when its API copy stops, as in an upgrade: resume it the same
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats. A client that stops reading is disconnected.
+heartbeats. A client that stops reading is disconnected: each write has 10 s to be taken.
 
 One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.

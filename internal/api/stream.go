@@ -52,12 +52,13 @@ type writer struct {
 	w      io.Writer
 	out    *http.ResponseController
 	cancel context.CancelFunc
+	wait   time.Duration
 }
 
 func (w *writer) write(text string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	err := w.out.SetWriteDeadline(time.Now().Add(clientTimeout))
+	err := w.out.SetWriteDeadline(time.Now().Add(w.wait))
 	if err == nil {
 		_, err = io.WriteString(w.w, text)
 	}
@@ -166,7 +167,7 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, c Caller) err
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	out := &writer{w: w, out: rc, cancel: cancel}
+	out := &writer{w: w, out: rc, cancel: cancel, wait: or(s.WriteWait, clientTimeout)}
 	if out.write(": stream\n\n") != nil {
 		return nil
 	}
@@ -183,6 +184,8 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request, c Caller) err
 			}
 		}
 	})
+	// The end of the response is written after this returns, under a deadline of its own.
+	defer func() { _ = rc.SetWriteDeadline(time.Now().Add(out.wait)) }()
 	// The response must outlive the heartbeat goroutine.
 	defer wg.Wait()
 	defer cancel()
