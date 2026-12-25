@@ -6,27 +6,17 @@ import (
 	"unicode"
 )
 
-// IsSpace is white space as Claude Code has it. It parses slash text with JavaScript trim and
-// search(/\s/), so the set is JS \s spelled out: unicode.IsSpace differs (it lacks U+FEFF and
-// adds U+0085).
-func IsSpace(r rune) bool {
-	switch {
-	case r >= 0x09 && r <= 0x0d, r == 0x20, r == 0xa0, r == 0x1680, r >= 0x2000 && r <= 0x200a,
-		r == 0x2028, r == 0x2029, r == 0x202f, r == 0x205f, r == 0x3000, r == 0xfeff:
-		return true
-	}
-	return false
-}
-
 // Ignorable is a character that counts for nothing, as the wrapper or Claude Code drops it: a
 // control, format, default ignorable or variation selector character that is not white space.
+// White space is unicode.IsSpace, as Claude Code sees it after the paste: the paste drops U+FEFF
+// (a format character) and turns U+0085 into a new line.
 func Ignorable(r rune) bool {
-	return !IsSpace(r) && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return !unicode.IsSpace(r) && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 var (
 	commandName    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*$`)
-	trailingMarker = regexp.MustCompile(`\n\n<!--\s*aaso\s+(?:turn|message):\s*\S+?\s*-->[\s\x{a0}\x{feff}]*$`)
+	trailingMarker = regexp.MustCompile(`\n\n<!--\s*aaso\s+(?:turn|message):\s*\S+?\s*-->[\s\x{85}\x{a0}\x{feff}]*$`)
 )
 
 // blockedCommands would end the process or change its credentials.
@@ -49,7 +39,7 @@ func ShellCommand(text string) string {
 		}
 		return r
 	}, text)
-	if !strings.HasPrefix(text, "!") || strings.TrimFunc(text[1:], IsSpace) == "" {
+	if !strings.HasPrefix(text, "!") || strings.TrimSpace(text[1:]) == "" {
 		return ""
 	}
 	return text
@@ -78,14 +68,14 @@ func SlashCommand(text string) (name, args string, ok bool) {
 	text = trailingMarker.ReplaceAllString(text, "")
 	runes := []rune(text)
 	start := 0
-	for start < len(runes) && (IsSpace(runes[start]) || Ignorable(runes[start])) {
+	for start < len(runes) && (unicode.IsSpace(runes[start]) || Ignorable(runes[start])) {
 		start++
 	}
 	if start >= len(runes) || runes[start] != '/' {
 		return "", "", false
 	}
 	end := start + 1
-	for end < len(runes) && !IsSpace(runes[end]) {
+	for end < len(runes) && !unicode.IsSpace(runes[end]) {
 		end++
 	}
 	var nb strings.Builder
@@ -98,5 +88,5 @@ func SlashCommand(text string) (name, args string, ok bool) {
 	if name != "" && !commandName.MatchString(name) {
 		return "", "", false
 	}
-	return name, strings.TrimFunc(string(runes[end:]), IsSpace), true
+	return name, strings.TrimSpace(string(runes[end:])), true
 }
