@@ -67,7 +67,7 @@ type message struct {
 	err     error
 	state   string
 	newTurn bool // it was typed as a turn of its own
-	command bool // a slash command: claude records only some
+	command bool // a slash or shell command: claude records only some
 }
 
 func (m *message) settle() {
@@ -606,8 +606,7 @@ func (r *Runtime) send(ctx context.Context, id, text string, lane session.Lane) 
 			}
 			return r.delivery(m, "duplicate"), nil
 		}
-		_, _, command := session.SlashCommand(text)
-		m := &message{done: make(chan struct{}), settled: make(chan struct{}), state: wrapperclient.MessageUnknown, command: command}
+		m := &message{done: make(chan struct{}), settled: make(chan struct{}), state: wrapperclient.MessageUnknown, command: session.Command(text)}
 		r.messages[id] = m
 		r.inflight++
 		r.activity = time.Now()

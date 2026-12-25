@@ -402,7 +402,8 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 			Finalizers: []string{controller.SlotFinalizer, cleanupFinalizer},
 		},
 		Spec: v1alpha1.SessionSpec{
-			AgentRef: pool.Spec.AgentRef, Mounts: pool.Spec.Mounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
+			AgentRef: pool.Spec.AgentRef, VolumeClaimTemplates: pool.Spec.VolumeClaimTemplates,
+			VolumeMounts: pool.Spec.VolumeMounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
 			Labels: labels, Prompt: item.Prompt, ChatRefs: pool.Spec.ChatRefs, Description: pool.Spec.Description,
 		},
 	}
@@ -456,12 +457,6 @@ func (d *dispatcher) deliver(ctx context.Context) error {
 		d.send(ctx, ref, s.UID, s.Status.Run, wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)})
 	}
 	return errors.Join(errs...)
-}
-
-// command reports a text the transcript would hold no marker of.
-func command(text string) bool {
-	_, _, ok := session.SlashCommand(text)
-	return ok
 }
 
 // waiting looks after a Session that waits without a place in the queue: it queues the next
@@ -543,7 +538,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 			}
 			// A command has no marker, so it is recorded before it goes: the same pod knows it
 			// by its id, another one must not get it.
-			marked := command(m.Text)
+			marked := session.Command(m.Text) // the transcript would hold no marker of it
 			if marked && m.SentRun != 0 && m.SentRun != run {
 				if err := d.Queue.Unconfirmed(ctx, m.ID); err != nil {
 					slog.Error("closing a command failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)

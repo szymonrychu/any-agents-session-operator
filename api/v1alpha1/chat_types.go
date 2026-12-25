@@ -24,6 +24,15 @@ type AgentsChatSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=87600
 	HistoryHours *int32 `json:"historyHours,omitempty"`
+	// EnableSlashCommands lets a text that is a "/" command run in the session it goes to.
+	// +kubebuilder:default=false
+	EnableSlashCommands bool `json:"enableSlashCommands,omitempty"`
+	// EnableAtCommands lets an "@" in a text attach a file or start a subagent there.
+	// +kubebuilder:default=false
+	EnableAtCommands bool `json:"enableAtCommands,omitempty"`
+	// EnableExclCommands lets a text that starts with "!" run in the shell there.
+	// +kubebuilder:default=false
+	EnableExclCommands bool `json:"enableExclCommands,omitempty"`
 }
 
 type AgentsChatStatus struct {

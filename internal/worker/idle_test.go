@@ -58,7 +58,14 @@ func (w *world) nothingLeft(session, uid string) {
 }
 
 func (w *world) volume(p *v1alpha1.SessionPool) {
-	p.Spec.Mounts = []v1alpha1.Mount{{Name: "work", MountPath: "/workspace", Template: &v1alpha1.VolumeTemplate{Size: resource.MustParse("1Gi")}}}
+	p.Spec.VolumeClaimTemplates = []v1alpha1.VolumeClaimTemplate{{
+		Metadata: v1alpha1.VolumeClaimMetadata{Name: "work"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		},
+	}}
+	p.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "work", MountPath: "/workspace"}}
 }
 
 // first waits for the first turn of a Session and returns its uid.

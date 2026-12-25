@@ -8,7 +8,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0
   selfCommand:
     enabled: true
     allowedCommands:        # the default, written out

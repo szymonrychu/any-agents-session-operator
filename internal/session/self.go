@@ -25,13 +25,13 @@ type selfState struct {
 
 // SelfCommand holds command until the running turn is over, then runs it as a turn of its own,
 // followed by next (or a default text) as another one. It fails with ErrSlashCommand unless
-// command is a slash command that may be typed and next is not one, and with ErrNotReady when
+// command is a slash command that may be typed and next is no command, and with ErrNotReady when
 // claude is not up.
 func (s *Session) SelfCommand(command, next string) error {
 	if _, _, ok := SlashCommand(command); !ok || Blocked(command) {
 		return ErrSlashCommand
 	}
-	if _, _, ok := SlashCommand(next); ok {
+	if Command(next) {
 		return ErrSlashCommand
 	}
 	s.mu.Lock()

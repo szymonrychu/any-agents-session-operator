@@ -74,55 +74,6 @@ spec:
                   type: string
                 maxProperties: 64
                 type: object
-              mounts:
-                items:
-                  properties:
-                    existingClaim:
-                      maxLength: 253
-                      type: string
-                    mountPath:
-                      maxLength: 1024
-                      pattern: ^/
-                      type: string
-                    name:
-                      maxLength: 40
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                      type: string
-                    readOnly:
-                      type: boolean
-                    subPath:
-                      maxLength: 1024
-                      type: string
-                    template:
-                      properties:
-                        accessModes:
-                          items:
-                            type: string
-                          maxItems: 4
-                          type: array
-                        size:
-                          anyOf:
-                          - type: integer
-                          - type: string
-                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                          x-kubernetes-int-or-string: true
-                        storageClassName:
-                          type: string
-                      required:
-                      - size
-                      type: object
-                  required:
-                  - mountPath
-                  - name
-                  type: object
-                  x-kubernetes-validations:
-                  - message: set exactly one of existingClaim and template
-                    rule: has(self.existingClaim) != has(self.template)
-                maxItems: 16
-                type: array
-                x-kubernetes-list-map-keys:
-                - name
-                x-kubernetes-list-type: map
               poolRef:
                 maxLength: 253
                 minLength: 1
@@ -135,6 +86,155 @@ spec:
                 type: string
               stop:
                 type: boolean
+              volumeClaimTemplates:
+                items:
+                  properties:
+                    metadata:
+                      properties:
+                        annotations:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        labels:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        name:
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    spec:
+                      properties:
+                        accessModes:
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        dataSource:
+                          properties:
+                            apiGroup:
+                              type: string
+                            kind:
+                              type: string
+                            name:
+                              type: string
+                          required:
+                          - kind
+                          - name
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        dataSourceRef:
+                          properties:
+                            apiGroup:
+                              type: string
+                            kind:
+                              type: string
+                            name:
+                              type: string
+                            namespace:
+                              type: string
+                          required:
+                          - kind
+                          - name
+                          type: object
+                        resources:
+                          properties:
+                            limits:
+                              additionalProperties:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              type: object
+                            requests:
+                              additionalProperties:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              type: object
+                          type: object
+                        selector:
+                          properties:
+                            matchExpressions:
+                              items:
+                                properties:
+                                  key:
+                                    type: string
+                                  operator:
+                                    type: string
+                                  values:
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        storageClassName:
+                          type: string
+                        volumeAttributesClassName:
+                          type: string
+                        volumeMode:
+                          type: string
+                        volumeName:
+                          type: string
+                      type: object
+                  required:
+                  - metadata
+                  - spec
+                  type: object
+                  x-kubernetes-validations:
+                  - message: spec.accessModes is required
+                    rule: has(self.spec.accessModes) && size(self.spec.accessModes)
+                      > 0
+                  - message: spec.resources.requests.storage is required
+                    rule: has(self.spec.resources) && has(self.spec.resources.requests)
+                      && 'storage' in self.spec.resources.requests
+                maxItems: 16
+                type: array
+              volumeMounts:
+                items:
+                  properties:
+                    bindMountOptions:
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    mountPath:
+                      type: string
+                    mountPropagation:
+                      type: string
+                    name:
+                      type: string
+                    readOnly:
+                      type: boolean
+                    recursiveReadOnly:
+                      type: string
+                    subPath:
+                      type: string
+                    subPathExpr:
+                      type: string
+                  required:
+                  - mountPath
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
             required:
             - agentRef
             type: object
@@ -144,9 +244,13 @@ spec:
             - message: prompt is immutable
               rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
                 || self.prompt == oldSelf.prompt)
-            - message: mounts is immutable
-              rule: has(self.mounts) == has(oldSelf.mounts) && (!has(self.mounts)
-                || self.mounts == oldSelf.mounts)
+            - message: volumeClaimTemplates is immutable
+              rule: has(self.volumeClaimTemplates) == has(oldSelf.volumeClaimTemplates)
+                && (!has(self.volumeClaimTemplates) || self.volumeClaimTemplates ==
+                oldSelf.volumeClaimTemplates)
+            - message: volumeMounts is immutable
+              rule: has(self.volumeMounts) == has(oldSelf.volumeMounts) && (!has(self.volumeMounts)
+                || self.volumeMounts == oldSelf.volumeMounts)
             - message: priority is immutable
               rule: has(self.priority) == has(oldSelf.priority) && (!has(self.priority)
                 || self.priority == oldSelf.priority)

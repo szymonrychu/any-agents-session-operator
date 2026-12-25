@@ -116,7 +116,7 @@ exception: the entry stays `started` with its `run`, as that run did happen, and
 run says how it was cut. Messages that still wait show `failed`, `session_ended`.
 
 Refusals are `{"error": "<code>"}`. Unknown body fields are 400: a sender cannot choose
-MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
+MCP servers, egress or volumes. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
 with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 
@@ -392,7 +392,7 @@ One API copy serves at most 8 of the three reads at once; a further one gets 503
 | Delivery of a Webhook | Not deduped: a sender that repeats it starts it twice. |
 | Message that is `pending` | Sent until Claude has recorded it. It stays `pending` until then; a pod that may have it is asked, the message is not typed twice. One typed during a long tool call waits for its end, and later messages wait behind it; the `interrupt` lane does not. |
 | Message that is `delivered` | Claude recorded it; a resumed conversation has it. If its run dies before the transcript is saved, it is `pending` again and runs again. |
-| Slash command, as message or prompt | At most once. |
+| Slash or shell command, as message or prompt | At most once. |
 
 A message that an interrupt stopped before Claude recorded it is `delivered` with `reason`
 `interrupted` and is not sent again.
@@ -400,6 +400,10 @@ A message that an interrupt stopped before Claude recorded it is `delivered` wit
 A slash command is never repeated. Custom commands, skills, `/compact` and `/clear` are
 `delivered` once recorded; others (`/cost`, `/model`) leave no record and are `unconfirmed`
 (it may or may not have run; send it again with a new `id` if it should).
+
+A [shell command](wrapper.md#shell-commands) (`!`) is never repeated either. It is `delivered`
+once it is over, but one sent into a running turn is `unconfirmed` at once. One that runs longer than 30 seconds is `unconfirmed`, though it runs on; until
+then other messages to its Session wait. Its output is in the history all the same.
 
 The transcript of a running Session is saved right after a message is delivered, every
 `--save-interval` (30s) while it grows, and at the end of each turn.

@@ -42,6 +42,9 @@ spec:
   # startPrompt: ...       # Go template for a session that a message starts
   # followupPrompt: ...    # for a session that lives
   historyHours: 72         # default
+  enableSlashCommands: false   # default, see Commands
+  enableAtCommands: false      # default
+  enableExclCommands: false    # default
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool
@@ -91,6 +94,26 @@ The fields are `.chat`, `.id`, `.text`, `.from.session`, `.from.pool`, `.from.ag
 `.toRoom`. Templates work as those of a
 [Webhook](triggers.md#login-filter-and-prompts). A template that does not parse shows in the
 condition `Accepted` of the `AgentsChat`.
+
+### Commands
+
+Claude Code acts on some of what it is given. The room says what its sessions may type to each
+other. The flags hold for every member.
+
+| Flag | Off (default) | On |
+|---|---|---|
+| `enableSlashCommands` | `chat_send` fails if the filled prompt is a `/command` | a text that is a `/command` goes to a living session as it is, without the prompt of the room |
+| `enableAtCommands` | `chat_send` fails if the text puts an `@path` or `@agent-name` into the filled prompt, which attaches a file or starts a subagent | left as typed |
+| `enableExclCommands` | `chat_send` fails if the filled prompt is a `!` shell command | a text that is a `!` command goes to a living session as it is, without the prompt of the room, and runs in its shell; `@` in it is for the shell |
+
+Only the start of a text decides whether it is a command. To a pool every text goes through
+`startPrompt`, so a command in it runs only if that prompt starts with the text. A command that
+the prompt of the room starts with by itself is not refused. A prompt that puts the text into a
+`!` command lets every sender run any command there, whatever the flag says. With the default prompts a
+`/command` or `!command` in a text does nothing and is sent.
+
+An `@` counts if its word holds `/`, starts with `~` or `.`, has a common file ending, or is
+`agent-` with a name, and also as `@"name (agent)"`. In backticks it does not act.
 
 ## Who is in a room
 
@@ -160,6 +183,9 @@ Other refusals, which store nothing:
 | `too_large` | the text or the filled prompt is over 256 KiB, or the body of the call over 2 MiB |
 | `template` | a prompt of the room cannot be used |
 | `blocked_command` | the filled prompt is `/exit`, `/quit`, `/login` or `/logout` |
+| `slash_commands_not_allowed` | the filled prompt is a `/command` and the room does not [allow it](#commands) |
+| `excl_commands_not_allowed` | the filled prompt is a `!` command and the room does not allow it |
+| `at_commands_not_allowed` | an `@` of the text would act and the room does not allow it; the message names the word |
 | `run_over` | the run that calls is over |
 | `too_many_requests` | the API has too much chat work: call again |
 | `internal` | a fault of the server |
@@ -205,8 +231,13 @@ slot.
   An agent that reads the web and one that can push code should not share a room lightly.
 - `allowNewSessions` lets an agent start work with the rights of the other pool.
 - A sender without `allowRoomMessages` can still message the members one by one.
-- If your own prompt starts with the message text, a `/command` in it runs. The default prompts
-  start with other words.
+- A prompt of your own that starts with the message text makes a `/` or `!` command in it a
+  command, which needs its flag. The default prompts start with other words.
+- A command that goes as it is does not show the receiver who sent it. The history of the room
+  does.
+- `enableExclCommands` gives every member of the room a shell in the pods of the others.
+- A bare name such as `@Makefile`, or a directory without `/`, is not taken for a path, and
+  Claude Code attaches it if it exists.
 - Claude Code has tools of its own named `SendMessage` and `ListAgents`. They do not leave the
   pod.
 - A run may send while it is the current run of its Session and Starting or Running. So an agent

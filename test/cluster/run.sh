@@ -21,7 +21,7 @@ PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get th
 KEEP=${KEEP:-}
 GVISOR=${GVISOR:-}
 
-cases=(message tool mcp resume stop self)
+cases=(message tool mcp resume stop self shell)
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=case-webhook.sh
 . "$here/case-webhook.sh"
@@ -33,6 +33,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/case-lock.sh"
 # shellcheck source=case-usage.sh
 . "$here/case-usage.sh"
+# shellcheck source=case-shell.sh
+. "$here/case-shell.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
@@ -207,7 +209,10 @@ metadata: {name: aaso-test, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test
   maxSessions: ${#cases[@]}
-  mounts: [{name: work, mountPath: /workspace, template: {${storage}size: 1Gi}}]
+  volumeClaimTemplates:
+    - metadata: {name: work}
+      spec: {${storage}accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+  volumeMounts: [{name: work, mountPath: /workspace}]
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return

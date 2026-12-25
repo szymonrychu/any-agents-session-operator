@@ -100,6 +100,7 @@ func TestAllowedCommands(t *testing.T) {
 		{defaultList, "compact", "", false},
 		{own, "/exit", "", false},
 		{defaultList, "/compact", "/config", false},
+		{defaultList, "/compact", "!ls", false},
 		{defaultList, "/compact", "/etc/hosts is wrong", true},
 		{defaultList, "/compact a\x00b", "", false},
 		{defaultList, "/compact", "a\x00b", false},
