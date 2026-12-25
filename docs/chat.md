@@ -108,7 +108,8 @@ other. The flags hold for every member.
 
 Only the start of a text decides whether it is a command. To a pool every text goes through
 `startPrompt`, so a command in it runs only if that prompt starts with the text. A command that
-the prompt of the room starts with by itself is not refused. With the default prompts a
+the prompt of the room starts with by itself is not refused. A prompt that puts the text into a
+`!` command lets every sender run any command there, whatever the flag says. With the default prompts a
 `/command` or `!command` in a text does nothing and is sent.
 
 An `@` counts if its word holds `/`, starts with `~` or `.`, has a common file ending, or is

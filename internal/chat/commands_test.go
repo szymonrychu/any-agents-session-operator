@@ -36,6 +36,9 @@ func TestAtWords(t *testing.T) {
 		"@application.properties @x.dockerignore @SECRET.TXT": {"@application.properties", "@x.dockerignore", "@SECRET.TXT"},
 		"@\x01.. @secret\x01.txt":                             {"@..", "@secret.txt"},
 		" \u200b@/x":                                          {"@/x"},
+		"see \ufe0f@/a \u034f@/b \u3164@/c":                   {"@/a", "@/b", "@/c"},
+		"a\u0085@x.txt\u0085b":                                {"@x.txt"},
+		"\ufe0f@agent-reviewer":                               {"@agent-reviewer"},
 		"@agent-reviewer":                                     {"@agent-reviewer"},
 		`@agent-tester, @agent-general-purpose. @"tester (agent)"`: {
 			"@agent-tester,", "@agent-general-purpose.", `@"tester (agent)"`,

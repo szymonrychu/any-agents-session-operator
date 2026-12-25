@@ -659,6 +659,7 @@ func TestInterruptBeforeAReplyIsFastAndDoesNotResendTheOldPrompt(t *testing.T) {
 
 const shellTurns = `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^!quiet", "quiet": true},
 	{"match": "^!long", "seconds": 60},
+	{"match": "^behind", "steps": [{"sleep": 2}, {"text": "answered behind"}]},
 	{"match": "^slow", "steps": [{"sleep": 1.5}, {"tool": "Bash", "result": "ok"}, {"text": "slow done"}]}]}`
 
 func (g *rig) shellRuns() []string {
@@ -725,6 +726,24 @@ func TestInterruptAShellCommand(t *testing.T) {
 	ev.wait(t, "completed", func(e sse) bool {
 		return e.Type == "turn.completed" && e.Data["turn_id"] == out["turn_id"] && e.Data["text"] == "echo: next one"
 	})
+}
+
+func TestAMessageBehindAnInterruptedShellCommandIsAnswered(t *testing.T) {
+	g := newRig(t, shellTurns, func(c *Config) { c.ConfirmTimeout = 100 * time.Millisecond })
+	ev := g.events("")
+	g.start("!long")
+	for deadline := time.Now().Add(time.Minute); len(g.shellRuns()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command does not run")
+		}
+	}
+	if code, out := g.message("m1", "behind it"); code != 202 {
+		t.Fatalf("message = %d %v", code, out)
+	}
+	if code, out := g.do("POST", "/v1/interrupt", ""); code != 200 {
+		t.Fatalf("interrupt = %d %v", code, out)
+	}
+	ev.wait(t, "the answer", func(e sse) bool { return e.Type == "turn.completed" && e.Data["text"] == "answered behind" })
 }
 
 func TestTurnMaxIsOffUnlessSet(t *testing.T) {

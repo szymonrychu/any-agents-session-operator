@@ -1355,7 +1355,7 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 }
 
 // Interrupt interrupts the running turn: one ESC, then up to InterruptSettle for the transcript
-// interrupt line, then a second ESC. The turn ends as interrupted either way (Claude runs no Stop
+// interrupt line, then a second ESC (none for a shell command cut short). The turn ends as interrupted either way (Claude runs no Stop
 // hook for an interrupted turn). It returns ErrNoTurn when no turn runs.
 func (s *Session) Interrupt(ctx context.Context) error {
 	s.mu.Lock()
@@ -1385,7 +1385,8 @@ func (s *Session) interrupt(ctx context.Context, t *turn, how outcome, reason st
 	s.pending = p
 	proc := s.proc
 	settle := s.cfg.Timings.InterruptSettle
-	if t.shell != "" && !t.answered {
+	cut := t.shell != "" && !t.answered
+	if cut {
 		settle = s.cfg.Timings.EscSpacing // claude writes no line for a shell command cut short
 	}
 	s.mu.Unlock()
@@ -1395,8 +1396,10 @@ func (s *Session) interrupt(ctx context.Context, t *turn, how outcome, reason st
 		select {
 		case <-p.seen:
 		case <-time.After(settle):
-			slog.Warn("no interrupt line, sending a second ESC", "turn", t.id)
-			_, _ = proc.Escape(guard)
+			if !cut { // claude runs a message queued behind the command at once: a second ESC would hit it
+				slog.Warn("no interrupt line, sending a second ESC", "turn", t.id)
+				_, _ = proc.Escape(guard)
+			}
 		case <-ctx.Done():
 		}
 	}
