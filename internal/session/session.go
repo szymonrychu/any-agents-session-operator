@@ -10,6 +10,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -101,6 +102,8 @@ type turn struct {
 	typed    string // squashed prompt and message texts, to tell fatal patterns apart from echoes
 	lastText string
 	command  string // slash command the turn types, lower case
+	shell    string // shell command the turn types, as typed
+	quiet    bool   // claude answers the shell command neither with text nor with a Stop
 	ref      string // the caller's id of the text, typed as a marker next to the turn's
 	answered bool   // claude showed it works on the turn
 	started  time.Time
@@ -706,8 +709,11 @@ func (s *Session) blockedLocked(ids []string) {
 
 // typedPrompt is what is pasted for the turn.
 func (t *turn) typedPrompt() string {
-	if t.command != "" {
+	switch {
+	case t.command != "":
 		return t.text
+	case t.shell != "":
+		return t.shell
 	}
 	return shellSafe(t.text) + refMarker(t.ref) + "\n\n<!-- aaso turn: " + t.id + " -->"
 }
@@ -858,6 +864,10 @@ func (s *Session) onTranscript(records []transcript.Event) {
 			s.wholeOutput(&ev)
 		}
 		s.mu.Lock()
+		if t := s.cur; t != nil && t.shell != "" && ev.Meta && !ev.Sidechain && t.covers(ev) &&
+			strings.HasPrefix(ev.Text, "<local-command-caveat>") {
+			t.quiet = true
+		}
 		// Records of subagents and those claude wrote itself are logged and nothing else.
 		if ev.Sidechain || ev.Meta {
 			s.logLocked(ev)
@@ -904,12 +914,33 @@ func (s *Session) recordLocked(ev transcript.Event) {
 		s.dialogOpen = false
 	}
 	s.logLocked(ev)
+	if ev.Kind == transcript.UserPrompt {
+		s.shellRecordLocked(ev)
+	}
 	if ev.Kind == transcript.Interrupted {
 		s.dialogOpen = false
 		// A line written late belongs to a turn that already ended.
 		if s.cur == nil || s.cur.covers(ev) {
 			s.onInterruptLineLocked()
 		}
+	}
+}
+
+// shellRecordLocked: claude writes the records of a shell command once it is over. They carry
+// no marker, so they confirm the text of the running turn.
+func (s *Session) shellRecordLocked(ev transcript.Event) {
+	t := s.cur
+	if t == nil || t.shell == "" || !t.covers(ev) {
+		return
+	}
+	switch {
+	case strings.HasPrefix(ev.Text, "<bash-input>"):
+		s.answeredLocked(t)
+		if t.ref != "" {
+			s.emit(Event{Type: EventMarkerRead, MessageID: t.ref, TurnID: t.id})
+		}
+	case t.quiet && strings.HasPrefix(ev.Text, "<bash-stdout>"):
+		s.endTurnLocked(t, outCompleted, "", "")
 	}
 }
 
@@ -1128,6 +1159,9 @@ func (s *Session) beginLocked(text, ref, source string) *turn {
 		s.command = [2]string{name, ref}
 		s.lastMarker = t.id // no marker is typed: it would become the command's argument
 	}
+	if t.shell = ShellCommand(text); t.shell != "" {
+		s.lastMarker = t.id // no marker is typed here either
+	}
 	// Claude may not record a slash command: only then does the turn carry the text.
 	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: source})
 	return t
@@ -1245,7 +1279,9 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 	if Blocked(text) {
 		return Delivery{}, ErrSlashCommand
 	}
-	_, _, command := SlashCommand(text)
+	_, _, slash := SlashCommand(text)
+	shell := ShellCommand(text)
+	command := slash || shell != ""
 	s.mu.Lock()
 	if turnID != "" && (s.cur == nil || s.cur.id != turnID) {
 		s.mu.Unlock()
@@ -1286,7 +1322,7 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		defer s.mu.Unlock()
 		return s.cur == t && s.state == StateBusy && !s.dialogOpen
 	}
-	typed := text
+	typed := cmp.Or(shell, text)
 	if !command {
 		typed = shellSafe(text) + refMarker(ref) + "\n\n<!-- aaso message: " + m.id + " -->"
 	}
@@ -1308,9 +1344,11 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		}
 	}
 	if command { // claude shows no marker for it: nothing tells whether or when it ran
-		s.mu.Lock()
-		s.menuAhead = true
-		s.mu.Unlock()
+		if slash { // the ESC before the next prompt would end a running shell command
+			s.mu.Lock()
+			s.menuAhead = true
+			s.mu.Unlock()
+		}
 		s.emit(Event{Type: events.MessageQueued, MessageID: m.id, TurnID: t.id, Text: text})
 	}
 	return Delivery{TurnID: t.id, MessageID: m.id, Queued: command}, nil
@@ -1346,13 +1384,17 @@ func (s *Session) interrupt(ctx context.Context, t *turn, how outcome, reason st
 	p := &pendingInterrupt{turn: t, seen: make(chan struct{}), finished: make(chan struct{}), how: how, reason: reason}
 	s.pending = p
 	proc := s.proc
+	settle := s.cfg.Timings.InterruptSettle
+	if t.shell != "" && !t.answered {
+		settle = s.cfg.Timings.EscSpacing // claude writes no line for a shell command cut short
+	}
 	s.mu.Unlock()
 
 	guard := func() bool { return s.isCurrent(t) }
 	if _, err := proc.Escape(guard); err == nil {
 		select {
 		case <-p.seen:
-		case <-time.After(s.cfg.Timings.InterruptSettle):
+		case <-time.After(settle):
 			slog.Warn("no interrupt line, sending a second ESC", "turn", t.id)
 			_, _ = proc.Escape(guard)
 		case <-ctx.Done():
