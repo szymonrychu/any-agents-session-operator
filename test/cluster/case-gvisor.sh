@@ -63,7 +63,7 @@ else
   }
   gv_agent_end() { # "<exit code> <reason>" of the agent container
     jq -r '.status.containerStatuses[]? | select(.name == "agent") | .state.terminated // empty | "\(.exitCode) \(.reason)"' \
-      "$tmp/$case.watch" 2>/dev/null | head -n 1
+      "$tmp/$case.watch" 2>/dev/null | head -n 1 || true # kubectl may be writing the last object
   }
   gv_ended() { [[ -n $(gv_agent_end) ]]; }
 
@@ -131,7 +131,7 @@ YAML
     end=$(gv_agent_end)
     case ${end%% *} in 0 | 5) ;; *) fail "the wrapper did not end by itself: $end" ;; esac
     wait_for 180 'run 1 in the history' run_listed
-    log=$(curl -fsS --max-time 15 "$API/history/$(jq -r '"\(.uid)/\(.run)"' <<<"$found")?view=full" | jq -c '.events[]')
+    log=$(run_events "$(jq -r .uid <<<"$found")" 1) || fail 'the events of run 1 were not read'
     said="handover: aaso-test says stop"
     check 'the stop message was not typed' in_log '.type == "user.message" and .source == "stop"'
     check 'the turn did not complete with the handover' in_log '.type == "turn.completed" and .text == $t' --arg t "$said"
