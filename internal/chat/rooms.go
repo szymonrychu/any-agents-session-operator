@@ -33,9 +33,10 @@ type Error struct{ Code, Text string }
 func (e Error) Error() string { return e.Code + ": " + e.Text }
 
 var (
-	errNoChat    = Error{"not_found", "no such chat"}
-	errNoPool    = Error{"not_found", "no such pool in this chat"}
-	errNoSession = Error{"not_found", "no such session in this chat, it may have ended"}
+	errNoChat     = Error{"not_found", "no such chat"}
+	errNoPool     = Error{"not_found", "no such pool in this chat"}
+	errNoSession  = Error{"not_found", "no such session in this chat, it may have ended"}
+	errOwnSession = Error{"own_session", "this is your own session"}
 )
 
 // Store is what the rooms need of queue.Queue.
@@ -81,6 +82,7 @@ type SendRequest struct {
 type SendAnswer struct {
 	ID       string   `json:"id"`
 	Sessions []string `json:"sessions"`
+	State    string   `json:"state,omitempty"` // of a Start with a key, as POST /v1/messages says it
 }
 
 type Message struct {
@@ -123,6 +125,7 @@ func (r *Rooms) pools(ctx context.Context, namespace string) ([]v1alpha1.Session
 type living struct {
 	Member
 	uid     string // of the object; empty while there is none
+	key     string
 	running bool
 	rooms   []v1alpha1.ChatRef
 }
@@ -136,7 +139,7 @@ func (r *Rooms) living(ctx context.Context, namespace string, pools []v1alpha1.S
 	}
 	var out []living
 	for _, row := range rows {
-		l := living{Member: Member{Name: row.Ref.Name, Pool: row.Pool, State: "waiting"}}
+		l := living{Member: Member{Name: row.Ref.Name, Pool: row.Pool, State: "waiting"}, key: row.Key}
 		var s v1alpha1.Session
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: row.Ref.Name}, &s)
 		switch {
@@ -228,8 +231,9 @@ func (r *Rooms) Send(ctx context.Context, sender *v1alpha1.Session, req SendRequ
 }
 
 // Start is a message that starts a new session in a pool of the room. It goes into the start
-// prompt of the room, which says who sent it and how to answer.
-func (r *Rooms) Start(ctx context.Context, sender *v1alpha1.Session, name, pool, text string) (SendAnswer, error) {
+// prompt of the room, which says who sent it and how to answer. With a key the living session of
+// pool and key gets it instead, in the followup prompt.
+func (r *Rooms) Start(ctx context.Context, sender *v1alpha1.Session, name, pool, key, text string) (SendAnswer, error) {
 	room, _, send, err := r.message(ctx, sender, name, text)
 	if err != nil {
 		return SendAnswer{}, err
@@ -244,7 +248,23 @@ func (r *Rooms) Start(ctx context.Context, sender *v1alpha1.Session, name, pool,
 	if i < 0 {
 		return SendAnswer{}, errNoPool
 	}
-	send.Pool, send.PoolGeneration = pool, pools[i].Generation
+	send.Pool, send.PoolGeneration, send.Key = pool, pools[i].Generation, key
+	if key == "" {
+		return r.store(ctx, room.Spec, sender, send)
+	}
+	all, err := r.living(ctx, sender.Namespace, pools)
+	if err != nil {
+		return SendAnswer{}, err
+	}
+	if slices.ContainsFunc(all, func(l living) bool { return l.Pool == pool && l.key == key && l.Name == sender.Name }) {
+		return SendAnswer{}, errOwnSession
+	}
+	// A Session keeps the rooms it started with: its pool may have joined this one since.
+	if slices.ContainsFunc(all, func(l living) bool {
+		return l.Pool == pool && l.key == key && refTo(l.rooms, name) < 0
+	}) {
+		return SendAnswer{}, Error{"session_not_in_chat", "the session of this key is not in this chat, it could not answer there"}
+	}
 	return r.store(ctx, room.Spec, sender, send)
 }
 
@@ -283,6 +303,16 @@ func (r *Rooms) store(ctx context.Context, spec v1alpha1.AgentsChatSpec, sender 
 	if send.Prompt, err = fill(spec, sender, send); err != nil {
 		return SendAnswer{}, err
 	}
+	var stored queue.Stored
+	if send.Key != "" {
+		// Whether a Session of the key lives is decided as the message is stored: both prompts.
+		followup := send
+		followup.Pool = ""
+		if send.Followup, err = fill(spec, sender, followup); err != nil {
+			return SendAnswer{}, err
+		}
+		send.Stored = &stored
+	}
 	sent, err := r.Queue.SendChat(ctx, send)
 	if errors.Is(err, queue.ErrNotFound) {
 		err = errNoSession // it ended since it was looked up
@@ -294,6 +324,12 @@ func (r *Rooms) store(ctx context.Context, spec v1alpha1.AgentsChatSpec, sender 
 	for _, s := range sent {
 		out.Sessions = append(out.Sessions, s.Name)
 	}
+	if send.Key != "" {
+		out.State = string(stored.Item.State)
+		if stored.Outcome == queue.OutcomeSent {
+			out.State = string(stored.Message.State)
+		}
+	}
 	return out, nil
 }
 
@@ -303,7 +339,7 @@ func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1a
 ) error {
 	switch {
 	case req.Session == sender.Name:
-		return Error{"own_session", "this is your own session"}
+		return errOwnSession
 	case req.Room && !ref.AllowRoomMessages:
 		return Error{"room_messages_not_allowed", "your session may not message the whole chat"}
 	}

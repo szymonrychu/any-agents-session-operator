@@ -34,6 +34,7 @@ type sessionStartArgs struct {
 	Pool      string `json:"pool"`
 	Text      string `json:"text" jsonschema:"the first message of the new session"`
 	ReplyChat string `json:"replyChat,omitempty" jsonschema:"a room that you and the pool are in, to get an answer"`
+	Key       string `json:"key,omitempty" jsonschema:"only with replyChat: the text goes to the living Session of pool and key, else a new one gets this key; a Matrix room is matrix/<room object>"`
 }
 
 type sessionArgs struct {
@@ -316,7 +317,7 @@ func (s *server) tools() {
 				ID: m.ID, Namespace: m.Namespace, Session: m.Session, Text: m.Text, Lane: m.Lane,
 			})
 		})
-	add(s, "session_start", "Start a new Session in a pool with text as its first message; find pools with pool_list. If you want an answer, give replyChat, a room that you and the pool are in, so that the new Session learns who you are and how to answer. Every call starts another Session.", true,
+	add(s, "session_start", "Start a new Session in a pool with text as its first message; find pools with pool_list. If you want an answer, give replyChat, a room that you and the pool are in, so that the new Session learns who you are and how to answer. Every call without key starts another Session. With key, state is pending if a living Session took the text and none was started.", true,
 		func(in sessionStartArgs) string { return in.Namespace + "/" + in.Pool },
 		s.sessionStart)
 	add(s, "pool_list", "List the pools where session_start can start a Session, with their rooms. While there is a next, pass it as after.", false, nil,
@@ -363,6 +364,9 @@ func (s *server) sessionStart(ctx context.Context, in sessionStartArgs) (any, er
 	if in.Pool == "" {
 		return nil, refusal{Code: "bad_request", Field: "pool"}
 	}
+	if in.Key != "" && (in.ReplyChat == "" || !api.ValidKey(in.Key)) {
+		return nil, refusal{Code: "bad_request", Field: "key"}
+	}
 	if in.ReplyChat == "" {
 		if err := s.commands.check("text", in.Text); err != nil {
 			return nil, err
@@ -393,12 +397,16 @@ func (s *server) sessionStart(ctx context.Context, in sessionStartArgs) (any, er
 		return nil, refusal{Code: "bad_request", Field: "namespace"}
 	}
 	rooms := &chat.Rooms{Client: s.api.Client, Queue: s.api.Queue}
-	sent, err := rooms.Start(ctx, sender, in.ReplyChat, in.Pool, in.Text)
+	sent, err := rooms.Start(ctx, sender, in.ReplyChat, in.Pool, in.Key, in.Text)
 	if err != nil {
 		return nil, err
 	}
-	// A message to a pool goes to the one Session it starts.
-	return map[string]string{"id": sent.ID, "session": sent.Sessions[0]}, nil
+	// A message to a pool goes to one Session.
+	out := map[string]string{"id": sent.ID, "session": sent.Sessions[0]}
+	if sent.State != "" {
+		out["state"] = sent.State
+	}
+	return out, nil
 }
 
 // part is the event from offset on, as much as fits, cut between two characters; a second

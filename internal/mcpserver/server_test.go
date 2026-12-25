@@ -75,6 +75,9 @@ func (q *fakeQueue) Living(context.Context, string) ([]queue.Living, error) { re
 
 func (q *fakeQueue) SendChat(_ context.Context, s queue.ChatSend) ([]queue.SessionRef, error) {
 	q.sent = append(q.sent, s)
+	if s.Stored != nil {
+		*s.Stored = queue.Stored{Outcome: queue.OutcomeStarted, Item: queue.Item{State: queue.StateQueued}}
+	}
 	return []queue.SessionRef{{Namespace: s.Message.Namespace, Name: "session-new"}}, nil
 }
 
@@ -653,6 +656,34 @@ func TestSessionStartWithReplyChat(t *testing.T) {
 		!strings.Contains(got.Prompt, `call chat_send with chat "room" and session "planner"`) {
 		t.Errorf("stored %+v", got)
 	}
+
+	args["key"] = "matrix/team-room"
+	res = call(t, e, "uid-planner")
+	got = e.queue.sent[len(e.queue.sent)-1]
+	if res.IsError || decoded(t, text(res))["state"] != "queued" || got.Key != "matrix/team-room" ||
+		got.Followup == "" || !strings.Contains(got.Followup, "review it") {
+		t.Fatalf("with a key: %s, %+v", text(res), got)
+	}
+
+	outside := object("team", "outside")
+	e = newEnv(t, interceptor.Funcs{}, sender.DeepCopy(), pool.DeepCopy(), outside)
+	e.queue.living = []queue.Living{{Ref: queue.SessionRef{Namespace: "team", Name: "outside"},
+		UID: string(outside.UID), Pool: "helpers", Key: "matrix/team-room"}}
+	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["error"] != "session_not_in_chat" || len(e.queue.sent) != 0 {
+		t.Errorf("a session of the key outside the room: %s", text(res))
+	}
+	e = newEnv(t, interceptor.Funcs{}, sender.DeepCopy(), pool.DeepCopy())
+	e.queue.living = []queue.Living{{Ref: queue.SessionRef{Namespace: "team", Name: "planner"},
+		UID: "uid-planner", Pool: "helpers", Key: "matrix/team-room"}}
+	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["error"] != "own_session" || len(e.queue.sent) != 0 {
+		t.Errorf("the key of the caller: %s", text(res))
+	}
+	delete(args, "replyChat")
+	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["field"] != "key" {
+		t.Errorf("key without replyChat: %s", text(res))
+	}
+	delete(args, "key")
+	args["replyChat"] = "room"
 
 	stopped := sender.DeepCopy()
 	stopped.Spec.Stop = true

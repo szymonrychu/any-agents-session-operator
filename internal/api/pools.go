@@ -88,7 +88,8 @@ func entryID(id uuid.UUID) string {
 	return id.String()
 }
 
-func validKey(key string) bool {
+// ValidKey says whether a caller may give key; "" is none.
+func ValidKey(key string) bool {
 	return utf8.ValidString(key) && utf8.RuneCountInString(key) <= maxRef &&
 		!strings.ContainsFunc(key, func(r rune) bool { return !unicode.IsPrint(r) }) &&
 		!strings.HasPrefix(key, "webhook/") && !strings.HasPrefix(key, "schedule/")
@@ -118,7 +119,7 @@ func (m MessageRequest) check() error {
 		}
 	}
 	if m.Pool == "" && (m.Key != "" || m.FollowupText != "" || m.Trigger != nil) ||
-		m.Key == "" && m.FollowupText != "" || !validKey(m.Key) {
+		m.Key == "" && m.FollowupText != "" || !ValidKey(m.Key) {
 		return errBadRequest
 	}
 	if t := m.Trigger; t != nil {

@@ -211,7 +211,7 @@ func TestSend(t *testing.T) {
 		to(got)["busy"] != "uid-busy" || to(got)["idle"] != "uid-idle" {
 		t.Fatalf("to the room %+v %v", got, out.Sessions)
 	}
-	out, err := w.rooms.Start(t.Context(), w.me, "dev", "review", "new")
+	out, err := w.rooms.Start(t.Context(), w.me, "dev", "review", "", "new")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestSendRefusals(t *testing.T) {
 		}
 	}
 	var refused chat.Error
-	if _, err := w.rooms.Start(t.Context(), w.me, "dev", "closed", "x"); !errors.As(err, &refused) || refused.Code != "not_found" {
+	if _, err := w.rooms.Start(t.Context(), w.me, "dev", "closed", "", "x"); !errors.As(err, &refused) || refused.Code != "not_found" {
 		t.Errorf("a pool of another room: %v", err)
 	}
 	if len(w.queue.sent) != 0 {

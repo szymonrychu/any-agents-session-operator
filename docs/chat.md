@@ -81,7 +81,8 @@ spec:
 ### Prompts
 
 The receiver gets the text of a message filled into a prompt of the room: `startPrompt` for a
-session that `session_start` with `replyChat` starts, `followupPrompt` for one that lives. An empty one means this
+session that `session_start` with `replyChat` starts, `followupPrompt` for one that lives, also one
+that `session_start` reaches by its `key`. An empty one means this
 text, each for itself:
 
 ```
@@ -202,11 +203,17 @@ The message list, the [trigger log](triggers.md#the-trigger-log) and the history
 ## Starting a Session
 
 `session_start` is a tool of the [MCP server for data](mcp.md), not of the chat: `namespace`,
-`pool`, `text` and `replyChat`. With `replyChat` the new Session gets the text in the `startPrompt`
+`pool`, `text`, `replyChat` and `key`. With `replyChat` the new Session gets the text in the `startPrompt`
 of that room, so it knows who asks and how to answer, and the message is in the log of the room
 like any other. The caller and the pool must be in the room, and the flags of the room say which
 [commands](#commands) the filled prompt may be. The answer has `id`, the message, and `session`,
 the new Session. A full pool keeps it waiting in the queue.
+
+`key` (only with `replyChat`, the rules of `key` of `POST /v1/messages`) names one living Session of
+the pool: a Matrix room has `matrix/<room object>`. If none lives, the new Session gets the key. If
+one lives, it gets the text in the `followupPrompt` and no Session is started. The answer then has
+`state` too, as `POST /v1/messages` gives it: `pending` for a living Session, else the state of the
+new one. Both prompts must pass the rules of the room.
 
 The operator knows the caller by the session headers of the MCP gateway, so the `AgentMcpServer`
 of the MCP server needs `sessionHeaders: true`, as in [examples/chat.yaml](../examples/chat.yaml).
@@ -215,6 +222,9 @@ of the MCP server needs `sessionHeaders: true`, as in [examples/chat.yaml](../ex
 |---|---|
 | No headers, or the Session they name is gone, stopped or not in a run | error `no_sender` |
 | `namespace` is not that of the caller | error `bad_request`, `field` `namespace` |
+| `key` without `replyChat`, or a key that `POST /v1/messages` refuses | error `bad_request`, `field` `key` |
+| The living Session of `key` is your own | error `own_session` |
+| The living Session of `key` is not in the room, so it could not answer | error `session_not_in_chat` |
 | A room you are not in, a pool that is not in the room | error `not_found` |
 
 The refusals of the texts below and of [commands](#commands) hold too, as the code alone.

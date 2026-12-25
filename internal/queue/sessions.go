@@ -39,24 +39,28 @@ func (q *Postgres) Store(ctx context.Context, e Event) (Stored, error) {
 		out, err = storeEvent(ctx, tx, e)
 		return err
 	}
-	var err error
-	for {
+	err := repeatOnKey(ctx, func() error {
 		if e.Slots > 0 {
-			err = q.locked(ctx, store) // no claim runs beside the look for a free slot
-		} else {
-			err = pgx.BeginFunc(ctx, q.db, store)
+			return q.locked(ctx, store) // no claim runs beside the look for a free slot
 		}
-		// Another caller with the key took an empty Session first: its Session is there now.
-		var pe *pgconn.PgError
-		if ctx.Err() == nil && errors.As(err, &pe) && pe.ConstraintName == "sessions_key" {
-			continue
-		}
-		break
-	}
+		return pgx.BeginFunc(ctx, q.db, store)
+	})
 	if err != nil {
 		return Stored{}, typed(err)
 	}
 	return out, nil
+}
+
+// repeatOnKey runs a transaction of storeEvent again while another caller with the key took an
+// empty Session first: its Session is there now.
+func repeatOnKey(ctx context.Context, tx func() error) error {
+	for {
+		err := tx()
+		var pe *pgconn.PgError
+		if ctx.Err() != nil || !errors.As(err, &pe) || pe.ConstraintName != "sessions_key" {
+			return err
+		}
+	}
 }
 
 func storeEvent(ctx context.Context, tx pgx.Tx, e Event) (Stored, error) {

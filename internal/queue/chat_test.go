@@ -125,6 +125,53 @@ func TestSendChat(t *testing.T) {
 	}
 }
 
+func TestSendChatWithAKey(t *testing.T) {
+	q, _ := newQueue(t)
+	send := func(text string) Stored {
+		t.Helper()
+		var out Stored
+		s := chatSend(text)
+		s.Pool, s.Key, s.Followup, s.Stored = "b", "matrix/room", "again: "+text, &out
+		if refs := must(q.SendChat(t.Context(), s))(t); !slices.Equal(refs, []SessionRef{out.Session}) {
+			t.Fatalf("got %v, stored %+v", refs, out)
+		}
+		return out
+	}
+
+	first, second := send("one"), send("two")
+	if first.Outcome != OutcomeStarted || first.Item.Prompt != chatSend("one").Prompt ||
+		second.Outcome != OutcomeSent || second.Session != first.Session || second.Message.Text != "again: two" {
+		t.Fatalf("first %+v, second %+v", first, second)
+	}
+}
+
+// An ended Session of the key comes back while an empty one is taken for it.
+func TestSendChatWithAKeyTakenMeanwhile(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := t.Context()
+	var first, second Stored
+	send := func(out *Stored) error {
+		s := chatSend("x")
+		s.Pool, s.PoolGeneration, s.Key, s.Stored = "a", 1, "matrix/room", out
+		_, err := q.SendChat(ctx, s)
+		return err
+	}
+	check(t, send(&first))
+	check(t, q.End(ctx, first.Session, "", ReasonIdle))
+	must(q.db.Exec(ctx, `UPDATE items SET state = 'done'`))(t)
+	warm(t, q, warmPool(1, 3))
+	tx := must(q.db.Begin(ctx))(t)
+	must(tx.Exec(ctx, `UPDATE sessions SET ended_at = NULL, reason = '' WHERE name = $1`, first.Session.Name))(t)
+	done := make(chan error)
+	go func() { done <- send(&second) }()
+	time.Sleep(500 * time.Millisecond) // until it waits for the key
+	check(t, tx.Commit(ctx))
+	check(t, <-done)
+	if second.Outcome != OutcomeSent || second.Session != first.Session {
+		t.Fatalf("%+v", second)
+	}
+}
+
 func TestSendChatAgainstTheEnd(t *testing.T) {
 	q, _ := newQueue(t)
 	ctx := t.Context()

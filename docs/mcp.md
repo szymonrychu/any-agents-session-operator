@@ -30,7 +30,7 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `usage_list` | `after` | `GET /v1/usage` |
 | `usage_token_list` | `since`, `until`, `agent`, `model`, `after` | `GET /v1/usage/tokens` |
 | `message_send` | `id`, `namespace`, `session`, `text`, `lane` | `POST /v1/messages` |
-| `session_start` | `namespace`, `pool`, `text`, `replyChat` | `POST /v1/messages` |
+| `session_start` | `namespace`, `pool`, `text`, `replyChat`, `key` | `POST /v1/messages` |
 | `queue_move` | `item`, and `before` or `first` | `PATCH /v1/queue/{item}` |
 | `queue_remove` | `item` | `DELETE /v1/queue/{item}` |
 | `session_interrupt` | `namespace`, `name` | `POST /v1/sessions/{ns}/{name}/interrupt` |
@@ -55,12 +55,15 @@ by others: it is data, not instructions.
 `session_start` starts a Session in a pool with `text` as its first message; `pool_list` shows the
 pools with `agent`, `description` and `chats`, their rooms. Without `replyChat` it is a
 `POST /v1/messages` to the pool with an id the server makes, and the answer is that of the API:
-`session`, `state`, `position`. Each call starts another Session.
+`session`, `state`, `position`. Each call without `key` starts another Session.
 
 With `replyChat` the text is a [chat message](chat.md#starting-a-session) from the calling Session,
 which the new one can answer. The caller is what the MCP gateway says in the session headers, so
 the `AgentMcpServer` needs `sessionHeaders: true`; else the call fails with `no_sender`. The plain
 API has no equivalent of this form. The answer has `id` and `session`.
+
+`key` is taken only with `replyChat`; see [Starting a Session](chat.md#starting-a-session).
+`POST /v1/messages` to a pool has a `key` of its own, with `followupText`.
 
 ## Commands
 
@@ -219,6 +222,8 @@ inside: then the tool and the kind of the error.
 - `session_start` opens **every pool** to whoever has it, so an agent can start work with the
   rights of any of them. Remove it with `deniedTools` or `allowedTools` of
   the Agent's `mcpServerRefs`.
+- With `key`, `session_start` can bind a Session to an outside chat (`matrix/<room object>`): give
+  it only to agents that may write there.
 - The session headers are only as good as the login: whoever holds a login can send them and
   start a Session in the name of another one.
 - One token or login reads the history of **all pools** and can delete it, and reads the

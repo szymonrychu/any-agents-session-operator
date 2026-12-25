@@ -141,7 +141,7 @@ func TestCommandsInARoom(t *testing.T) {
 		before := len(w.queue.sent)
 		var err error
 		if c.pool {
-			_, err = w.rooms.Start(t.Context(), w.me, c.room, "helpers", c.text)
+			_, err = w.rooms.Start(t.Context(), w.me, c.room, "helpers", "", c.text)
 		} else {
 			_, err = w.rooms.Send(t.Context(), w.me, chat.SendRequest{Chat: c.room, Text: c.text, Session: "peer"})
 		}
