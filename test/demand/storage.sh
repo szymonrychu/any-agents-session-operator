@@ -61,12 +61,11 @@ YAML
   check "an ordinary pod could not put a file, a repository and a database there: $out" test "$out" = "$(looks seed)"
   check 'the seeding pod was not deleted' k delete pod aaso-test-seed --timeout=120s
 
-  VOLUME="{name: tools, image: {reference: '$TOOLS_IMAGE'}}"
-  MOUNT='{name: tools, mountPath: /tools, readOnly: true}'
+  # A claim made by hand is a volume of the Agent: a pool mounts only its own templates.
+  VOLUME="{name: tools, image: {reference: '$TOOLS_IMAGE'}}, {name: data, persistentVolumeClaim: {claimName: aaso-test-volume}}"
+  MOUNT='{name: tools, mountPath: /tools, readOnly: true}
+    - {name: data, mountPath: /data}'
   agent volume aaso-test 1 <<<'idleTimeout: 20s'
-  check 'the claim is not mounted' k patch sessionpool "$pool" --type=merge \
-    -p '{"spec":{"mounts":[{"name":"data","mountPath":"/data","existingClaim":"aaso-test-volume"}]}}'
-  sleep 3 # the operator reads pools from its cache
   session_run run1 seed seed,run1
   first=$session
   session_run run2 seed,run1 seed,run1,run2
