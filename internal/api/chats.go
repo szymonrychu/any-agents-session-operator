@@ -64,8 +64,8 @@ func chatMessageView(m queue.ChatMessage) ChatMessageView {
 	}
 }
 
-// chatReader refuses all but the admin: a room can span pools, so no pool's token is enough.
-func (s *Server) chatReader(c Caller) error {
+// adminOnly refuses all but the admin: for what can span pools, so no pool's token is enough.
+func (s *Server) adminOnly(c Caller) error {
 	if !s.admin(c) {
 		return apiError{http.StatusForbidden, "admin_only"}
 	}
@@ -75,7 +75,7 @@ func (s *Server) chatReader(c Caller) error {
 // Chats lists the rooms, ordered by "<namespace>/<name>".
 func (s *Server) Chats(ctx context.Context, c Caller, q ChatQuery) (ChatList, error) {
 	out := ChatList{Chats: []ChatView{}}
-	if err := s.chatReader(c); err != nil {
+	if err := s.adminOnly(c); err != nil {
 		return out, err
 	}
 	// The cache answers a namespace it does not watch with an error.
@@ -100,7 +100,7 @@ func (s *Server) Chats(ctx context.Context, c Caller, q ChatQuery) (ChatList, er
 
 // room checks who asks and for what; the room needs no object, its messages outlive it.
 func (s *Server) room(c Caller, namespace, chat string) error {
-	if err := s.chatReader(c); err != nil {
+	if err := s.adminOnly(c); err != nil {
 		return err
 	}
 	if !s.served(namespace) || namespace == "" || chat == "" {

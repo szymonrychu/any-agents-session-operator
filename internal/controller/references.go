@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 // reference is one of our objects that another one names; object is where to read it into.
@@ -76,8 +77,17 @@ func Missing(ctx context.Context, r client.Reader, namespace string, s v1alpha1.
 	return strings.Join(missing, "; "), nil
 }
 
-// usersNamed is how many Sessions UsedBy names before it only counts them.
+// usersNamed is how many users of an object a refusal names before it only counts them.
 const usersNamed = 10
+
+// named is the list of users of an object as a refusal shows it.
+func named(users []string) string {
+	more := ""
+	if n := len(users) - usersNamed; n > 0 {
+		users, more = users[:usersNamed], fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(users, ", ") + more
+}
 
 // UsedBy names the Sessions that use an object, kind as in "AgentAuth"; "" when none does.
 func UsedBy(ctx context.Context, r client.Reader, kind, namespace, name string) (string, error) {
@@ -116,11 +126,51 @@ func UsedBy(ctx context.Context, r client.Reader, kind, namespace, name string) 
 	if len(users) == 0 {
 		return "", nil
 	}
-	more := ""
-	if n := len(users) - usersNamed; n > 0 {
-		users, more = users[:usersNamed], fmt.Sprintf(" and %d more", n)
+	return fmt.Sprintf("%s %q is used by %s", kind, name, named(users)), nil
+}
+
+// LimitsBroken names the pools whose enabled usage limit works with the login as it is and would
+// not with it as changed; "" when there is none.
+func LimitsBroken(ctx context.Context, r client.Reader, before, after *v1alpha1.AgentAuth) (string, error) {
+	var pools v1alpha1.SessionPoolList
+	if err := r.List(ctx, &pools, client.InNamespace(before.Namespace)); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("%s %q is used by %s%s", kind, name, strings.Join(users, ", "), more), nil
+	logins := map[v1alpha1.ObjectName]v1alpha1.ObjectName{} // by Agent
+	var users []string
+	var why error
+	for _, p := range pools.Items {
+		limit := p.Spec.MaxUsageThreshold
+		if limit == nil || !limit.Enabled || render.CheckUsageLimit(limit, before) != nil {
+			continue
+		}
+		broken := render.CheckUsageLimit(limit, after)
+		if broken == nil {
+			continue
+		}
+		login, read := logins[p.Spec.AgentRef]
+		if !read {
+			var agent v1alpha1.Agent
+			err := r.Get(ctx, types.NamespacedName{Namespace: before.Namespace, Name: string(p.Spec.AgentRef)}, &agent)
+			if client.IgnoreNotFound(err) != nil {
+				return "", err
+			}
+			login = agent.Spec.AuthRef
+			logins[p.Spec.AgentRef] = login
+		}
+		if string(login) != before.Name {
+			continue
+		}
+		users, why = append(users, fmt.Sprintf("SessionPool %q", p.Name)), broken
+	}
+	if len(users) == 0 {
+		return "", nil
+	}
+	verb := "rely"
+	if len(users) == 1 {
+		verb = "relies"
+	}
+	return fmt.Sprintf("%s %s on it: %v", named(users), verb, why), nil
 }
 
 // uses reports that what a Session names is still needed: it may run, or its pod is not gone.

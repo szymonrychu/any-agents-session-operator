@@ -24,8 +24,8 @@ answer names it as `X-Aaso-Protocol`, and the operator gives up a run whose wrap
 request with another `X-Aaso-Run` is refused with 421 `wrong_run`: pod addresses are reused.
 Without the header a request is served.
 
-`/exit`, `/quit`, `/login` and `/logout` are refused. Text starting with `!` is typed after a
-space, so claude never runs it in the shell. A turn ended by an API error is `turn.failed`.
+`/exit`, `/quit`, `/login` and `/logout` are refused. Text starting with `!` is a
+[shell command](#shell-commands). A turn ended by an API error is `turn.failed`.
 
 ## Messages
 
@@ -59,11 +59,34 @@ claude recorded its text drops it without that event.
 only when typed to an idle claude that records it: custom commands, skills, `/compact` and
 `/clear`. Commands the screen handles alone (`/cost`, `/model`, an unknown one) leave no
 record and stay `typed`; the request returns when their turn ends, about 12s. `queued` is a
-slash command typed into a running turn: claude reports nothing that names it, so
+slash or shell command typed into a running turn: claude reports nothing that names it, so
 `message.queued` is its last event, it stays `typed` and the request returns at once.
 
 After an interrupted or crashed run the caller continues the conversation with a message of its
 own, sent like any first message.
+
+## Shell commands
+
+A text that starts with `!` runs in the shell mode of Claude Code, for every caller. It is typed
+as it came, without a marker. Control, format and other invisible characters are dropped from it,
+white space stays. A lone `!` is ordinary text.
+
+| Case | What happens |
+|---|---|
+| `!cmd` or `! cmd` to an idle session | It runs at once, without a permission rule. Then Claude answers by itself and may use tools. |
+| The command is over | The records `<bash-input>` and `<bash-stdout>` are written together, not before. The message is `confirmed`. |
+| The turn is over | The `Stop` hook after Claude's answer. There is no `UserPromptSubmit`. |
+| `respondToBashCommands: false` in `claudeSettings` | A record `<local-command-caveat>` comes first, no answer and no `Stop`. The turn is over with `<bash-stdout>`. |
+| Longer than 30 seconds | The message is not confirmed in time, though the command runs on. |
+| Longer than 2 minutes | It goes on in the background; the record says so. |
+| Interrupted | No hook, no record. The command is back in the input box, which the wrapper empties before each prompt. |
+| Sent into a running turn | It runs after it, as a turn Claude starts itself. The answer is `queued`. |
+| White space in front | Ordinary text. |
+| Invisible character in front | The wrapper drops it. |
+
+A command sent right after a turn that has a queued command may be `confirmed` and completed by
+the record of the queued one: its own answer then comes as a turn of source `self`, and if the pod
+dies in between it counts as `delivered` without having run.
 
 ## Self-commands
 
@@ -121,8 +144,8 @@ say that it failed.
 
 The log holds every record claude writes to its transcripts, secrets masked:
 
-- `user.message`: `text` without the markers, `source` `user` (sent over the API or a slash
-  command), `self` (a self-command and the message after it), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
+- `user.message`: `text` without the markers, `source` `user` (sent over the API, a slash
+  or a shell command), `self` (a self-command and the message after it), `stop` (the stop message), `agent` (a prompt to a subagent) or `system` (task
   notifications, interrupt notes and what claude writes itself). `turn.started` carries `text`
   only for a slash command, which claude may not record; `message.queued` carries it too.
 - `agent.message`, `agent.thinking` (a summary, when the model thinks at all), `agent.tool_use`,
@@ -140,6 +163,20 @@ A record of the main agent outside a turn has no `turn_id`. The ends of a turn h
 with the start of its JSON; `truncated` is set and `bytes` is the full size. The wrapper keeps
 the last 16384 events or 64 MiB. Once claude has ended, what it wrote last is read for at most
 the time it had to end.
+
+## Usage
+
+With `WRAPPER_USAGE` set to `percent` (a subscription) or `cost` (an API key), claude's status
+line command posts to the wrapper, which publishes what is new as `usage.reported`. The figures
+are what Claude Code says about itself; the wrapper does not check them against the account.
+
+- `percent`: `windows`, per window (`5h`, `weekly`) its `percent` and `resets_at` (Unix
+  seconds), only the windows that changed. A window claude does not name is left out.
+- `cost`: `cost_usd`, what was added since the last report. A resumed conversation starts at the
+  total of its first status line, a new one at 0; a lower total (`/clear`) counts from 0.
+
+A report is no activity: it does not change `idle_ms`. Before it ends claude, the wrapper waits
+until 1s has passed since the last event, so that the report of the last answer arrives.
 
 ## Exit codes
 

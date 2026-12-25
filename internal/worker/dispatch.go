@@ -27,6 +27,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/controller"
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 	"github.com/szymonrychu/any-agents-session-operator/internal/session"
@@ -192,7 +193,7 @@ func (d *dispatcher) pass(ctx context.Context) error {
 	if err := d.client.List(ctx, &pools); err != nil {
 		return err
 	}
-	limits, err := d.limits(ctx, pools.Items)
+	limits, conditions, err := d.limits(ctx, pools.Items)
 	if err != nil {
 		return err
 	}
@@ -218,7 +219,7 @@ func (d *dispatcher) pass(ctx context.Context) error {
 			position[item.Session] = item.Position
 		}
 	}
-	errs = append(errs, d.deliver(ctx), d.statuses(ctx, position, pools.Items))
+	errs = append(errs, d.deliver(ctx), d.statuses(ctx, position, pools.Items, conditions))
 	if time.Since(d.purged) > purgeEvery {
 		d.purged = time.Now()
 		errs = append(errs, d.Queue.Purge(ctx, d.DedupRetention))
@@ -227,22 +228,32 @@ func (d *dispatcher) pass(ctx context.Context) error {
 }
 
 // limits are the sizes of the pools whose items may be claimed: a pool that is refused or not
-// seen holds its own items back, nobody else's. Events of a pool that is gone are removed.
-func (d *dispatcher) limits(ctx context.Context, pools []v1alpha1.SessionPool) (queue.Limits, error) {
-	out := queue.Limits{Pools: map[queue.PoolRef]int{}}
-	size := func(p *v1alpha1.SessionPool) {
+// seen holds its own items back, nobody else's, and one at its usage limit its new ones. Events
+// of a pool that is gone are removed. The conditions are those of the usage limits.
+func (d *dispatcher) limits(ctx context.Context, pools []v1alpha1.SessionPool) (queue.Limits,
+	map[queue.PoolRef]*metav1.Condition, error) {
+	out := queue.Limits{Pools: map[queue.PoolRef]int{}, Held: map[queue.PoolRef]bool{}}
+	conditions := map[queue.PoolRef]*metav1.Condition{}
+	usage := sync.OnceValues(func() (metrics.Usage, error) { return d.Queue.Usage(ctx) })
+	size := func(p *v1alpha1.SessionPool) error {
 		n := int(p.Spec.MaxSessions)
 		if refusedPool(p) != "" {
 			n = 0
 		}
-		out.Pools[queue.PoolRef{Namespace: p.Namespace, Name: p.Name}] = n
+		ref := queue.PoolRef{Namespace: p.Namespace, Name: p.Name}
+		out.Pools[ref] = n
+		var err error
+		conditions[ref], out.Held[ref], err = d.limit(ctx, p, usage)
+		return err
 	}
 	for i := range pools {
-		size(&pools[i])
+		if err := size(&pools[i]); err != nil {
+			return out, nil, err
+		}
 	}
 	items, err := d.Queue.Active(ctx)
 	if err != nil {
-		return out, err
+		return out, nil, err
 	}
 	gone := map[queue.PoolRef]bool{}
 	for _, item := range items {
@@ -261,9 +272,11 @@ func (d *dispatcher) limits(ctx context.Context, pools []v1alpha1.SessionPool) (
 			case apierrors.IsNotFound(err):
 				gone[ref] = true
 			case err != nil:
-				return out, err
+				return out, nil, err
 			default:
-				size(&p)
+				if err := size(&p); err != nil {
+					return out, nil, err
+				}
 				continue
 			}
 		}
@@ -272,10 +285,10 @@ func (d *dispatcher) limits(ctx context.Context, pools []v1alpha1.SessionPool) (
 			continue
 		}
 		if err := d.drop(ctx, item, "pool_deleted"); err != nil {
-			return out, err
+			return out, nil, err
 		}
 	}
-	return out, nil
+	return out, conditions, nil
 }
 
 // refusedPool is why the current spec of a pool cannot be used.
@@ -389,7 +402,8 @@ func (d *dispatcher) create(ctx context.Context, item queue.Item) error {
 			Finalizers: []string{controller.SlotFinalizer, cleanupFinalizer},
 		},
 		Spec: v1alpha1.SessionSpec{
-			AgentRef: pool.Spec.AgentRef, Mounts: pool.Spec.Mounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
+			AgentRef: pool.Spec.AgentRef, VolumeClaimTemplates: pool.Spec.VolumeClaimTemplates,
+			VolumeMounts: pool.Spec.VolumeMounts, PoolRef: v1alpha1.ObjectName(pool.Name), Priority: int32(item.Priority),
 			Labels: labels, Prompt: item.Prompt, ChatRefs: pool.Spec.ChatRefs, Description: pool.Spec.Description,
 		},
 	}
@@ -443,12 +457,6 @@ func (d *dispatcher) deliver(ctx context.Context) error {
 		d.send(ctx, ref, s.UID, s.Status.Run, wrapperclient.Target{IP: s.Status.PodIP, RunID: wrapperclient.RunID(string(s.UID), s.Status.Run)})
 	}
 	return errors.Join(errs...)
-}
-
-// command reports a text the transcript would hold no marker of.
-func command(text string) bool {
-	_, _, ok := session.SlashCommand(text)
-	return ok
 }
 
 // waiting looks after a Session that waits without a place in the queue: it queues the next
@@ -530,7 +538,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 			}
 			// A command has no marker, so it is recorded before it goes: the same pod knows it
 			// by its id, another one must not get it.
-			marked := command(m.Text)
+			marked := session.Command(m.Text) // the transcript would hold no marker of it
 			if marked && m.SentRun != 0 && m.SentRun != run {
 				if err := d.Queue.Unconfirmed(ctx, m.ID); err != nil {
 					slog.Error("closing a command failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)
@@ -598,7 +606,8 @@ func notTaken(err error) bool {
 }
 
 // statuses writes the queue's view to the Sessions and pools.
-func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef]int, pools []v1alpha1.SessionPool) error {
+func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef]int, pools []v1alpha1.SessionPool,
+	conditions map[queue.PoolRef]*metav1.Condition) error {
 	var sessions v1alpha1.SessionList
 	if err := d.client.List(ctx, &sessions); err != nil {
 		return err
@@ -633,11 +642,18 @@ func (d *dispatcher) statuses(ctx context.Context, position map[queue.SessionRef
 		errs = append(errs, client.IgnoreNotFound(d.client.Status().Patch(ctx, &s, client.MergeFrom(before))))
 	}
 	for _, p := range pools {
-		queued, running, err := d.Queue.Counts(ctx, queue.PoolRef{Namespace: p.Namespace, Name: p.Name})
+		ref := queue.PoolRef{Namespace: p.Namespace, Name: p.Name}
+		queued, running, err := d.Queue.Counts(ctx, ref)
 		if err != nil {
 			return err
 		}
-		if p.Status.Queued == int32(queued) && p.Status.Running == int32(running) {
+		var changed bool
+		if c := conditions[ref]; c != nil {
+			changed = meta.SetStatusCondition(&p.Status.Conditions, *c)
+		} else {
+			changed = meta.RemoveStatusCondition(&p.Status.Conditions, v1alpha1.ConditionWithinUsageLimit)
+		}
+		if !changed && p.Status.Queued == int32(queued) && p.Status.Running == int32(running) {
 			continue
 		}
 		p.Status.Queued, p.Status.Running = int32(queued), int32(running)

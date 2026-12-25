@@ -657,20 +657,93 @@ func TestInterruptBeforeAReplyIsFastAndDoesNotResendTheOldPrompt(t *testing.T) {
 	wantPrompts(t, g.turns(), "old first\n\nold second", "new")
 }
 
-func TestExclamationMarkIsNotAShellCommand(t *testing.T) {
-	g := newRig(t, slowTurn)
-	ev := g.events("")
-	g.start("!echo start")
-	first := ev.wait(t, "turn", typed("turn.started"))
-	ev.wait(t, "completed", completes(first.Data["turn_id"]))
-	_, out := g.message("m1", "slow one")
-	ev.wait(t, "running", func(e sse) bool { return e.Type == "turn.started" && e.Data["turn_id"] == out["turn_id"] })
-	g.message("m2", "!rm -rf x")
-	ev.wait(t, "completed", completes(out["turn_id"]))
-	ev.wait(t, "the queued message was taken", func(e sse) bool { return e.Type == "message.delivered" && e.Data["message_id"] == "m2" })
-	if shell := g.fakeLog("shell"); len(shell) != 0 {
-		t.Fatalf("ran in the shell: %v", shell)
+const shellTurns = `{"boot": {"min_seconds": 0.1}, "turns": [{"match": "^!quiet", "quiet": true},
+	{"match": "^!long", "seconds": 60},
+	{"match": "^behind", "steps": [{"sleep": 2}, {"text": "answered behind"}]},
+	{"match": "^slow", "steps": [{"sleep": 1.5}, {"tool": "Bash", "result": "ok"}, {"text": "slow done"}]}]}`
+
+func (g *rig) shellRuns() []string {
+	var out []string
+	for _, e := range g.fakeLog("shell") {
+		out = append(out, fmt.Sprint(e["command"]))
 	}
+	return out
+}
+
+func TestAShellCommand(t *testing.T) {
+	g := newRig(t, shellTurns)
+	ev := g.events("")
+	g.start("")
+	_, out := g.message("m1", "\u200b!echo hi")
+	if out["state"] != "confirmed" {
+		t.Fatalf("!echo hi = %v", out)
+	}
+	done := ev.wait(t, "completed", completes(out["turn_id"]))
+	if done.Data["text"] != "echo: !echo hi" {
+		t.Errorf("turn.completed = %v", done.Data)
+	}
+	ev.wait(t, "the command in the log", func(e sse) bool {
+		return e.Type == "user.message" && e.Data["source"] == "user" && e.Data["text"] == "<bash-input>echo hi</bash-input>"
+	})
+
+	_, slow := g.message("m2", "slow one")
+	ev.wait(t, "running", func(e sse) bool { return e.Type == "turn.started" && e.Data["turn_id"] == slow["turn_id"] })
+	if _, out := g.message("m3", "!echo two"); out["disposition"] != "queued" {
+		t.Fatalf("!echo two = %v", out)
+	}
+	ev.wait(t, "the queued command", func(e sse) bool { return e.Type == "turn.completed" && e.Data["text"] == "echo: !echo two" })
+	if got, want := g.shellRuns(), []string{"!echo hi", "!echo two"}; !slices.Equal(got, want) {
+		t.Errorf("ran %q, want %q", got, want)
+	}
+
+	_, quiet := g.message("m4", "!quiet")
+	if quiet["state"] != "confirmed" {
+		t.Fatalf("!quiet = %v", quiet)
+	}
+	ev.wait(t, "completed without an answer", completes(quiet["turn_id"]))
+}
+
+func TestInterruptAShellCommand(t *testing.T) {
+	g := newRig(t, shellTurns, func(c *Config) {
+		c.ConfirmTimeout, c.Timings.InterruptSettle = 100*time.Millisecond, 20*time.Second
+	})
+	ev := g.events("")
+	g.start("!long")
+	for deadline := time.Now().Add(5 * time.Second); len(g.shellRuns()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command does not run")
+		}
+	}
+	at := time.Now()
+	if code, out := g.do("POST", "/v1/interrupt", ""); code != 200 {
+		t.Fatalf("interrupt = %d %v", code, out)
+	}
+	ev.wait(t, "interrupted", typed("turn.interrupted"))
+	if took := time.Since(at); took > 5*time.Second {
+		t.Errorf("interrupted after %v", took)
+	}
+	_, out := g.message("m2", "next one")
+	ev.wait(t, "completed", func(e sse) bool {
+		return e.Type == "turn.completed" && e.Data["turn_id"] == out["turn_id"] && e.Data["text"] == "echo: next one"
+	})
+}
+
+func TestAMessageBehindAnInterruptedShellCommandIsAnswered(t *testing.T) {
+	g := newRig(t, shellTurns, func(c *Config) { c.ConfirmTimeout = 100 * time.Millisecond })
+	ev := g.events("")
+	g.start("!long")
+	for deadline := time.Now().Add(time.Minute); len(g.shellRuns()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the command does not run")
+		}
+	}
+	if code, out := g.message("m1", "behind it"); code != 202 {
+		t.Fatalf("message = %d %v", code, out)
+	}
+	if code, out := g.do("POST", "/v1/interrupt", ""); code != 200 {
+		t.Fatalf("interrupt = %d %v", code, out)
+	}
+	ev.wait(t, "the answer", func(e sse) bool { return e.Type == "turn.completed" && e.Data["text"] == "answered behind" })
 }
 
 func TestTurnMaxIsOffUnlessSet(t *testing.T) {

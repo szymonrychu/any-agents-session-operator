@@ -16,7 +16,7 @@ This project is not made, endorsed or supported by Anthropic.
 | `AgentMcpServerToolOverride` | another name or description for one tool of a server |
 | `AgentHttpEgress` | hosts, methods and paths a session may reach, and which token goes where |
 | `AgentAuth` | how Claude logs in: a subscription, an API key or your own endpoint |
-| `SessionPool` | an Agent, mounts and a limit of running sessions; the operator makes its access token |
+| `SessionPool` | an Agent, volumes and a limit of running sessions; the operator makes its access token |
 | `Session` | one conversation; the operator makes it from a prompt and runs it until it ends |
 | `Webhook` | an address for events of GitHub, GitLab, Grafana or another sender, which start Sessions or go to a living one |
 | `Schedule` | a prompt that starts a Session at fixed times |
@@ -101,7 +101,7 @@ that installs needs the right on `validatingwebhookconfigurations`; more on that
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.11.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.13.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -173,6 +173,97 @@ lives; messages that still wait for a slot are dropped with it.
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+### Volumes of a Session
+
+A `SessionPool` and a `Session` describe volumes as a StatefulSet does: `volumeClaimTemplates`,
+and `volumeMounts` of the agent container, joined by name. A pool copies both lists into each new
+Session.
+
+```yaml
+kind: SessionPool                       # the same two fields on a Session
+spec:
+  agentRef: builder
+  maxSessions: 2
+  volumeClaimTemplates:
+    - metadata:
+        name: work                      # also labels and annotations
+      spec:                             # the whole spec of a PersistentVolumeClaim
+        accessModes: [ReadWriteOnce]
+        storageClassName: fast
+        resources: {requests: {storage: 10Gi}}
+  volumeMounts:                         # of the agent container, all fields of a Pod's
+    - {name: work, mountPath: /workspace}
+---
+kind: Agent                             # what the pod template is to a StatefulSet
+spec:
+  volumes:                              # a claim you made, shared by all Sessions
+    - {name: cache, persistentVolumeClaim: {claimName: build-cache}}
+  volumeMounts:
+    - {name: cache, mountPath: /cache}
+  sidecarContainers:                    # may mount a template of the pool by its name
+    - {name: index, image: indexer, volumeMounts: [{name: work, mountPath: /src}]}
+```
+
+| Event | The volume of a Session |
+|---|---|
+| New pod after a crash or an upgrade | the same one |
+| The Session ends | deleted; the reclaim policy of the storage class decides about the data |
+| The pool's templates or mounts are changed | living Sessions keep theirs, new ones get the new |
+
+Without a mount there, `/workspace` and `/home/agent` are `emptyDir`s. What is in them is lost with
+the pod.
+
+- Each Session gets its own claim, named `<session>.<template>`.
+- `spec.accessModes` and `spec.resources.requests.storage` are required.
+- A template cannot have the name of a volume of the Agent.
+- It cannot have the name of a volume of the operator either, for example `workspace` or `home`.
+- `volumeMounts` of a pool or a Session name only its own templates.
+- No path is mounted twice, the Agent's mounts included.
+- A pool that breaks a rule about names or mounts is `Accepted: False` and keeps its messages.
+- Both lists cannot be changed on a Session.
+- You can grow the claim of a living Session by hand, if its storage class allows it. The operator
+  does not change a claim that exists.
+
+The spec of the claim is passed on unchecked, `volumeName`, `selector` and `dataSource` included.
+So whoever may create a `Session` or a `SessionPool` can use the operator's right to create claims.
+They can copy any claim or snapshot of the namespace, or bind a free volume of the cluster.
+
+### Usage limits
+
+A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
+`AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
+
+## Upgrading from 0.12.0
+
+`mounts` of a `SessionPool` and a `Session` is gone. The old form no longer works, and Kubernetes
+drops it from stored objects without a word. Running Sessions without `mounts` go on. See
+[Volumes of a Session](#volumes-of-a-session) for the new fields.
+
+1. Let living Sessions with `mounts` end, or stop them, and send nothing until the upgrade is
+   done. A living Session keeps its own `mounts`: if it needs a new pod after step 2, the path is
+   mounted twice, it fails and its volumes are deleted. A Session continued after the upgrade
+   starts with an empty `/workspace`, and its old volume is deleted when it ends.
+2. Move each `existingClaim` from the pool to `volumes` and `volumeMounts` of the `Agent`. Take it
+   out of the pool in the same step. This works with 0.12.0 already.
+3. Upgrade the chart, then apply the pools with the new fields at once. The old CRD does not know
+   them, so they cannot go first. A pool that was not edited starts Sessions without a volume.
+
+The volume of a template is now named `<name>` instead of `mount-<name>` in the pod. Change an
+Agent whose sidecar mounts such a volume by the old name.
+
+A text that starts with `!`, from any caller, now runs in the [shell](docs/wrapper.md#shell-commands)
+with the wrapper image of 0.13.0. An older image still types it as text. Look at your
+[webhook templates](docs/triggers.md#login-filter-and-prompts) first.
+
+## Upgrading from 0.11.0
+
+Running Sessions go on. The migration only adds tables and the wrapper protocol stays `4`. Nothing
+changes for a login without `monitorUsage`. An Agent whose login is monitored needs the wrapper
+image of 0.12.0. An older one reports nothing, so its pools never hold. A Session reports from its
+next run on.
+
+A send to a whole room now needs `allowRoomMessages: true` in the sender's `chatRefs` ([chat](docs/chat.md#sending)).
 
 ## Upgrading from 0.10.0
 
@@ -306,7 +397,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -398,6 +489,9 @@ An own endpoint:
 - A private CA goes in with `proxy.envs` and `proxy.volumeMounts` of the `Agent`.
 - Without `secretKeyRef` nothing is put in, and the placeholder reaches the endpoint.
 
+With `monitorUsage: true` the operator counts what a subscription or an API key has used. It does
+not work with `endpoint`. See [docs/usage.md](docs/usage.md).
+
 The login comes only from the `AgentAuth`; a `.claude/settings.json` of a cloned project cannot
 change it. So these are refused in `envs` and in `claudeSettings.env`:
 
@@ -412,7 +506,7 @@ example with `CLAUDE_CODE_EXTRA_BODY` or `availableModels`, but not the login.
 
 And these in `claudeSettings`: `apiKeyHelper`, `customHeadersHelper`, `policyHelper` and
 `forceLogin*`. With `endpoint.models` also `modelOverrides`, `availableModels` and
-`deniedModels`; with `models.default` also `model`.
+`deniedModels`; with `models.default` also `model`. While the login is monitored also `statusLine`.
 
 ## Agents
 
@@ -425,7 +519,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
@@ -461,13 +555,15 @@ container inside [gVisor](#gvisor).
   any check, after the proxy and in that order; sidecars get `restartPolicy: Always`. They are
   as trusted as whoever writes the `Agent`: they can read the pod's tokens, use its network and
   reach the wrapper API. The operator sets nothing for them, so they must set `HTTPS_PROXY`
-  (`http://127.0.0.1:3128`) and the CA (`ca.crt` of the volume `ca-cert`) themselves.
+  (`http://127.0.0.1:3128`) and the CA (`ca.crt` of the volume `ca-cert`) themselves. They may mount
+  a [volume claim template](#volumes-of-a-session) of the Session by its name. A Session without that
+  template fails.
 - **Hooks.** At most 16 per list and 512 KiB of `shell` per Agent; each has exactly one of
   `shell` and `configMapRef`, and runs in list order. A `shell` without a shebang runs with
   `/bin/sh`.
 - **Idle end.** `idleTimeout` (default `1h`, `0` never) is how long Claude may be idle before the
   Session [ends](docs/triggers.md#alive-or-ended).
-- **Stopping.** `stopMessage` (at most 16 KiB, no slash command) is typed to Claude when the
+- **Stopping.** `stopMessage` (at most 16 KiB, no slash or shell command) is typed to Claude when the
   pod is told to stop, and `stopHooks` run within `terminationGracePeriodSeconds` (default
   180, at least 30). On a hard kill or the loss of the node, nothing runs.
 
@@ -541,8 +637,8 @@ What you have to know:
 ## Chat
 
 Sessions that name the same `AgentsChat` see each other and send each other messages: to one
-session, to the whole room, or to a pool, where a new session starts if the sender may. Off by
-default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+session, to the whole room, or to a pool, where a new session starts; the last two only if the
+sender may. Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
 to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
 pool of reviewers.
 
@@ -720,6 +816,9 @@ Prometheus scrape them.
 | `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
 | `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
 | `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
+| `aaso_usage_percent` | gauge | `auth`, `window` (`5h`, `weekly`) | Used part of a window of a [monitored](docs/usage.md) subscription |
+| `aaso_usage_reset_timestamp_seconds` | gauge | `auth`, `window` | When that window resets |
+| `aaso_cost_usd_total` | counter | `auth`, `agent` | Dollars of a monitored API key, as Claude Code estimates them |
 
 The pod reports what is counted, so the labels are bounded: `model` has at most 16 names per
 agent, Claude models and the own models of its `AgentAuth`, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and

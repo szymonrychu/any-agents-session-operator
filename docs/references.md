@@ -47,6 +47,14 @@ AgentAuth "claude" is used by Session "a" (Agent "planner"), Session "b" (Agent 
 After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, `AgentAuth`,
 `AgentMcpServer`, `AgentMcpServerToolOverride`, `AgentHttpEgress`, `AgentsChat` and `SessionPool`.
 
+- An update is refused in one case. An `AgentAuth` cannot switch `monitorUsage` off or change the
+  kind of its login while an enabled [usage limit](usage.md) of a pool relies on it. Pools count,
+  with or without Sessions:
+
+  ```
+  SessionPool "a", SessionPool "b" rely on it: maxUsageThreshold: monitorUsage of AgentAuth "claude" is off
+  ```
+
 - A Session is living while it may still run: also while it is queued, while its next try is due,
   or while it is to be continued after a crash. One that is being stopped or deleted counts until
   its pod is gone, not until its history is cleaned up.
@@ -54,7 +62,7 @@ After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, 
   Agent, its old Sessions lock the old Agent and not the new one.
 - The garbage collector is refused like everybody else: an object in use whose owner was deleted
   stays, and goes by itself once the Sessions ended.
-- Nothing is locked by configuration that only refers: an Agent and a pool without a Session can
+- Configuration that only refers locks no deletion: an Agent and a pool without a Session can
   lose anything.
 - Not guarded: `Webhook`, `Schedule` and `Session` themselves, Secrets, volumes, Services, and
   objects of other operators. A missing Secret shows on the Session when it starts.
@@ -79,8 +87,8 @@ waits for a missing Agent or room is not lost: it starts when they are back.
   diff without cluster access shows a new one each time: run helm-diff with `--dry-run=server`
   (`helmfile diff --diff-args --dry-run=server`). A tool that renders with `helm template` makes a
   new certificate at each render.
-- A changed certificate refuses both creations and guarded deletions for about a minute, until the
-  API has read the new one.
+- A changed certificate refuses creations, guarded deletions and changes of a monitored
+  `AgentAuth` for about a minute, until the API has read the new one.
 - The API's admission port (9443) answers every pod of the cluster, also with
   `networkPolicy.enabled`, since a NetworkPolicy cannot name the API server. It answers with names
   of objects and Sessions, nothing else. Session pods do not reach it.
@@ -106,8 +114,10 @@ stays.
 ## When no API copy is up
 
 The API process answers the webhook. While no copy of it answers, a `Session` cannot be made by
-hand and nothing that is guarded can be deleted: a lock that opens in an outage is none. The
-operator's own Sessions start as always, and a namespace can still be deleted. The way out by hand:
+hand, nothing that is guarded can be deleted, and an `AgentAuth` with `monitorUsage` cannot be
+changed, not even by a `helm upgrade` that changes nothing. A lock that opens in an outage is
+none. The operator's own Sessions start as always, and a namespace can still be deleted. The way
+out by hand:
 
 ```sh
 kubectl delete validatingwebhookconfiguration <release namespace>-<chart fullname>

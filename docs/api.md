@@ -4,7 +4,7 @@ Clients talk only to this API, never to session pods. Every `/v1` call needs
 `Authorization: Bearer <token>`: the admin token, or the token of one SessionPool
 (in the Secret `<pool>-token`, made by the operator; a deleted Secret is replaced within a
 minute). A pool token sees its pool, items and Sessions only; everything else answers 404, and the reads
-of the [chats](#chats) 403.
+of the [chats](#chats) and the [usage](#usage) 403.
 There are no query tokens. The one exception: the three reads of `/v1/history` need no token
 and read none, see [History](#history).
 
@@ -37,6 +37,8 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 | `GET /v1/chats?namespace=&after=` | The rooms (`AgentsChat`), see [Chats](#chats); admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages` | The messages of a room, newest first; admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages/{id}` | One message; admin token only. |
+| `GET /v1/usage` | What the monitored logins have used, see [Usage](#usage); admin token only. |
+| `GET /v1/usage/tokens` | Tokens per day, Agent and model; admin token only. |
 | `GET /healthz`, `/readyz` | No token. |
 
 ## Sessions
@@ -114,7 +116,7 @@ exception: the entry stays `started` with its `run`, as that run did happen, and
 run says how it was cut. Messages that still wait show `failed`, `session_ended`.
 
 Refusals are `{"error": "<code>"}`. Unknown body fields are 400: a sender cannot choose
-MCP servers, egress or mounts. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
+MCP servers, egress or volumes. An `id` is 1 to 128 of `A-Z a-z 0-9 . _ : -` and does not start
 with `aaso:` (400). `text` is at most 256 KiB (413);
 `/exit`, `/quit`, `/login` and `/logout` are 422.
 
@@ -170,6 +172,24 @@ A message is `{"id", "at", "from", "to", "text"}`. `from` and each entry of `to`
 takes. `GET /v1/chats/{ns}/{chat}/messages/{id}` answers one. A message whose time is over is in
 neither.
 
+## Usage
+
+Both need the admin token: a pool token gets 403 `admin_only`.
+
+`GET /v1/usage` answers `{"usage": [...]}`, one entry per AgentAuth with `monitorUsage`, ordered
+by namespace and name. With a subscription it is
+`{"namespace", "auth", "kind": "percent", "windows": {"weekly": {"percent", "resetsAt", "at"}}}`:
+the windows are `5h` and `weekly`, `at` is when the figure was reported, and a window without a
+figure, or past its reset, is absent. With an API key it is
+`{"namespace", "auth", "kind": "cost", "costUSD", "since"}`: the dollars since `since`, the 1st
+of this month (UTC).
+
+`GET /v1/usage/tokens?since=&until=&agent=&model=` answers
+`{"tokens": [{"day", "agent", "model", "input", "output", "cacheRead", "cacheCreation"}]}`,
+oldest first. Days are UTC, written as `2026-12-24`; `since` and `until` are both included and
+default to the 1st of this month and today. More than 92 days, an `until` before `since`, or a day that cannot be read, is
+400 `bad_request`. `agent` is `<namespace>/<name>`.
+
 ## What a Session can reach
 
 The `methods` and `paths` of an egress rule bind only traffic that goes through the proxy,
@@ -197,7 +217,7 @@ A stream also ends when its API copy stops, as in an upgrade: resume it the same
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats. A client that stops reading is disconnected.
+heartbeats. A client that stops reading is disconnected: each write has 10 s to be taken.
 
 One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
@@ -235,6 +255,7 @@ fields are there only when they say something:
 | `agent.tool_use` | `tool_use_id`, `name`, `input`, `turn_id` |
 | `agent.tool_result` | `tool_use_id`, `name`, `text`, `is_error`, `turn_id` |
 | `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `turn_id` |
+| `usage.reported` | `windows` (`5h`, `weekly`, each `percent` and `resets_at` in Unix seconds), or `cost_usd`, the dollars added; only with a monitored login |
 | `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth`, `model` |
 | `gap` | `seq`, the last one lost |
 
@@ -371,7 +392,7 @@ One API copy serves at most 8 of the three reads at once; a further one gets 503
 | Delivery of a Webhook | Not deduped: a sender that repeats it starts it twice. |
 | Message that is `pending` | Sent until Claude has recorded it. It stays `pending` until then; a pod that may have it is asked, the message is not typed twice. One typed during a long tool call waits for its end, and later messages wait behind it; the `interrupt` lane does not. |
 | Message that is `delivered` | Claude recorded it; a resumed conversation has it. If its run dies before the transcript is saved, it is `pending` again and runs again. |
-| Slash command, as message or prompt | At most once. |
+| Slash or shell command, as message or prompt | At most once. |
 
 A message that an interrupt stopped before Claude recorded it is `delivered` with `reason`
 `interrupted` and is not sent again.
@@ -379,6 +400,10 @@ A message that an interrupt stopped before Claude recorded it is `delivered` wit
 A slash command is never repeated. Custom commands, skills, `/compact` and `/clear` are
 `delivered` once recorded; others (`/cost`, `/model`) leave no record and are `unconfirmed`
 (it may or may not have run; send it again with a new `id` if it should).
+
+A [shell command](wrapper.md#shell-commands) (`!`) is never repeated either. It is `delivered`
+once it is over, but one sent into a running turn is `unconfirmed` at once. One that runs longer than 30 seconds is `unconfirmed`, though it runs on; until
+then other messages to its Session wait. Its output is in the history all the same.
 
 The transcript of a running Session is saved right after a message is delivered, every
 `--save-interval` (30s) while it grows, and at the end of each turn.

@@ -76,6 +76,10 @@ const (
 	SubagentStarted  Type = "subagent.started"
 	SubagentFinished Type = "subagent.finished"
 
+	// UsageReported: what Claude says the login has used (Windows) or what it has cost since the
+	// last report (CostUSD).
+	UsageReported Type = "usage.reported"
+
 	// Gap: the events up to its seq are lost.
 	Gap Type = "gap"
 )
@@ -85,6 +89,12 @@ const StopMessageID = "aaso:stop:"
 
 // SelfMessageID starts the ids of the messages that follow a self-command.
 const SelfMessageID = "aaso:self:"
+
+// UsageWindow is one rate limit window of a subscription.
+type UsageWindow struct {
+	Percent  float64 `json:"percent"`
+	ResetsAt int64   `json:"resets_at"` // Unix seconds
+}
 
 // Event is the data of one server-sent event; only the fields of its Type are set.
 type Event struct {
@@ -116,4 +126,6 @@ type Event struct {
 	ExitCode        *int                   `json:"exit_code,omitempty"`
 	Bytes           int64                  `json:"bytes,omitempty"`     // session.trimmed: how many were cut
 	Truncated       bool                   `json:"truncated,omitempty"` // too large: parts are left out
+	Windows         map[string]UsageWindow `json:"windows,omitempty"`   // usage.reported, by name
+	CostUSD         float64                `json:"cost_usd,omitempty"`  // usage.reported: what was added
 }

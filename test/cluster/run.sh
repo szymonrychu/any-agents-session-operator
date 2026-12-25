@@ -2,7 +2,8 @@
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
 # model is asked. Parameters by environment, see below and lib.sh. KEEP=1 keeps the objects.
 #
-#   test/cluster/run.sh             # message tool mcp resume stop self, and webhook, chat and lock if there are
+#   test/cluster/run.sh             # message tool mcp resume stop self shell, and webhook, chat, lock and
+#                                   # usage if there are
 #   test/cluster/run.sh case...     # those only, of the above and of
 #     security wrapper-port containers logs closing                       (case-pod.sh)
 #     endpoint-x-api-key endpoint-bearer hostile auth-missing-secret      (case-login.sh)
@@ -38,12 +39,13 @@
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 # The lock case is left out when the release has no chat port or no ValidatingWebhookConfiguration.
+# The usage case is left out when the release has no ValidatingWebhookConfiguration.
 set -euo pipefail
 
 MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
 
 named=$#
-cases=(message tool mcp resume stop self)
+cases=(message tool mcp resume stop self shell)
 ((named == 0)) || cases=("$@")
 pool=aaso-test # a case with an Agent of its own changes it
 set_up=''       # the cases whose setup_<case> runs in setup
@@ -143,6 +145,7 @@ setup() {
   local admission no_admission="the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
   admission=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
   optional lock "$admission" "$no_admission" "$chat" 'it needs a room, and the release has no chat port' || return
+  optional usage "$admission" "$no_admission" || return
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
@@ -230,7 +233,10 @@ metadata: {name: aaso-test, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test
   maxSessions: ${#cases[@]}
-  mounts: [{name: work, mountPath: /workspace, template: {${storage}size: 1Gi}}]
+  volumeClaimTemplates:
+    - metadata: {name: work}
+      spec: {${storage}accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+  volumeMounts: [{name: work, mountPath: /workspace}]
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return

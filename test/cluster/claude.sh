@@ -50,6 +50,12 @@ stop() { # text [tasks]
   jq -nc --arg s "$sid" --arg t "$1" --argjson b "${2:-null}" '{session_id:$s,last_assistant_message:$t,background_tasks:$b}' |
     curl -sS --noproxy '*' -H "Authorization: $auth" -H 'Content-Type: application/json' -d @- "$url" >/dev/null
 }
+# status gives a document to the status line command, if the settings have one.
+status() {
+  local command
+  command=$(jq -r '.statusLine.command // empty' "$settings")
+  [[ -z $command ]] || sh -c "$command" <<<"$1" >/dev/null 2>&1
+}
 # answer ends the turn: the record, then the Stop hook.
 answer() {
   say "$1"

@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -12,12 +14,21 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 )
 
-// counts answers the two reads of the collector.
+// counts answers the reads of the collector.
 type counts struct{ Queue }
+
+var collectedReset = time.Unix(1798282800, 0)
+
+func (counts) Usage(context.Context) (metrics.Usage, error) {
+	return metrics.Usage{Windows: map[metrics.Credential]map[string]metrics.Window{
+		{Namespace: "ns", Secret: "login", Key: "token"}: {"weekly": {Percent: 12, ResetsAt: collectedReset}},
+	}}, nil
+}
 
 func (counts) Totals(context.Context) ([]metrics.Sample, error) {
 	return append(metrics.Observe(metrics.QueueWait, []string{"ns/p", "new"}, 2, metrics.WaitBuckets),
-		metrics.Sample{Name: metrics.Runs, Labels: []string{"ns/p", "ns/a", "idle"}, Value: 3}), nil
+		metrics.Sample{Name: metrics.Runs, Labels: []string{"ns/p", "ns/a", "idle"}, Value: 3},
+		metrics.Sample{Name: metrics.Cost, Labels: []string{"ns/key", "ns/a"}, Value: 1.5}), nil
 }
 
 func (counts) Gauges(context.Context) (metrics.Gauges, error) {
@@ -35,9 +46,16 @@ func TestMetricsAreServed(t *testing.T) {
 	}
 	session := &v1alpha1.Session{Spec: v1alpha1.SessionSpec{PoolRef: "p"}}
 	session.Namespace, session.Name = "ns", "s"
+	// One monitored subscription with a figure for one of its windows, and one that is not.
+	login := func(name string, monitored bool) *v1alpha1.AgentAuth {
+		a := &v1alpha1.AgentAuth{Spec: v1alpha1.AgentAuthSpec{MonitorUsage: monitored, Subscription: &v1alpha1.AuthSecret{
+			SecretKeyRef: v1alpha1.SecretKeyRef{Name: "login", Key: "token"}}}}
+		a.Namespace, a.Name = "ns", name
+		return a
+	}
 	elected := make(chan struct{})
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(newCollector(counts{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).Build(), elected))
+	registry.MustRegister(newCollector(counts{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(session, login("a", true), login("b", false)).Build(), elected))
 	gather := func() map[string]float64 {
 		families, err := registry.Gather()
 		if err != nil {
@@ -45,6 +63,9 @@ func TestMetricsAreServed(t *testing.T) {
 		}
 		out := map[string]float64{}
 		for _, f := range families {
+			if strings.HasPrefix(f.GetName(), "aaso_usage_") && len(f.GetMetric()) != 1 {
+				t.Errorf("%s has %d series", f.GetName(), len(f.GetMetric()))
+			}
 			m := f.GetMetric()[0]
 			// A series is one of the three kinds; the others are zero.
 			out[f.GetName()] = m.GetGauge().GetValue() + m.GetCounter().GetValue() + m.GetHistogram().GetSampleSum()
@@ -59,6 +80,7 @@ func TestMetricsAreServed(t *testing.T) {
 	for name, want := range map[string]float64{
 		metrics.QueueItems: 4, metrics.QueueOldestWait: 5, metrics.OldestTurn: 6, metrics.Sessions: 1,
 		metrics.Runs: 3, metrics.QueueWait: 2,
+		metrics.UsagePercent: 12, metrics.UsageReset: float64(collectedReset.Unix()), metrics.Cost: 1.5,
 	} {
 		if got[name] != want {
 			t.Errorf("%s = %v, want %v", name, got[name], want)
