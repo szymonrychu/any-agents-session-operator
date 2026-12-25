@@ -143,3 +143,20 @@ func TestCompactionAllowsNoOtherCommand(t *testing.T) {
 		t.Errorf("turns = %q", turns)
 	}
 }
+
+// Claude reads a nudge typed during its last answer only after that turn, as one of its own:
+// nothing is typed after its compaction either.
+func TestANudgeReadAfterTheTurnIsFollowedByNothing(t *testing.T) {
+	g := newRig(t, scripted(t,
+		turnOf("^go", map[string]any{"context": 5000}, map[string]any{"text": "working"}, map[string]any{"sleep": 2},
+			map[string]any{"text": "worked"}),
+		turnOf("^Context", call("self_command", map[string]any{"command": "/compact keep 7"}), map[string]any{"text": "will do"})),
+		withNudges(time.Hour, 2000))
+	ev := g.events("")
+	g.start("go")
+	ev.wait(t, "compacted", typed("session.compacted"))
+	time.Sleep(time.Second)
+	if turns := g.turns(); len(turns) != 2 {
+		t.Errorf("turns = %q", turns)
+	}
+}

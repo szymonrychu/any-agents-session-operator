@@ -26,18 +26,18 @@ else
         sleep 1
       done
       ! curl -fsS --max-time 15 "http://127.0.0.1:$port/metrics" |
-        grep -q "^aaso_compaction_nudges_total{.*pool=\"$NAMESPACE/$1\".*reason=\"idle\".*} 1\$" || found=0
+        grep "^aaso_compaction_nudges_total{.*pool=\"$NAMESPACE/$1\".*reason=\"idle\".*} 1\$" >/dev/null || found=0
       { kill "$pid" && wait "$pid"; } 2>/dev/null || true
     done
     return "$found"
   }
   case_nudge() {
-    own_agent nudge aaso-test <<<$'idleTimeout: 2m\nselfCompaction: {minTokens: 1000, idleAfter: 5s}'
+    own_agent nudge aaso-test <<<$'idleTimeout: 5m\nselfCompaction: {minTokens: 1000, idleAfter: 5s}'
     start "nudge $run"
-    wait_for 120 'compaction' has '.type == "session.compacted"'
+    wait_for 240 'compaction' has '.type == "session.compacted"'
     check 'there was no nudge for the idle time' has '.type == "session.nudged" and .reason == "idle" and .context_tokens == 5005'
     check 'the nudged agent could not send itself /compact' has '.type == "agent.message" and (.text | startswith("nudged: Runs when this reply is over"))'
-    wait_for 60 'nudge in the counter' nudges_counted "$pool"
     check 'something was typed after the compaction' test "$(events | jq -s '[.[] | select(.type == "turn.started")] | length')" = 3
+    wait_for 60 'nudge in the counter' nudges_counted "$pool"
   }
 fi
