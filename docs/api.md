@@ -4,7 +4,7 @@ Clients talk only to this API, never to session pods. Every `/v1` call needs
 `Authorization: Bearer <token>`: the admin token, or the token of one SessionPool
 (in the Secret `<pool>-token`, made by the operator; a deleted Secret is replaced within a
 minute). A pool token sees its pool, items and Sessions only; everything else answers 404, and the reads
-of the [chats](#chats) 403.
+of the [chats](#chats) and the [usage](#usage) 403.
 There are no query tokens. The one exception: the three reads of `/v1/history` need no token
 and read none, see [History](#history).
 
@@ -37,6 +37,8 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 | `GET /v1/chats?namespace=&after=` | The rooms (`AgentsChat`), see [Chats](#chats); admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages` | The messages of a room, newest first; admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages/{id}` | One message; admin token only. |
+| `GET /v1/usage` | What the monitored logins have used, see [Usage](#usage); admin token only. |
+| `GET /v1/usage/tokens` | Tokens per day, Agent and model; admin token only. |
 | `GET /healthz`, `/readyz` | No token. |
 
 ## Sessions
@@ -170,6 +172,24 @@ A message is `{"id", "at", "from", "to", "text"}`. `from` and each entry of `to`
 takes. `GET /v1/chats/{ns}/{chat}/messages/{id}` answers one. A message whose time is over is in
 neither.
 
+## Usage
+
+Both need the admin token: a pool token gets 403 `admin_only`.
+
+`GET /v1/usage` answers `{"usage": [...]}`, one entry per AgentAuth with `monitorUsage`, ordered
+by namespace and name. With a subscription it is
+`{"namespace", "auth", "kind": "percent", "windows": {"weekly": {"percent", "resetsAt", "at"}}}`:
+the windows are `5h` and `weekly`, `at` is when the figure was reported, and a window without a
+figure, or past its reset, is absent. With an API key it is
+`{"namespace", "auth", "kind": "cost", "costUSD", "since"}`: the dollars since `since`, the 1st
+of this month (UTC).
+
+`GET /v1/usage/tokens?since=&until=&agent=&model=` answers
+`{"tokens": [{"day", "agent", "model", "input", "output", "cacheRead", "cacheCreation"}]}`,
+oldest first. Days are UTC, written as `2026-12-24`; `since` and `until` are both included and
+default to the 1st of this month and today. More than 92 days, an `until` before `since`, or a day that cannot be read, is
+400 `bad_request`. `agent` is `<namespace>/<name>`.
+
 ## What a Session can reach
 
 The `methods` and `paths` of an egress rule bind only traffic that goes through the proxy,
@@ -197,7 +217,7 @@ A stream also ends when its API copy stops, as in an upgrade: resume it the same
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats. A client that stops reading is disconnected.
+heartbeats. A client that stops reading is disconnected: each write has 10 s to be taken.
 
 One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
@@ -235,6 +255,7 @@ fields are there only when they say something:
 | `agent.tool_use` | `tool_use_id`, `name`, `input`, `turn_id` |
 | `agent.tool_result` | `tool_use_id`, `name`, `text`, `is_error`, `turn_id` |
 | `agent.usage` | `message_id`, `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`), `turn_id` |
+| `usage.reported` | `windows` (`5h`, `weekly`, each `percent` and `resets_at` in Unix seconds), or `cost_usd`, the dollars added; only with a monitored login |
 | `subagent.started`, `subagent.finished` | `agent_id`, `parent_tool_use_id`, `parent_agent_id`, `agent_type`, `description`, `depth`, `model` |
 | `gap` | `seq`, the last one lost |
 

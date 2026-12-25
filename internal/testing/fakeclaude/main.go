@@ -19,12 +19,14 @@
 // Scenario:
 //
 //	{"boot": {"dialogs": ["bypass","trust","auto"], "min_seconds": 0.3, "no_footer": false,
-//	          "no_session_start": false},
+//	          "no_session_start": false, "status": {...}},
 //	 "turns": [{"match": "regex", "no_stop": false, "ignore_esc": 0, "drop_queue": false, "steps": [...]}]}
 //
 // "/clear" starts a new conversation (SessionStart hook, source clear) and runs no other hook.
 // "/compact", unless a turn matches it, runs the SessionStart hook (source compact) and then
 // records the summary and the command.
+// "status" in boot, and the step of that name, run the statusLine command of --settings with that
+// JSON on stdin, and do nothing without one.
 // A turn with "local" only prints, and without "panel" records the command and its output; one
 // with "self" is followed by a turn nobody typed.
 //
@@ -38,6 +40,7 @@
 //	 "echo_input": bool}
 //	{"tool": ..., "persisted": s}  s goes to tool-results/<id>.txt, which the record names
 //	                               (an mcp__ tool: only the text of the result does; $FILE in s)
+//	{"status": {...}, "after_stop": seconds}  the status line runs, that long after the Stop hook
 //	{"write": {"file": f, "lines": [s]}}  appended to <session dir>/f, a .json file is replaced
 //	{"spawn": true}  a child in its own process group, killed when SIGTERM ends the fake
 //	{"on_term": s}   replied when SIGTERM ends the fake
@@ -88,7 +91,8 @@ type step struct {
 	Text *string `json:"text"`
 	// AwaitInput holds the turn until a message is queued.
 	AwaitInput bool `json:"await_input"`
-	// AfterStop writes the record of Text that many seconds after the Stop hook has returned.
+	// AfterStop writes the record of Text, or runs the status line of Status, that many seconds
+	// after the Stop hook has returned.
 	AfterStop float64  `json:"after_stop"`
 	Thinking  *string  `json:"thinking"`
 	Sleep     *float64 `json:"sleep"`
@@ -111,6 +115,7 @@ type step struct {
 	Deaf       bool           `json:"deaf"`
 	Persisted  string         `json:"persisted"`
 	Write      *writeSpec     `json:"write"`
+	Status     map[string]any `json:"status"`
 }
 
 type writeSpec struct {
@@ -150,6 +155,8 @@ type scenario struct {
 		MinSeconds     *float64 `json:"min_seconds"`
 		NoFooter       bool     `json:"no_footer"`
 		NoSessionStart bool     `json:"no_session_start"`
+		// Status is the document of the status line at session start.
+		Status map[string]any `json:"status"`
 	} `json:"boot"`
 	Turns []turnSpec `json:"turns"`
 }
@@ -363,6 +370,9 @@ wait:
 	}
 	if !f.sc.Boot.NoFooter {
 		f.emit("\r\n" + footerText + "\r\n")
+	}
+	if f.sc.Boot.Status != nil {
+		f.status(f.sc.Boot.Status)
 	}
 	if !f.sc.Boot.NoSessionStart { // after the footer: the session may take the hook as ready, so input can follow
 		f.hook("SessionStart", map[string]any{"source": "startup"})
@@ -662,6 +672,25 @@ func (f *fake) hook(event string, payload map[string]any) map[string]any {
 	return result
 }
 
+// status runs the statusLine command of the settings, as claude does at session start and after
+// an answer.
+func (f *fake) status(doc map[string]any) {
+	line, _ := f.settings["statusLine"].(map[string]any)
+	command, _ := line["command"].(string)
+	if command == "" {
+		return
+	}
+	body, _ := json.Marshal(doc)
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Stdin = bytes.NewReader(body)
+	out, err := cmd.CombinedOutput()
+	entry := map[string]any{"event": "status", "out": string(out)}
+	if err != nil {
+		entry["err"] = err.Error()
+	}
+	f.log(entry)
+}
+
 // --- turns ---
 
 var markerRE = regexp.MustCompile(`\s*<!--\s*aaso (?:turn|message):\s*\S+?\s*-->`)
@@ -835,6 +864,12 @@ steps:
 			s.Tool = "mcp__session__" + s.Call
 		}
 		switch {
+		case s.Status != nil:
+			if after := time.Duration(s.AfterStop * float64(time.Second)); after > 0 {
+				held = append(held, func() { time.AfterFunc(after, func() { f.status(s.Status) }) })
+			} else {
+				f.status(s.Status)
+			}
 		case s.Write != nil:
 			f.writeFile(s.Write)
 		case s.Spawn:

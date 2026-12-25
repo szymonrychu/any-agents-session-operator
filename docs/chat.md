@@ -51,7 +51,7 @@ spec:
   maxSessions: 3
   description: Reviews one branch. Send the repository, the branch and the goal.   # optional
   chatRefs:
-    - name: feature-x      # allowNewSessions is false by default
+    - name: feature-x      # allowNewSessions and allowRoomMessages are false by default
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Session
@@ -63,11 +63,12 @@ spec:
   chatRefs:                # optional, at most 16 rooms
     - name: feature-x
       allowNewSessions: true   # this session may start sessions in the pools of the room
+      allowRoomMessages: true  # and message the whole room at once
 ```
 
 - A room, its sessions and its pools are in one namespace.
-- `allowNewSessions` belongs to the sender: here `reviewers` may answer, and `planner` may also
-  start reviewers.
+- `allowNewSessions` and `allowRoomMessages` belong to the sender: here `reviewers` may answer,
+  and `planner` may also start reviewers and message the whole room.
 - The `chatRefs` and `description` of a pool are copied into each new Session of it. A change of
   the pool applies to new Sessions. The `chatRefs` of a Session cannot be changed, its
   `description` can.
@@ -126,6 +127,7 @@ and writes who sent a message. The agent cannot choose it.
 ## Sending
 
 - **To the room:** every session of the room that runs and is alive gets it, never the sender.
+  It needs `allowRoomMessages: true`.
 - **To a session:** one that works or is idle gets it. One that waits or starts gets it once it
   runs.
 - **To a pool:** a new session starts there. It needs `allowNewSessions: true`.
@@ -139,7 +141,8 @@ and writes who sent a message. The agent cannot choose it.
 | Message to yourself | error `own_session` |
 | A room you are not in | error `not_found`: `no such chat` |
 | A pool that is not in the room | error `not_found`: `no such pool in this chat` |
-| Pool without the switch | error `new_sessions_not_allowed` |
+| Pool without `allowNewSessions` | error `new_sessions_not_allowed` |
+| Whole room without `allowRoomMessages` | error `room_messages_not_allowed` |
 | Whole room, nobody else is running | no error, the list of receivers is empty |
 | The receiver ends at that moment | received, or `not_found` and nothing is stored |
 | The pool is full | the new session waits in the queue; the answer names it |
@@ -201,6 +204,7 @@ slot.
 - A room is one zone of trust: a message from another agent has the weight of a user's message.
   An agent that reads the web and one that can push code should not share a room lightly.
 - `allowNewSessions` lets an agent start work with the rights of the other pool.
+- A sender without `allowRoomMessages` can still message the members one by one.
 - If your own prompt starts with the message text, a `/command` in it runs. The default prompts
   start with other words.
 - Claude Code has tools of its own named `SendMessage` and `ListAgents`. They do not leave the

@@ -1,7 +1,7 @@
 # MCP server for data
 
-The API process can serve sessions, their history, messages, the queue, the trigger log and the
-[chats](chat.md) as MCP tools
+The API process can serve sessions, their history, messages, the queue, the trigger log, the
+[chats](chat.md) and the usage as MCP tools
 (streamable HTTP, path `/mcp`), on a port and Service of its own. It is off by default; the
 [README](../README.md#mcp-server-for-data) shows the values. Every tool has an equivalent in the
 [plain API](api.md). A valid login opens every tool and every pool, deleting included: read
@@ -26,6 +26,8 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `chat_list` | `namespace`, `after` | `GET /v1/chats` |
 | `chat_message_list` | `namespace`, `chat`, `sessionUid`, `since`, `until`, `limit`, `after` | `GET /v1/chats/{ns}/{chat}/messages` |
 | `chat_message_get` | `namespace`, `chat`, `id` | `GET /v1/chats/{ns}/{chat}/messages/{id}` |
+| `usage_list` | `after` | `GET /v1/usage` |
+| `usage_token_list` | `since`, `until`, `agent`, `model`, `after` | `GET /v1/usage/tokens` |
 | `message_send` | `id`, `namespace`, `text`, `pool` or `session`, `priority`, `labels`, `key`, `followupText`, `trigger`, `lane` | `POST /v1/messages` |
 | `queue_move` | `item`, and `before` or `first` | `PATCH /v1/queue/{item}` |
 | `queue_remove` | `item` | `DELETE /v1/queue/{item}` |
@@ -34,7 +36,7 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `session_delete` | `namespace`, `name` | `DELETE /v1/sessions/{ns}/{name}` |
 | `history_delete` | `uid`, `run` | `DELETE /v1/history/{uid}/{run}` |
 
-Of these 20 tools the first thirteen only read and are marked read-only; the other seven change something. The
+Of these 22 tools the first fifteen only read and are marked read-only; the other seven change something. The
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool.
 

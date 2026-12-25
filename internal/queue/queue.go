@@ -186,10 +186,12 @@ type Item struct {
 }
 
 // Limits caps claimed items. A pool missing from Pools uses Default; zero stops
-// the pool. Items without a pool are not capped.
+// the pool. Items without a pool are not capped. No new item of a pool in Held
+// is claimed; its resumes are.
 type Limits struct {
 	Pools   map[PoolRef]int
 	Default int
+	Held    map[PoolRef]bool
 }
 
 type Message struct {
@@ -213,6 +215,20 @@ func (m Message) WireID() string {
 		return m.ID.String()
 	}
 	return m.ID.String() + "." + strconv.Itoa(m.Attempts)
+}
+
+// TokenFilter: empty Namespaces, Agent and Model do not filter.
+type TokenFilter struct {
+	Since, Until time.Time // days, both included
+	Namespaces   []string
+	Agent, Model string // Agent is "namespace/name"
+}
+
+// TokenDay is what an agent used of a model on one UTC day.
+type TokenDay struct {
+	Day                                     time.Time
+	Agent, Model                            string
+	Input, Output, CacheRead, CacheCreation float64
 }
 
 type Queue interface {
@@ -280,6 +296,10 @@ type Queue interface {
 	EndRun(ctx context.Context, run metrics.Run, reason string) error
 	Totals(ctx context.Context) ([]metrics.Sample, error)
 	Gauges(ctx context.Context) (metrics.Gauges, error)
+	// Usage is what the monitored logins have used.
+	Usage(ctx context.Context) (metrics.Usage, error)
+	// TokenDays returns the tokens per day, agent and model, the oldest day first.
+	TokenDays(ctx context.Context, f TokenFilter) ([]TokenDay, error)
 	// The finished runs; Forget leaves them.
 	ListRuns(ctx context.Context, f RunFilter) ([]Run, error)
 	GetRun(ctx context.Context, uid string, run int32) (Run, error)

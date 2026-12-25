@@ -118,6 +118,9 @@ func (in Input) env(login []corev1.EnvVar) []corev1.EnvVar {
 	for _, v := range login {
 		add(literal(v.Value), v.Name)
 	}
+	if usage := UsageLogin(in.Auth); usage != nil {
+		add(usage.Kind, "WRAPPER_USAGE")
+	}
 	return append(out, spec.Envs...)
 }
 
@@ -344,6 +347,11 @@ func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 				ObjectMeta: podMeta(labels, own.Annotations),
 			},
 		},
+	}
+	if usage := UsageLogin(in.Auth); usage != nil {
+		// Strings only, so it always marshals.
+		raw, _ := json.Marshal(usage)
+		job.Annotations = map[string]string{AnnotationUsage: string(raw)}
 	}
 	if own.GVisor.Enabled {
 		in.sandbox(&job.Spec.Template.Spec)

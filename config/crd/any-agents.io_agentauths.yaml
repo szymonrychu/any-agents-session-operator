@@ -104,6 +104,8 @@ spec:
                 required:
                 - url
                 type: object
+              monitorUsage:
+                type: boolean
               subscription:
                 properties:
                   secretKeyRef:
@@ -126,6 +128,8 @@ spec:
                 type: object
             type: object
             x-kubernetes-validations:
+            - message: monitorUsage works with subscription and apiKey only
+              rule: '!(has(self.monitorUsage) && self.monitorUsage && has(self.endpoint))'
             - message: set exactly one of subscription, apiKey and endpoint
               rule: '(has(self.subscription) ? 1 : 0) + (has(self.apiKey) ? 1 : 0)
                 + (has(self.endpoint) ? 1 : 0) == 1'

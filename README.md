@@ -101,7 +101,7 @@ that installs needs the right on `validatingwebhookconfigurations`; more on that
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.11.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.12.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -173,6 +173,52 @@ lives; messages that still wait for a slot are dropped with it.
 Do not put a Secret of your own in its place: the operator cannot see that, and the old token
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
+
+### Volumes of a Session
+
+`mounts` of a `SessionPool` or a `Session` puts volumes into the agent container. A pool copies its
+`mounts` into each new Session.
+
+```yaml
+kind: SessionPool
+spec:
+  agentRef: builder
+  maxSessions: 2
+  mounts:
+    - name: cache                     # shared: a PersistentVolumeClaim you made
+      mountPath: /cache
+      existingClaim: build-cache
+    - name: work                      # one volume per Session
+      mountPath: /workspace
+      template:
+        size: 10Gi
+        storageClassName: fast        # optional
+        accessModes: [ReadWriteOnce]  # default
+```
+
+- With `template` each Session gets its own volume, named `<session>.<mount>`.
+- Without `accessModes` it is `ReadWriteOnce`.
+- A new pod after a crash or an upgrade gets the same volume.
+- The volume is deleted when the Session ends. The reclaim policy of the storage class decides
+  about the data.
+- `existingClaim` is shared and is not deleted.
+
+Without a mount there, `/workspace` and `/home/agent` are `emptyDir`s. What is in them is lost with
+the pod.
+
+### Usage limits
+
+A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
+`AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
+
+## Upgrading from 0.11.0
+
+Running Sessions go on. The migration only adds tables and the wrapper protocol stays `4`. Nothing
+changes for a login without `monitorUsage`. An Agent whose login is monitored needs the wrapper
+image of 0.12.0. An older one reports nothing, so its pools never hold. A Session reports from its
+next run on.
+
+A send to a whole room now needs `allowRoomMessages: true` in the sender's `chatRefs` ([chat](docs/chat.md#sending)).
 
 ## Upgrading from 0.10.0
 
@@ -306,7 +352,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -398,6 +444,9 @@ An own endpoint:
 - A private CA goes in with `proxy.envs` and `proxy.volumeMounts` of the `Agent`.
 - Without `secretKeyRef` nothing is put in, and the placeholder reaches the endpoint.
 
+With `monitorUsage: true` the operator counts what a subscription or an API key has used. It does
+not work with `endpoint`. See [docs/usage.md](docs/usage.md).
+
 The login comes only from the `AgentAuth`; a `.claude/settings.json` of a cloned project cannot
 change it. So these are refused in `envs` and in `claudeSettings.env`:
 
@@ -412,7 +461,7 @@ example with `CLAUDE_CODE_EXTRA_BODY` or `availableModels`, but not the login.
 
 And these in `claudeSettings`: `apiKeyHelper`, `customHeadersHelper`, `policyHelper` and
 `forceLogin*`. With `endpoint.models` also `modelOverrides`, `availableModels` and
-`deniedModels`; with `models.default` also `model`.
+`deniedModels`; with `models.default` also `model`. While the login is monitored also `statusLine`.
 
 ## Agents
 
@@ -425,7 +474,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.11.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
@@ -541,8 +590,8 @@ What you have to know:
 ## Chat
 
 Sessions that name the same `AgentsChat` see each other and send each other messages: to one
-session, to the whole room, or to a pool, where a new session starts if the sender may. Off by
-default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+session, to the whole room, or to a pool, where a new session starts; the last two only if the
+sender may. Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
 to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
 pool of reviewers.
 
@@ -720,6 +769,9 @@ Prometheus scrape them.
 | `aaso_turn_duration_seconds` | histogram | `agent` | Duration of those turns |
 | `aaso_tokens_total` | counter | `agent`, `model`, `type` (`input`, `output`, `cache_read`, `cache_creation`) | Tokens, subagents included |
 | `aaso_tool_calls_total` | counter | `agent`, `tool`, `result` (`ok`, `error`) | Finished tool calls, subagents included |
+| `aaso_usage_percent` | gauge | `auth`, `window` (`5h`, `weekly`) | Used part of a window of a [monitored](docs/usage.md) subscription |
+| `aaso_usage_reset_timestamp_seconds` | gauge | `auth`, `window` | When that window resets |
+| `aaso_cost_usd_total` | counter | `auth`, `agent` | Dollars of a monitored API key, as Claude Code estimates them |
 
 The pod reports what is counted, so the labels are bounded: `model` has at most 16 names per
 agent, Claude models and the own models of its `AgentAuth`, `tool` is a tool of Claude Code or `mcp:<server>` of a server the Agent links, and

@@ -141,6 +141,20 @@ with the start of its JSON; `truncated` is set and `bytes` is the full size. The
 the last 16384 events or 64 MiB. Once claude has ended, what it wrote last is read for at most
 the time it had to end.
 
+## Usage
+
+With `WRAPPER_USAGE` set to `percent` (a subscription) or `cost` (an API key), claude's status
+line command posts to the wrapper, which publishes what is new as `usage.reported`. The figures
+are what Claude Code says about itself; the wrapper does not check them against the account.
+
+- `percent`: `windows`, per window (`5h`, `weekly`) its `percent` and `resets_at` (Unix
+  seconds), only the windows that changed. A window claude does not name is left out.
+- `cost`: `cost_usd`, what was added since the last report. A resumed conversation starts at the
+  total of its first status line, a new one at 0; a lower total (`/clear`) counts from 0.
+
+A report is no activity: it does not change `idle_ms`. Before it ends claude, the wrapper waits
+until 1s has passed since the last event, so that the report of the last answer arrives.
+
 ## Exit codes
 
 | Code | `reason` of `run.ended` | When |

@@ -52,6 +52,8 @@ spec:
                   properties:
                     allowNewSessions:
                       type: boolean
+                    allowRoomMessages:
+                      type: boolean
                     name:
                       maxLength: 253
                       minLength: 1
@@ -76,6 +78,25 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              maxUsageThreshold:
+                properties:
+                  5h:
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  cost:
+                    exclusiveMinimum: true
+                    minimum: 0
+                    type: number
+                  enabled:
+                    type: boolean
+                  weekly:
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                type: object
               mounts:
                 items:
                   properties:

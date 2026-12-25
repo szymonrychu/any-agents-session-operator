@@ -28,7 +28,7 @@ const (
 )
 
 // AdmissionHandler answers the API server: a Session is not created while something it needs is
-// missing, and what a Session uses is not deleted.
+// missing, what a Session uses is not deleted, and monitoring that a pool relies on stays on.
 func (s *Server) AdmissionHandler() http.Handler {
 	lookups := make(chan struct{}, maxLookups)
 	review := &admission.Webhook{Handler: admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
@@ -74,6 +74,14 @@ func (s *Server) admit(ctx context.Context, req admission.Request) admission.Res
 		var old metav1.PartialObjectMetadata
 		if err = json.Unmarshal(req.OldObject.Raw, &old); err == nil {
 			refusal, err = controller.UsedBy(ctx, s.Reader, req.Kind.Kind, req.Namespace, old.Name)
+		}
+	case admissionv1.Update:
+		// The only kind sent here on a change.
+		if req.Kind.Kind == "AgentAuth" {
+			var before, after v1alpha1.AgentAuth
+			if err = errors.Join(json.Unmarshal(req.OldObject.Raw, &before), json.Unmarshal(req.Object.Raw, &after)); err == nil {
+				refusal, err = controller.LimitsBroken(ctx, s.Reader, &before, &after)
+			}
 		}
 	}
 	switch {

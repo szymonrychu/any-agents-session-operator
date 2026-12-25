@@ -15,7 +15,7 @@ func (target) URL(event string) string { return "http://127.0.0.1:9/hooks/" + ev
 func (target) Token() string           { return "tok" }
 
 func TestRenderHooksPermissionsAndEnv(t *testing.T) {
-	raw, err := Render(target{})
+	raw, err := Render(target{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +54,34 @@ func TestRenderHooksPermissionsAndEnv(t *testing.T) {
 	}
 }
 
+func TestRenderStatusLine(t *testing.T) {
+	for _, usage := range []bool{false, true} {
+		raw, err := Render(target{}, usage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		line, ok := doc["statusLine"].(map[string]any)
+		if ok != usage {
+			t.Fatalf("usage %v: statusLine = %v", usage, doc["statusLine"])
+		}
+		if !usage {
+			continue
+		}
+		cmd, _ := line["command"].(string)
+		if line["type"] != "command" || !strings.Contains(cmd, "http://127.0.0.1:9/hooks/StatusLine") ||
+			!strings.Contains(cmd, "Bearer tok") || !strings.HasSuffix(cmd, ">/dev/null 2>&1") {
+			t.Errorf("statusLine = %v", line)
+		}
+		if n := len(doc["hooks"].(map[string]any)); n != 7 {
+			t.Errorf("%d hooks", n)
+		}
+	}
+}
+
 func TestRenderManagedNeverDeniesEditReadOrBash(t *testing.T) {
 	raw, err := RenderManaged()
 	if err != nil {
@@ -81,7 +109,7 @@ func TestRenderManagedNeverDeniesEditReadOrBash(t *testing.T) {
 
 func TestWriteIsPrivate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := Write(path, target{}); err != nil {
+	if err := Write(path, target{}, false); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(path)

@@ -26,6 +26,9 @@ const (
 	deliverRetry    = 100 * time.Millisecond
 	deliverAttempts = 50
 	maxIdleTick     = time.Second
+	// statusDelay is how long after the last event the status line may still run: claude waits
+	// 300 ms after an answer before it does.
+	statusDelay = time.Second
 	// commandGrace is how long the record of a slash command may follow the end of its turn.
 	commandGrace = 2 * time.Second
 	// unreadyLogWait is how long a run that never became ready waits for POST /v1/saved: its
@@ -114,6 +117,8 @@ type Runtime struct {
 
 	sendMu     sync.Mutex        // one delivery at a time; guards messageIDs
 	messageIDs map[string]string // session message id -> caller's id
+
+	usage usageReport
 }
 
 // New prepares the hook server, the settings and claude's config dir. Claude starts on Start.
@@ -132,7 +137,7 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start hook server: %w", err)
 	}
-	if err := settings.Write(filepath.Join(dir, "settings.json"), srv); err != nil {
+	if err := settings.Write(filepath.Join(dir, "settings.json"), srv, cfg.Usage != ""); err != nil {
 		srv.Close()
 		return nil, fmt.Errorf("write settings: %w", err)
 	}
@@ -140,6 +145,10 @@ func New(cfg Config) (*Runtime, error) {
 		cfg: cfg, hooks: srv, redactor: redact.FromEnv(cfg.Env), broker: newBroker(ringEvents, ringBytes),
 		dir: dir, dead: make(chan struct{}), closing: make(chan struct{}), saved: make(chan struct{}), activity: time.Now(),
 		messages: map[string]*message{}, messageIDs: map[string]string{}, ended: map[string]ending{},
+		usage: usageReport{windows: map[string]events.UsageWindow{}},
+	}
+	if cfg.Usage != "" {
+		srv.Handle(hooks.StatusLine, r.onStatus)
 	}
 	if cfg.SelfCommand != nil || cfg.ChatURL != "" {
 		if err := r.serveTools(); err != nil {
@@ -226,6 +235,9 @@ func (r *Runtime) Run(ctx context.Context) int {
 			}
 			cancel()
 		}
+		if r.cfg.Usage != "" {
+			r.awaitStatus(until.hooks)
+		}
 		// Half of what the hooks have left at most: claude may not hold them up.
 		stopClaude(sess, booted, time.Until(until.hooks)/2)
 		ctx, cancel := context.WithDeadline(context.Background(), until.hooks)
@@ -244,6 +256,15 @@ func (r *Runtime) Run(ctx context.Context) int {
 	}
 	r.broker.close()
 	return code
+}
+
+// awaitStatus gives claude the time to run the status line after its last event, until at the
+// latest: the report of the last answer is lost with claude.
+func (r *Runtime) awaitStatus(until time.Time) {
+	r.mu.Lock()
+	last := r.activity
+	r.mu.Unlock()
+	time.Sleep(min(time.Until(last.Add(statusDelay)), time.Until(until)))
 }
 
 // outcome is the exit code and its reason, once claude has stopped.
@@ -464,11 +485,15 @@ func (r *Runtime) start(resume string) (string, error) {
 	if path := r.mcpConfig(); path != "" {
 		args = append(args, "--mcp-config", path)
 	}
+	// Claude resumes only a transcript that holds a conversation.
+	resumed := resume != "" && resume != r.empty
+	r.usage.mu.Lock()
+	r.usage.baseline = resumed
+	r.usage.mu.Unlock()
 	timings := r.cfg.Timings
 	timings.KillGrace = min(cmp.Or(timings.KillGrace, killGrace), cmp.Or(r.cfg.StopGrace, defaultStopGrace)/18)
 	sess, err := session.New(session.Config{
-		// Claude resumes only a transcript that holds a conversation.
-		Claude: r.cfg.ClaudeBin, SessionID: id, Resume: resume != "" && resume != r.empty,
+		Claude: r.cfg.ClaudeBin, SessionID: id, Resume: resumed,
 		ExtraArgs: args,
 		Env:       r.cfg.Env, Workdir: r.cfg.Workdir, ConfigDir: r.cfg.ConfigDir, ProjectDirName: projectDir,
 		Hooks: r.hooks, Listener: r, Redactor: r.redactor, Timings: timings,

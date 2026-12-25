@@ -34,8 +34,8 @@ type HookTarget interface {
 	Token() string
 }
 
-// Render returns the --settings JSON.
-func Render(t HookTarget) ([]byte, error) {
+// Render returns the --settings JSON. With usage, the status line goes to the hook server.
+func Render(t HookTarget, usage bool) ([]byte, error) {
 	env := pinnedEnv()
 	env["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] = "1"
 	events := map[string]any{}
@@ -53,6 +53,10 @@ func Render(t HookTarget) ([]byte, error) {
 		"disableAgentView":                  true,
 		"env":                               env,
 	}
+	if usage {
+		// What the command printed would be shown in the terminal the wrapper reads.
+		doc["statusLine"] = map[string]any{"type": "command", "command": forward(t, hooks.StatusLine) + " 2>&1"}
+	}
 	return json.MarshalIndent(doc, "", "  ")
 }
 
@@ -60,12 +64,7 @@ func Render(t HookTarget) ([]byte, error) {
 // hooks on it, so curl forwards its input.
 func hook(t HookTarget, event string) map[string]any {
 	if event == hooks.SessionStart {
-		return map[string]any{
-			"type": "command",
-			"command": "curl -sS --noproxy '*' -m 10 -H 'Authorization: Bearer " + t.Token() +
-				"' -H 'Content-Type: application/json' --data-binary @- '" + t.URL(event) + "' >/dev/null",
-			"timeout": HookTimeoutSeconds,
-		}
+		return map[string]any{"type": "command", "command": forward(t, event), "timeout": HookTimeoutSeconds}
 	}
 	return map[string]any{
 		"type":    "http",
@@ -73,6 +72,12 @@ func hook(t HookTarget, event string) map[string]any {
 		"headers": map[string]string{"Authorization": "Bearer " + t.Token()},
 		"timeout": HookTimeoutSeconds,
 	}
+}
+
+// forward is the command that posts its input to event of the hook server.
+func forward(t HookTarget, event string) string {
+	return "curl -sS --noproxy '*' -m 10 -H 'Authorization: Bearer " + t.Token() +
+		"' -H 'Content-Type: application/json' --data-binary @- '" + t.URL(event) + "' >/dev/null"
 }
 
 // RenderManaged returns the managed settings the image installs at ManagedDir/managed-settings.json.
@@ -93,8 +98,8 @@ func RenderManaged() ([]byte, error) {
 }
 
 // Write renders the settings into path (mode 0600: it holds the hook token).
-func Write(path string, t HookTarget) error {
-	raw, err := Render(t)
+func Write(path string, t HookTarget, usage bool) error {
+	raw, err := Render(t, usage)
 	if err != nil {
 		return err
 	}

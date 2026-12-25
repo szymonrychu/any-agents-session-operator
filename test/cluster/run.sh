@@ -8,6 +8,7 @@
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
 # The lock case is left out when the release has no chat port or no ValidatingWebhookConfiguration.
+# The usage case is left out when the release has no ValidatingWebhookConfiguration.
 set -euo pipefail
 
 NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
@@ -30,6 +31,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/case-chat.sh"
 # shellcheck source=case-lock.sh
 . "$here/case-lock.sh"
+# shellcheck source=case-usage.sh
+. "$here/case-usage.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
@@ -43,6 +46,7 @@ cleanup() {
   local failed=0 # every step is tried
   end_pools aaso-test aaso-test-chat || failed=1
   cleanup_lock || failed=1
+  cleanup_usage || failed=1
   k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
   k delete agent/aaso-test agent/aaso-test-chat agentschat/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
     pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
@@ -109,6 +113,11 @@ setup() {
     echo 'skip lock: it needs a room, and the release has no chat port'
   else
     cases+=(lock)
+  fi
+  if [[ -z $lock ]]; then
+    echo "skip usage: the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
+  else
+    cases+=(usage)
   fi
   for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
@@ -204,6 +213,7 @@ YAML
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
   [[ -z $chat ]] || setup_chat || return
   [[ " ${cases[*]} " != *' lock '* ]] || setup_lock || return
+  [[ " ${cases[*]} " != *' usage '* ]] || setup_usage || return
   if [[ -n $webhook ]]; then
     apply <<YAML || return
 apiVersion: v1
@@ -268,7 +278,7 @@ metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test-chat
   maxSessions: 3
-  chatRefs: [{name: aaso-test, allowNewSessions: true}]
+  chatRefs: [{name: aaso-test, allowNewSessions: true, allowRoomMessages: true}]
 YAML
   k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return

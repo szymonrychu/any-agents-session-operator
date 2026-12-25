@@ -289,6 +289,9 @@ func (k *kubelet) start(ctx context.Context, job *batchv1.Job) {
 		"WRAPPER_RUN_ID=" + env["WRAPPER_RUN_ID"], "WRAPPER_PROTOCOL=" + env["WRAPPER_PROTOCOL"],
 		"WRAPPER_STOP_GRACE=20s", "FAKE_CLAUDE_SCENARIO=" + env["FAKE_CLAUDE_SCENARIO"],
 	}
+	if usage := env["WRAPPER_USAGE"]; usage != "" {
+		cmd.Env = append(cmd.Env, "WRAPPER_USAGE="+usage)
+	}
 	if list := env["WRAPPER_SELF_COMMAND"]; list != "" {
 		cmd.Env = append(cmd.Env, "WRAPPER_SELF_COMMAND="+list)
 	}

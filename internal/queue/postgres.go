@@ -196,6 +196,12 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 	for p, n := range l.Pools {
 		namespaces, names, caps = append(namespaces, p.Namespace), append(names, p.Name), append(caps, n)
 	}
+	var heldNamespaces, heldNames []string
+	for p, held := range l.Held {
+		if held {
+			heldNamespaces, heldNames = append(heldNamespaces, p.Namespace), append(heldNames, p.Name)
+		}
+	}
 	var claimed *Item
 	err := q.locked(ctx, func(tx pgx.Tx) error {
 		// A session holds one slot at most: its resume waits for the open item.
@@ -206,7 +212,9 @@ func (q *Postgres) Claim(ctx context.Context, l Limits) (*Item, error) {
 				(SELECT count(*) FROM items c WHERE c.state = 'claimed' AND c.pool_ns = i.pool_ns AND c.pool_name = i.pool_name)
 				< coalesce((SELECT cap FROM unnest($1::text[], $2::text[], $3::int[]) AS l(ns, name, cap)
 					WHERE l.ns = i.pool_ns AND l.name = i.pool_name), $4::int))
-			ORDER BY `+queueOrder+` LIMIT 1 FOR UPDATE OF i`, namespaces, names, caps, l.Default))
+			AND (kind <> 'new' OR NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) AS h(ns, name)
+				WHERE h.ns = i.pool_ns AND h.name = i.pool_name))
+			ORDER BY `+queueOrder+` LIMIT 1 FOR UPDATE OF i`, namespaces, names, caps, l.Default, heldNamespaces, heldNames))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

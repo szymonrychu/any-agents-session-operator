@@ -65,6 +65,7 @@ type Server struct {
 
 	Poll      time.Duration // session status and archive polling of streams (1s)
 	Heartbeat time.Duration // 15s
+	WriteWait time.Duration // a stream ends when a write is not taken in time (10s)
 	GapWait   time.Duration // wait for the archive to fill what a pod dropped (30s)
 	RunWait   time.Duration // wait for a run to be marked complete before it is given up (2m)
 
@@ -168,6 +169,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
 	v1("GET /v1/triggers", s.listTriggers)
 	v1("GET /v1/triggers/{id}", s.getTrigger)
+	v1("GET /v1/usage", s.getUsage)
+	v1("GET /v1/usage/tokens", s.getTokens)
 	v1("GET /v1/chats", s.listChats)
 	v1("GET /v1/chats/{ns}/{chat}/messages", s.listChatMessages)
 	v1("GET /v1/chats/{ns}/{chat}/messages/{id}", s.getChatMessage)
