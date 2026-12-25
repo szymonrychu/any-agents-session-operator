@@ -472,6 +472,20 @@ func TestReuseOverTwoCopies(t *testing.T) {
 	}
 }
 
+func TestKey(t *testing.T) {
+	w := newWorld(t, hook("one", v1alpha1.WebhookSpec{Key: "matrix/owner", FollowupPrompt: "again"}))
+	_, first := post(w.h, "one", `{"n":1}`, "")
+	_, second := post(w.h, "one", `{"n":2}`, "")
+	a, b := w.entry(first), w.entry(second)
+	if a.Outcome != queue.OutcomeStarted || b.Outcome != queue.OutcomeSent || a.Session != b.Session {
+		t.Fatalf("%+v, %+v", a, b)
+	}
+	messages, err := w.q.Messages(t.Context(), queue.SessionRef{Namespace: ns, Name: b.Session})
+	if err != nil || len(messages) != 1 || messages[0].Text != "again" {
+		t.Fatalf("%+v, %v", messages, err)
+	}
+}
+
 func TestWhoOwnsAPath(t *testing.T) {
 	at := func(name, namespace, path string, age time.Duration) *v1alpha1.Webhook {
 		w := hook(name, v1alpha1.WebhookSpec{Path: path, Filter: "false"})
