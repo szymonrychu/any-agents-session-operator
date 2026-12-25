@@ -43,6 +43,12 @@ prompt() { input; record '{type:"user",message:{role:"user",content:$t}}' "$text
 # queued takes a message typed into the running turn.
 queued() { input; record '{type:"attachment",attachment:{type:"queued_command",prompt:$t}}' "$text"; }
 say() { record '{type:"assistant",message:{id:$id,role:"assistant",model:"stand-in",content:[{type:"text",text:$t}]}}' "$1"; }
+# status gives a document to the status line command, if the settings have one.
+status() {
+  local command
+  command=$(jq -r '.statusLine.command // empty' "$settings")
+  [[ -z $command ]] || sh -c "$command" <<<"$1" >/dev/null 2>&1
+}
 # answer ends the turn: the record, then the Stop hook.
 answer() {
   local url auth
