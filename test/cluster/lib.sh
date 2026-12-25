@@ -25,8 +25,13 @@ cleanup() {
   k delete sessionpool,webhook -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   # The pool's labels go into spec.labels, which no selector reads: by name.
   sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | test("^aaso-test(-|$)")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
+  # A pod may take its grace period, 180 s by default, and then its history is saved and erased.
   # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
+  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=300s || {
+    failed=1
+    k get session,pod
+    k get session -o json | jq -c '.items[] | [.metadata.name, .metadata.finalizers, .status.conditions]' # what holds it
+  }
   k delete agent,agentauth,agenthttpegress,agentmcpserver,pod,service,configmap,secret -l aaso-test=true \
     --ignore-not-found --timeout=90s || failed=1
   # A release before chat has no such kind.
