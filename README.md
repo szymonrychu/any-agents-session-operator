@@ -174,6 +174,38 @@ Do not put a Secret of your own in its place: the operator cannot see that, and 
 goes on working. A Secret of that name that was there before the pool keeps the pool closed
 until you delete it.
 
+### Volumes of a Session
+
+`mounts` of a `SessionPool` or a `Session` puts volumes into the agent container. A pool copies its
+`mounts` into each new Session.
+
+```yaml
+kind: SessionPool
+spec:
+  agentRef: builder
+  maxSessions: 2
+  mounts:
+    - name: cache                     # shared: a PersistentVolumeClaim you made
+      mountPath: /cache
+      existingClaim: build-cache
+    - name: work                      # one volume per Session
+      mountPath: /workspace
+      template:
+        size: 10Gi
+        storageClassName: fast        # optional
+        accessModes: [ReadWriteOnce]  # default
+```
+
+- With `template` each Session gets its own volume, named `<session>.<mount>`.
+- Without `accessModes` it is `ReadWriteOnce`.
+- A new pod after a crash or an upgrade gets the same volume.
+- The volume is deleted when the Session ends. The reclaim policy of the storage class decides
+  about the data.
+- `existingClaim` is shared and is not deleted.
+
+Without a mount there, `/workspace` and `/home/agent` are `emptyDir`s. What is in them is lost with
+the pod.
+
 ### Usage limits
 
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
