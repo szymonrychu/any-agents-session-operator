@@ -382,8 +382,8 @@ if wants functions; then
   phase session-pod 900 'security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret history-agent-proxy history-agent-direct history-outside history-no-egress' \
     cases security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret \
     history-agent-proxy history-agent-direct history-outside history-no-egress
-  phase data-triggers 1500 'data-read-static data-network data-rotate tr-payloads tr-background self-name self-many chat' \
-    cases data-read-static data-network data-rotate tr-payloads tr-background self-name self-many chat
+  phase data-triggers 1500 'data-read-static data-network data-rotate tr-payloads tr-background self-name self-many chat nudge' \
+    cases data-read-static data-network data-rotate tr-payloads tr-background self-name self-many chat nudge
 fi
 if wants load; then
   phase load 1500 'history-load tr-idle-race tr-memory history-expiry tr-bad-image' load_cases

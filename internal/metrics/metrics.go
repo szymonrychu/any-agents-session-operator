@@ -26,7 +26,8 @@ const (
 	ToolCalls       = "aaso_tool_calls_total"          // agent, tool, result
 	UsagePercent    = "aaso_usage_percent"             // auth, window
 	UsageReset      = "aaso_usage_reset_timestamp_seconds"
-	Cost            = "aaso_cost_usd_total" // auth, agent
+	Cost            = "aaso_cost_usd_total"          // auth, agent
+	Nudges          = "aaso_compaction_nudges_total" // pool, agent, reason
 )
 
 // Other stands for every name outside the set of a label.
@@ -112,6 +113,12 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		out = tokens(run, models, e)
 	case events.UsageReported:
 		out = s.usage(run, e)
+	case events.SessionNudged:
+		reason := e.Reason
+		if reason != events.NudgeIdle && reason != events.NudgeUrgentIdle && reason != events.NudgeSize {
+			reason = Other
+		}
+		out = []Sample{{Name: Nudges, Labels: []string{run.Pool, run.Agent, reason}, Value: 1}}
 	case events.AgentToolResult:
 		result := "ok"
 		if e.IsError {

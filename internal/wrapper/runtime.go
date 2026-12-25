@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,7 +102,11 @@ type Runtime struct {
 	ready    bool // claude was ready once
 	inflight int
 	activity time.Time
-	uploaded string // session id of the uploaded transcript
+	// quiet is the activity as it was before a nudge, while nothing but the nudge, its answer
+	// and its /compact happened since: it then counts instead of activity.
+	quiet    *time.Time
+	rested   time.Time // the end of the last turn, for the nudges
+	uploaded string    // session id of the uploaded transcript
 	stopBoot context.CancelFunc
 	messages map[string]*message
 	ended    map[string]ending // turns that are over, by id
@@ -137,7 +142,7 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start hook server: %w", err)
 	}
-	if err := settings.Write(filepath.Join(dir, "settings.json"), srv, cfg.Usage != ""); err != nil {
+	if err := settings.Write(filepath.Join(dir, "settings.json"), srv, cfg.Usage != "", cfg.SelfCompaction != nil); err != nil {
 		srv.Close()
 		return nil, fmt.Errorf("write settings: %w", err)
 	}
@@ -150,7 +155,7 @@ func New(cfg Config) (*Runtime, error) {
 	if cfg.Usage != "" {
 		srv.Handle(hooks.StatusLine, r.onStatus)
 	}
-	if cfg.SelfCommand != nil || cfg.ChatURL != "" {
+	if cfg.SelfCommand != nil || cfg.SelfCompaction != nil || cfg.ChatURL != "" {
 		if err := r.serveTools(); err != nil {
 			r.Close()
 			return nil, fmt.Errorf("start MCP server: %w", err)
@@ -186,6 +191,11 @@ func (r *Runtime) Run(ctx context.Context) int {
 	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
+	if r.cfg.SelfCompaction != nil {
+		stop := make(chan struct{})
+		defer close(stop)
+		go r.nudges(stop)
+	}
 	reason := ""
 	for reason == "" {
 		select {
@@ -305,9 +315,20 @@ func (r *Runtime) idleLocked() (idle time.Duration, busy bool) {
 	if r.inflight > 0 || !closed(r.booted) || r.sess.State() == session.StateBusy ||
 		(r.wish == nil && r.sess.Background(r.cfg.BackgroundMax) > 0) {
 		r.activity = time.Now()
+		if r.wish == nil && r.sess.Background(r.cfg.BackgroundMax) > 0 {
+			r.quiet = nil
+		}
 		return 0, true
 	}
-	return time.Since(r.activity), false
+	return time.Since(r.activeLocked()), false
+}
+
+// activeLocked is when something last happened that puts off the idle end. r.mu is held.
+func (r *Runtime) activeLocked() time.Time {
+	if r.quiet != nil {
+		return *r.quiet
+	}
+	return r.activity
 }
 
 // closeIdle ends the run unless something runs; no message is accepted from then on.
@@ -376,6 +397,23 @@ func (r *Runtime) OnEvent(e session.Event) {
 	r.ready = r.ready || first
 	if e.Type == events.TurnInterrupted {
 		r.wish = nil
+	}
+	switch e.Type {
+	case events.TurnStarted:
+		// The turns of a nudge and of its /compact are no activity.
+		if e.Source != session.SourceNudge && (e.Source != session.SourceSelf || !strings.HasPrefix(e.Text, "/compact")) {
+			r.quiet = nil
+		}
+	case events.AgentToolUse:
+		if e.AgentID == "" && e.ToolName != "mcp__"+toolsServer+"__self_command" {
+			r.quiet = nil
+		}
+	case events.TurnInterrupted:
+		r.quiet = nil
+	}
+	over := e.Type == events.TurnCompleted || e.Type == events.TurnFailed || e.Type == events.TurnInterrupted
+	if first || over && r.quiet == nil {
+		r.rested = time.Now()
 	}
 	r.mu.Unlock()
 	r.broker.publish(out)
@@ -609,7 +647,7 @@ func (r *Runtime) send(ctx context.Context, id, text string, lane session.Lane) 
 		m := &message{done: make(chan struct{}), settled: make(chan struct{}), state: wrapperclient.MessageUnknown, command: session.Command(text)}
 		r.messages[id] = m
 		r.inflight++
-		r.activity = time.Now()
+		r.activity, r.rested, r.quiet = time.Now(), time.Now(), nil
 		sess := r.sess
 		r.mu.Unlock()
 
@@ -680,7 +718,7 @@ func (r *Runtime) interrupt(ctx context.Context) error {
 	r.mu.Lock()
 	sess, exiting := r.sess, r.exiting
 	if !exiting {
-		r.activity = time.Now()
+		r.activity, r.quiet = time.Now(), nil
 	}
 	r.mu.Unlock()
 	switch {
@@ -711,7 +749,7 @@ func (r *Runtime) status() status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	idle, _ := r.idleLocked()
-	s := status{State: "waiting", ClaudeSessionID: r.uploaded, LastActivity: r.activity.UTC(),
+	s := status{State: "waiting", ClaudeSessionID: r.uploaded, LastActivity: r.activeLocked().UTC(),
 		RunID: r.cfg.RunID, LastSeq: r.broker.lastSeq(), ReadyOnce: r.ready, IdleMS: idle.Milliseconds()}
 	if r.sess != nil {
 		s.ClaudeSessionID, s.TurnID = r.sess.ClaudeSessionID(), r.sess.TurnID()

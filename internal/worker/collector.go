@@ -47,6 +47,7 @@ func families() map[string]family {
 	add(metrics.ToolCalls, "Finished tool calls, subagents included.", counter, nil, "agent", "tool", "result")
 	add(metrics.UsagePercent, "Used part of a rate limit window of a subscription, in percent.", gauge, nil, "auth", "window")
 	add(metrics.UsageReset, "When a rate limit window of a subscription resets.", gauge, nil, "auth", "window")
+	add(metrics.Nudges, "Nudges to compact.", counter, nil, "pool", "agent", "reason")
 	add(metrics.Cost, "Dollars Claude estimates for the sessions of an API key.", counter, nil, "auth", "agent")
 	return out
 }

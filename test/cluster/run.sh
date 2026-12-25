@@ -12,6 +12,7 @@
 #     tr-payloads tr-background tr-idle-race tr-memory tr-bad-image       (case-triggers.sh)
 #     history-load history-expiry                                         (case-load.sh)
 #     self-name self-many                                                 (case-self.sh)
+#     nudge                                                               (case-nudge.sh)
 #     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
 #     chat                                                               (case-chat.sh)
 #     warm                                                               (case-warm.sh)

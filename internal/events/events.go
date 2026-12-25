@@ -33,6 +33,8 @@ const (
 	SessionTrimmed Type = "session.trimmed"
 	// SessionCompacted: claude compacted the conversation.
 	SessionCompacted Type = "session.compacted"
+	// SessionNudged: the wrapper asked claude to compact (Reason, ContextTokens, TurnID).
+	SessionNudged Type = "session.nudged"
 	// SessionCloseRequested: claude asked for the end of the session; Text says why.
 	SessionCloseRequested Type = "session.close_requested"
 
@@ -90,6 +92,16 @@ const StopMessageID = "aaso:stop:"
 // SelfMessageID starts the ids of the messages that follow a self-command.
 const SelfMessageID = "aaso:self:"
 
+// NudgeMessageID starts the ids of the nudges to compact.
+const NudgeMessageID = "aaso:nudge:"
+
+// Reasons of a nudge.
+const (
+	NudgeIdle       = "idle"
+	NudgeUrgentIdle = "urgent_idle"
+	NudgeSize       = "size"
+)
+
 // UsageWindow is one rate limit window of a subscription.
 type UsageWindow struct {
 	Percent  float64 `json:"percent"`
@@ -128,4 +140,5 @@ type Event struct {
 	Truncated       bool                   `json:"truncated,omitempty"` // too large: parts are left out
 	Windows         map[string]UsageWindow `json:"windows,omitempty"`   // usage.reported, by name
 	CostUSD         float64                `json:"cost_usd,omitempty"`  // usage.reported: what was added
+	ContextTokens   int                    `json:"context_tokens,omitempty"`
 }

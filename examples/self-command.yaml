@@ -16,6 +16,13 @@ spec:
       - reload-plugins
       - reload-skills
       - self-close
+  selfCompaction:           # on without the block; these are the defaults
+    enabled: true
+    minTokens: 200000
+    idleAfter: 15m
+    urgentIdleAfter: 45m
+    maxTokens: 400000
+    repeatTokens: 50000
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: SessionPool

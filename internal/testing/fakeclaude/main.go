@@ -94,6 +94,8 @@ const (
 
 type step struct {
 	Text *string `json:"text"`
+	// Context is the input tokens of the answers from this step on, until a compaction.
+	Context int `json:"context"`
 	// AwaitInput holds the turn until a message is queued.
 	AwaitInput bool `json:"await_input"`
 	// AfterStop writes the record of Text, or runs the status line of Status, that many seconds
@@ -182,6 +184,7 @@ type queued struct {
 }
 
 type fake struct {
+	context     atomic.Int64
 	sc          scenario
 	sessionID   string
 	settings    map[string]any
@@ -609,13 +612,13 @@ func (f *fake) userLine(content any) {
 	f.write(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
 }
 
-func (f *fake) assistantLine(block map[string]any) { f.write(assistant(block)) }
+func (f *fake) assistantLine(block map[string]any) { f.write(f.assistant(block)) }
 
-func assistant(block map[string]any) map[string]any {
+func (f *fake) assistant(block map[string]any) map[string]any {
 	return map[string]any{"type": "assistant", "timestamp": now(), "message": map[string]any{
 		"id": fmt.Sprintf("msg_%d", time.Now().UnixNano()), "model": "fake-model", "role": "assistant",
 		"content": []any{block},
-		"usage":   map[string]any{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+		"usage":   map[string]any{"input_tokens": max(10, int(f.context.Load())), "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
 	}}
 }
 
@@ -792,6 +795,7 @@ func (f *fake) clear() {
 
 // compact replaces the conversation by a summary. The records come after the hook, as claude's do.
 func (f *fake) compact(prompt string, spec turnSpec) string {
+	f.context.Store(0)
 	f.hook("SessionStart", map[string]any{"source": "compact"})
 	time.Sleep(300 * time.Millisecond)
 	f.write(map[string]any{"type": "user", "isCompactSummary": true,
@@ -890,6 +894,8 @@ steps:
 			s.Tool = "mcp__session__" + s.Call
 		}
 		switch {
+		case s.Context != 0:
+			f.context.Store(int64(s.Context))
 		case s.Status != nil:
 			if after := time.Duration(s.AfterStop * float64(time.Second)); after > 0 {
 				held = append(held, func() { time.AfterFunc(after, func() { f.status(s.Status) }) })
@@ -921,7 +927,7 @@ steps:
 		case s.Text != nil:
 			replied = true
 			last = *s.Text
-			line := assistant(map[string]any{"type": "text", "text": last})
+			line := f.assistant(map[string]any{"type": "text", "text": last})
 			if after := time.Duration(s.AfterStop * float64(time.Second)); after > 0 {
 				held = append(held, func() { time.AfterFunc(after, func() { f.write(line) }) })
 			} else if spec.LateFlush > 0 {

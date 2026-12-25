@@ -54,11 +54,14 @@ func (r *Runtime) serveTools() error {
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
 	// Without it claude looks a tool up before it can call it.
 	meta := mcp.Meta{"anthropic/alwaysLoad": true}
-	if r.cfg.SelfCommand != nil {
+	compaction := r.cfg.SelfCompaction != nil
+	if r.cfg.SelfCommand != nil || compaction {
 		mcp.AddTool(server, &mcp.Tool{Name: "self_command", Meta: meta,
 			Description: "Run a slash command in your own session. It runs after your current reply is over, " +
 				"as a turn of its own, so finish the reply after the call. Then next, or a default text, " +
-				"is sent to you as a message. Allowed commands: " + allowedNames(r.cfg.SelfCommand) + "."}, r.selfCommand)
+				"is sent to you as a message. Allowed commands: " + allowedNames(r.cfg.SelfCommand, compaction) + "."}, r.selfCommand)
+	}
+	if r.cfg.SelfCommand != nil {
 		mcp.AddTool(server, &mcp.Tool{Name: "self_close", Meta: meta,
 			Description: "End your own session, when nothing is left to do. Finish your reply after the call. " +
 				"Waiting messages are handled first. Then background work is ended and the conversation " +
@@ -80,7 +83,7 @@ func answer(text string) (*mcp.CallToolResult, any, error) {
 }
 
 func (r *Runtime) selfCommand(_ context.Context, _ *mcp.CallToolRequest, in selfCommandInput) (*mcp.CallToolResult, any, error) {
-	if err := checkCommand(r.cfg.SelfCommand, in.Command, in.Next); err != nil {
+	if err := checkCommand(r.cfg.SelfCommand, r.cfg.SelfCompaction != nil, in.Command, in.Next); err != nil {
 		return nil, nil, err
 	}
 	// Under the lock: the closing drops what is held, so nothing may be added after it began.
@@ -94,6 +97,9 @@ func (r *Runtime) selfCommand(_ context.Context, _ *mcp.CallToolRequest, in self
 	}
 	if err := r.sess.SelfCommand(in.Command, in.Next); err != nil {
 		return nil, nil, err
+	}
+	if name, _, _ := session.SlashCommand(in.Command); name != "compact" || in.Next != "" {
+		r.quiet = nil
 	}
 	return answer(selfCommandAnswer)
 }
@@ -128,8 +134,9 @@ func cutRunes(text string, n int) string {
 	return text
 }
 
-// checkCommand says why command, followed by next, may not be run.
-func checkCommand(list []string, command, next string) error {
+// checkCommand says why command, followed by next, may not be run. With compaction, /compact
+// with a text may be, whatever the list says.
+func checkCommand(list []string, compaction bool, command, next string) error {
 	if reason := session.CheckText(command); reason != "" && reason != "blocked_command" {
 		return fmt.Errorf("command: %s", reason)
 	}
@@ -140,11 +147,11 @@ func checkCommand(list []string, command, next string) error {
 	case session.Blocked(command):
 		return fmt.Errorf("/%s is never typed", name)
 	}
-	if !slices.ContainsFunc(list, func(entry string) bool {
+	if (!compaction || name != "compact" || args == "") && !slices.ContainsFunc(list, func(entry string) bool {
 		allowed, withText := strings.CutSuffix(entry, " *")
 		return allowed == name && allowed != selfCloseEntry && (withText || args == "")
 	}) {
-		return fmt.Errorf("/%s is not allowed here; allowed: %s", name, allowedNames(list))
+		return fmt.Errorf("/%s is not allowed here; allowed: %s", name, allowedNames(list, compaction))
 	}
 	if next == "" {
 		return nil
@@ -159,8 +166,11 @@ func checkCommand(list []string, command, next string) error {
 }
 
 // allowedNames are the commands of the list as claude would write them.
-func allowedNames(list []string) string {
+func allowedNames(list []string, compaction bool) string {
 	var names []string
+	if compaction && !slices.Contains(list, "compact *") {
+		names = append(names, "/compact <text>")
+	}
 	for _, entry := range list {
 		name, withText := strings.CutSuffix(entry, " *")
 		if name == selfCloseEntry {

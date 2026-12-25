@@ -34,8 +34,10 @@ type HookTarget interface {
 	Token() string
 }
 
-// Render returns the --settings JSON. With usage, the status line goes to the hook server.
-func Render(t HookTarget, usage bool) ([]byte, error) {
+// Render returns the --settings JSON. With usage, the status line goes to the hook server. With
+// compaction, claude compacts by itself only near the model's limit, as the wrapper asks before;
+// the managed settings, and so claudeSettings of the Agent, win over these.
+func Render(t HookTarget, usage, compaction bool) ([]byte, error) {
 	env := pinnedEnv()
 	env["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] = "1"
 	events := map[string]any{}
@@ -56,6 +58,11 @@ func Render(t HookTarget, usage bool) ([]byte, error) {
 	if usage {
 		// What the command printed would be shown in the terminal the wrapper reads.
 		doc["statusLine"] = map[string]any{"type": "command", "command": forward(t, hooks.StatusLine) + " 2>&1"}
+	}
+	if compaction {
+		doc["autoCompactEnabled"] = true
+		doc["autoCompactWindow"] = 1_000_000
+		doc["idleCompaction"] = false
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }
@@ -98,8 +105,8 @@ func RenderManaged() ([]byte, error) {
 }
 
 // Write renders the settings into path (mode 0600: it holds the hook token).
-func Write(path string, t HookTarget, usage bool) error {
-	raw, err := Render(t, usage)
+func Write(path string, t HookTarget, usage, compaction bool) error {
+	raw, err := Render(t, usage, compaction)
 	if err != nil {
 		return err
 	}

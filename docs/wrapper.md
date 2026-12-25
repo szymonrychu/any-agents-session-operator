@@ -92,7 +92,8 @@ dies in between it counts as `delivered` without having run.
 
 `WRAPPER_SELF_COMMAND` is the list of allowed commands as JSON, `[]` for an empty one (see
 [the README](../README.md#self-command-and-self-close)). With it set, the wrapper serves an MCP
-server `session` on a free port of `127.0.0.1` with the tools `self_command` and `self_close`.
+server `session` on a free port of `127.0.0.1` with the tools `self_command` and `self_close`
+(see also [the nudges](#nudges-to-compact), which give `self_command` without it).
 The same server has the [chat tools](#chat-tools).
 
 A command is held until the running turn is over and then typed as a turn of its own, followed
@@ -108,6 +109,18 @@ drops the commands, the next message and the wish to close; with no turn running
 The turns of the command and of the next message, and their `user.message`, have the source
 `self`; the message has the id `aaso:self:<random>`. Claude Code 2.1.357 writes the records of a
 compaction after its turn: `session.compacted` carries the `turn_id` of the turn after it.
+
+## Nudges to compact
+
+`WRAPPER_SELF_COMPACTION` is JSON with `minTokens`, `idleAfter`, `urgentIdleAfter` (both in
+nanoseconds), `maxTokens` and `repeatTokens` (see
+[the README](../README.md#self-compaction)). With it set, the wrapper checks every minute, types
+the nudge that is due with a message id `aaso:nudge:<random>` and the source `nudge`, and
+publishes `session.nudged`. The server `session` then has `self_command`, which allows `/compact`
+with a text on top of `WRAPPER_SELF_COMMAND`, and the settings of claude get
+`autoCompactEnabled: true`, `autoCompactWindow: 1000000` and `idleCompaction: false`.
+`idle_ms` of `/v1/state` goes on over a nudge, its answer and its `/compact`, unless the agent did
+other work in between.
 
 ## Chat tools
 

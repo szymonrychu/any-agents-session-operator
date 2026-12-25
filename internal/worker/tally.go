@@ -160,7 +160,8 @@ func (t *tally) fold(seq int64, kind events.Type, data json.RawMessage) {
 	e := events.Event{Type: kind}
 	switch kind {
 	case events.TurnStarted, events.TurnCompleted, events.TurnFailed, events.TurnInterrupted,
-		events.RunClosing, events.RunEnded, events.AgentUsage, events.AgentToolResult, events.UsageReported:
+		events.RunClosing, events.RunEnded, events.AgentUsage, events.AgentToolResult, events.UsageReported,
+		events.SessionNudged:
 		// The pod wrote it: what does not fit its field is left out, the rest counts.
 		_ = json.Unmarshal(data, &e)
 	}

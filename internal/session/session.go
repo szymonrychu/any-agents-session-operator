@@ -57,6 +57,8 @@ const (
 	// SourceUser and SourceSelf say who started a turn.
 	SourceUser = "user"
 	SourceSelf = "self"
+	// SourceNudge is a turn a nudge to compact started.
+	SourceNudge = "nudge"
 
 	// replyWait bounds the wait for a turn's reply in the transcript.
 	replyWait = 2 * time.Second
@@ -112,12 +114,14 @@ type turn struct {
 	timer    *time.Timer
 	local    *time.Timer // ends a command that claude handles without a Stop
 	ended    bool
+	joined   bool // a message other than a nudge was typed into the running turn and read
 }
 
 type message struct {
 	id        string
 	text      string
 	turn      *turn
+	ref       string // the caller's id of the text
 	delivered bool
 	dropped   bool
 }
@@ -168,6 +172,8 @@ type Session struct {
 	calls            map[[2]string]string   // agent and tool use id -> tool name of an open call
 	callOrder        [][2]string
 	self             selfState
+	context          int // tokens of the main conversation, 0 while unknown
+	compactions      int
 	selfTyped        []string // names of the commands self typed whose record is still to come
 
 	done     chan struct{}
@@ -638,6 +644,9 @@ func (s *Session) onSessionStart(_ context.Context, p hooks.Payload) error {
 	}
 	changed := p.SessionID != s.knownSID()
 	s.claudeSID = p.SessionID
+	if changed || p.Source == "clear" || p.Source == "compact" {
+		s.context = 0 // until the next answer
+	}
 	if changed && !slices.Contains(s.conversations, p.SessionID) && uuidLike.MatchString(p.SessionID) {
 		s.conversations = append(s.conversations, p.SessionID)
 		s.conversations = s.conversations[max(0, len(s.conversations)-maxConversations):]
@@ -978,15 +987,17 @@ func (s *Session) messageReadLocked(id string) {
 		m.delivered = true
 		delete(s.queued, id)
 		s.cur.messages = append(s.cur.messages, id)
+		s.cur.joined = s.cur.joined || !nudge(m.ref)
 		s.emit(Event{Type: events.MessageDelivered, MessageID: m.id, TurnID: s.cur.id})
 	case s.state == StateReady:
 		m.delivered = true
 		delete(s.queued, id)
 		t := s.startTurnLocked(m.text)
+		t.ref = m.ref
 		t.messages = append(t.messages, id)
 		s.lastMarker = t.id // the Stop of this turn names it by this marker
 		s.emit(Event{Type: events.MessageDelivered, MessageID: m.id, TurnID: t.id, NewTurn: true})
-		s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Source: SourceUser})
+		s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Source: sourceOf(t.ref, SourceUser)})
 	}
 }
 
@@ -1163,8 +1174,29 @@ func (s *Session) beginLocked(text, ref, source string) *turn {
 		s.lastMarker = t.id // no marker is typed here either
 	}
 	// Claude may not record a slash command: only then does the turn carry the text.
-	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: source})
+	s.emit(Event{Type: events.TurnStarted, TurnID: t.id, Text: t.commandText(), Source: sourceOf(ref, source)})
 	return t
+}
+
+func nudge(ref string) bool { return strings.HasPrefix(ref, events.NudgeMessageID) }
+
+// sourceOf is who started the turn of the text ref.
+func sourceOf(ref, source string) string {
+	if nudge(ref) {
+		return SourceNudge
+	}
+	return source
+}
+
+// NudgeState is what a nudge to compact goes by. ok is false while the context is unknown or
+// nothing may be typed: a dialog, an unread message, a self-command or a command in the turn.
+func (s *Session) NudgeState() (tokens, compactions int, running, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	up := s.state == StateReady && s.cur == nil || s.state == StateBusy && s.cur != nil
+	ok = up && s.context > 0 && !s.dialogOpen && len(s.queued) == 0 && !s.self.owed && s.self.typing == nil &&
+		(s.cur == nil || s.cur.command == "" && s.cur.shell == "")
+	return s.context, s.compactions, s.cur != nil, ok
 }
 
 func (t *turn) commandText() string {
@@ -1305,7 +1337,7 @@ func (s *Session) deliver(turnID, ref, text string, lane Lane) (Delivery, error)
 		s.mu.Unlock()
 		return Delivery{}, ErrDialogOpen
 	}
-	m := &message{id: newID("msg"), text: text, turn: t}
+	m := &message{id: newID("msg"), text: text, turn: t, ref: ref}
 	if !command {
 		s.queued[m.id] = m
 	}

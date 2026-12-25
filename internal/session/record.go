@@ -111,9 +111,16 @@ func (s *Session) logLocked(ev transcript.Event) {
 		delete(s.calls, key)
 	case transcript.UsageEvent:
 		s.countLocked(agent, e.TurnID, e.ParentToolUseID, ev)
+		if n := ev.Usage.Context(); !ev.Sidechain && n > 0 {
+			s.context = n
+		}
 		return
 	case transcript.Compacted:
 		e.Type = events.SessionCompacted
+		if !ev.Sidechain {
+			s.context = 0
+			s.compactions++
+		}
 	case transcript.SubagentStarted, transcript.SubagentFinished:
 		e.Type = events.SubagentStarted
 		if ev.Kind == transcript.SubagentFinished {
@@ -139,6 +146,8 @@ func (s *Session) sourceLocked(ev transcript.Event) string {
 	}
 	ids := ev.MarkerIDs
 	switch {
+	case slices.ContainsFunc(ids, nudge):
+		return SourceNudge
 	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, stopID) }):
 		return fromStop
 	case slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, events.SelfMessageID) }) || s.selfRecordLocked(ev.Text):
