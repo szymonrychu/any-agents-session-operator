@@ -39,7 +39,6 @@ const (
 	volWorkspace   = "workspace"
 	volHome        = "home"
 	volCred        = "cred-"
-	volMount       = "mount-"
 
 	dirProxyConfig = "/etc/iron-proxy"
 	caDir          = "/ca"
@@ -270,7 +269,7 @@ func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 	for _, m := range own.VolumeMounts {
 		taken[m.MountPath] = true
 	}
-	for _, m := range in.Session.Spec.Mounts {
+	for _, m := range in.Session.Spec.VolumeMounts {
 		taken[m.MountPath] = true
 	}
 	for _, scratch := range []struct{ volume, dir string }{{volWorkspace, dirWorkspace}, {volHome, dirHome}} {
@@ -279,16 +278,12 @@ func (in Input) job(egress egressSet, loginVars []corev1.EnvVar) *batchv1.Job {
 			agentMounts = append(agentMounts, corev1.VolumeMount{Name: scratch.volume, MountPath: scratch.dir})
 		}
 	}
-	for _, m := range in.Session.Spec.Mounts {
-		claim := m.ExistingClaim
-		if m.Template != nil {
-			claim = PVCName(in.Session.Name, m.Name)
-		}
-		volumes = append(volumes, corev1.Volume{Name: volMount + m.Name, VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim},
+	for _, t := range in.Session.Spec.VolumeClaimTemplates {
+		volumes = append(volumes, corev1.Volume{Name: t.Metadata.Name, VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: PVCName(in.Session.Name, t.Metadata.Name)},
 		}})
-		agentMounts = append(agentMounts, corev1.VolumeMount{Name: volMount + m.Name, MountPath: m.MountPath, SubPath: m.SubPath, ReadOnly: m.ReadOnly})
 	}
+	agentMounts = append(agentMounts, in.Session.Spec.VolumeMounts...)
 	volumes = append(volumes, own.Volumes...)
 	agentMounts = append(agentMounts, own.VolumeMounts...)
 
