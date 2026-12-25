@@ -56,21 +56,60 @@ if [[ -z ${transcript:-} ]]; then
     ha_finish 1 "$from" "$to"
   }
 
-  ha_kill() { # kubectl selection: without grace
+  ha_kill() { # kubectl selection, deleted without grace: TERM, and KILL 2 s later
     check "$* was not killed" op delete pod "$@" --grace-period=0 --force
     sleep 5 # until the Deployment has noticed
     ha_rollout
   }
-  ha_restarted() { # pod
-    [[ $(op get pod "$1" -o json | jq '[.status.containerStatuses[].restartCount] | add') -ge 1 ]]
+  ha_restarts() { op get pod "$1" -o json | jq '[.status.containerStatuses[].restartCount] | add'; } # pod
+  ha_restarted() { [[ $(ha_restarts "$1") -gt $2 ]]; } # pod, restarts before
+  ha_ended() { op get pod "$1" -o json | jq -er ".status.containerStatuses[0].lastState.terminated | $2"; } # pod, jq
+  # SIGKILL and no TERM before it, as out of memory: only the node can, here the one of kind.
+  ha_sigkill() { # pod
+    local node id before
+    node=$(op get pod "$1" -o jsonpath='{.spec.nodeName}')
+    id=$(op get pod "$1" -o jsonpath='{.status.containerStatuses[0].containerID}')
+    before=$(ha_restarts "$1")
+    check "no container of $1" test -n "$node" -a -n "$id"
+    apply <<YAML || fail 'the pod that kills was not applied'
+apiVersion: v1
+kind: Pod
+metadata: {name: aaso-test-ha-sigkill, labels: {aaso-test: "true"}}
+spec:
+  nodeName: $node
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  tolerations: [{operator: Exists}]
+  containers:
+    - name: kill
+      image: $WRAPPER_IMAGE
+      command: [chroot, /host, crictl, stop, --timeout, "0", "${id#*://}"]
+      securityContext: {privileged: true, runAsUser: 0, runAsNonRoot: false}
+      volumeMounts: [{name: host, mountPath: /host}]
+  volumes: [{name: host, hostPath: {path: /}}]
+YAML
+    wait_for 120 "restart of $1" ha_restarted "$1" "$before"
+    check "$1 did not end by SIGKILL" test "$(ha_ended "$1" .exitCode)" = 137
+    k delete pod aaso-test-ha-sigkill --ignore-not-found --timeout=60s >&2 || fail 'the pod that kills stays'
+    ha_rollout
   }
+  # Between the kills the release must take events again: two copies of each are left.
+  ha_accepting() { wait_for 60 'events accepted again' ha_hook_since "$(ha_now)" '== "202"'; }
   ha_taken_over() { # the holder before
     local h
     h=$(op get lease any-agents-webhook -o jsonpath='{.spec.holderIdentity}') && [[ $h == *_* && $h != "$1" && $h != aaso-test_* ]]
   }
+  ha_direct() { # url, or nothing to stop
+    k exec "$HA_POD" -- sh -c "echo $1 >/tmp/direct" || fail 'the sender to one copy was not told'
+  }
+  ha_no_objects() { # kinds, Sessions
+    local o
+    o=$(k get "$1" -l "any-agents.io/session in ($2)" -o name) && [[ -z $o ]]
+  }
 
   case_kill() {
-    local from to component lease holder before sessions objects
+    local from to component lease holder before restarts ip ended sessions objects
     ha_up
     ha_control
     from=$(ha_now)
@@ -78,30 +117,41 @@ if [[ -z ${transcript:-} ]]; then
     for component in controller:any-agents-session-operator mcp-gateway:any-agents-mcp-gateway webhook:any-agents-webhook api:; do
       lease=${component#*:} component=${component%:*}
       [[ $component != webhook ]] || k exec "$HA_POD" -- touch /tmp/large
-      sleep 10
+      sleep 5
       if [[ -n $lease ]]; then
         holder=$(ha_holder "$lease") || fail "no holder of $lease"
       else
-        holder=$(op get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$component" \
+        holder=$(op get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$component,aaso-test!=true" \
           -o jsonpath='{.items[0].metadata.name}')
       fi
-      ha_kill "$holder"
-      sleep 10
+      ha_sigkill "$holder"
+      ha_accepting
     done
-    # The webhook leader loses its lease and lives on: another takes the work over.
+    # The webhook leader loses its lease while events arrive at it: another takes the work over.
     wait_for 60 'holder of every lease' ha_leases_held
     before=$(op get lease any-agents-webhook -o jsonpath='{.spec.holderIdentity}')
     holder=${before%%_*}
+    ip=$(op get pod "$holder" -o jsonpath='{.status.podIP}')
+    restarts=$(ha_restarts "$holder")
+    ha_direct "http://$ip:${WEBHOOK##*:}/hooks/$hooks"
+    sleep 16 # one takes 14 s: from now on some are always on their way
     check 'the lease was not taken away' op patch lease any-agents-webhook --type=merge \
       -p "{\"spec\":{\"holderIdentity\":\"aaso-test_x\",\"renewTime\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)\",\"leaseDurationSeconds\":20}}"
-    wait_for 90 "control: restart of $holder, which lost the lease" ha_restarted "$holder"
+    wait_for 90 "control: restart of $holder, which lost the lease" ha_restarted "$holder" "$restarts"
+    ha_direct ''
+    ended=$(ha_ended "$holder" '.finishedAt | fromdateiso8601') || fail "no end of $holder"
+    ha_under() { ha_records_get && ha_under_way "$ended" "$tmp/$case.records"; }
+    wait_for 60 "control: an event under way on $holder when it lost the lease" ha_under
     wait_for 120 'new holder of the webhook lease' ha_taken_over "$before"
     k exec "$HA_POD" -- rm /tmp/large || fail 'the large events go on'
+    ha_rollout
+    ha_accepting
     ha_kill -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component in (controller,api,mcp-gateway,webhook)"
-    sleep 30
+    ha_accepting
     to=$(ha_now)
     wait_for 120 'holder of every lease' ha_leases_held
-    ha_finish 0 "$from" "$to"
+    # A run of the Schedule is missed only when it is over 60 s late: no kill takes that long.
+    ha_finish 0 "$from" "$to" 1
     # Nothing is left of the Sessions, and the history has a row for every run.
     : >"$tmp/$case.living"
     sessions=$(jq -rn --arg a "$main" --arg b "$(ha_entry_session webhook "$hooks")" \
@@ -116,8 +166,7 @@ if [[ -z ${transcript:-} ]]; then
     done
     for session in ${sessions//,/ }; do wait_for 180 "end of $session" gone "$session"; done
     sessions=$({ tr , '\n' <<<"$sessions"; jq -r .session "$tmp/$case.runs"; } | sort -u | paste -sd, -)
-    ha_no_objects() { [[ -z $(k get "$objects" -l "any-agents.io/session in ($sessions)" -o name) ]]; }
-    wait_for 180 "clean-up of $objects of the Sessions" ha_no_objects
+    wait_for 180 "clean-up of $objects of the Sessions" ha_no_objects "$objects" "$sessions"
     history_runs "pool=$pool" >"$tmp/$case.rows"
     ha_rows "$tmp/$case.living" "$tmp/$case.rows" >"$tmp/$case.rows-bad"
     ha_none 'the history of the long Sessions' "$tmp/$case.rows-bad"
@@ -132,7 +181,9 @@ spec: {podSelector: {matchLabels: {app: $1}}, policyTypes: [Ingress]}
 YAML
   }
   ha_back() { op delete networkpolicy "aaso-test-ha-away-$1" >&2 || fail "$1 stays cut off"; }
-  ha_unread() { ! curl -fsS --max-time 10 "$API/history/$1" >/dev/null 2>&1; } # uid/run
+  ha_unread() { # uid/run: not readable, although the API itself answers
+    curl -fsS --max-time 10 "$API/history?limit=1" >/dev/null 2>&1 && ! curl -fsS --max-time 10 "$API/history/$1" >/dev/null 2>&1
+  }
   ha_hook_since() { # time, jq condition on the code
     ha_seen "any(.[]; .k == \"hook\" and .at > $1 and (.code $2))"
   }
@@ -188,7 +239,7 @@ YAML
   case_evict() {
     local note='The previous run was interrupted'
     trap ha_down EXIT
-    own_agent "$case" aaso-test <<<'idleTimeout: 1h'
+    own_agent "$case" aaso-test <<<$'idleTimeout: 1h\nterminationGracePeriodSeconds: 30'
     ha_pool "$pool" 2
     ha_forward
     # During a turn: continued, told so once, and the prompt is not typed again.
@@ -213,7 +264,7 @@ YAML
     ha_evicted
     sleep 30
     check 'a restart is counted for an idle pod' ha_restarts_are 0
-    check 'something was typed after an eviction while idle' ha_log '[.[] | select(.type == "user.message")] | length == 1'
+    check 'something was typed after an eviction while idle' ha_log '[.[] | select(.type == "user.message" and .source != "stop")] | length == 1'
     send "ha say again-$run" 3
     wait_for 90 'answer in the new pod' has ".type == \"turn.completed\" and .run == 2 and (.text | contains(\"again-$run\"))"
   }

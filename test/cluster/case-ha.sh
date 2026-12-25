@@ -49,21 +49,22 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
       ((SECONDS < end)) || break
       sleep 2
     done
+    [[ $1 != s || $code != 202 ]] || echo "$2" >>accepted
     jq -nc --arg k "$1" --argjson n "$2" --arg c "$code" --argjson tries "$tries" --argjson at "$at" \
       --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" \
       '{k: "msg", t: $k, n: $n, code: $c, tries: $tries, at: $at, id: $id}'
   }
   # Sent once, as GitHub does: only an accepted one is owed.
-  hook() { # number
+  hook() { # number, url, more of curl; above 200000 the event is always large
     local out at
     at=$(date +%s)
     out=$({
       printf '{"n":%s,"pad":"' "$1"
-      [[ ! -e large ]] || cat pad
+      [[ ! -e large ]] && (($1 <= 200000)) || cat pad
       printf '"}'
-    } | curl -sS --max-time 30 -H "Authorization: Bearer $HOOK_TOKEN" --data-binary @- -w '\n%{http_code}' "$HOOK_URL") || out=$'\n000'
-    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" \
-      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, id: $id}'
+    } | curl -sS --max-time 30 "${@:3}" -H "Authorization: Bearer $HOOK_TOKEN" --data-binary @- -w '\n%{http_code}' "$2") || out=$'\n000'
+    jq -nc --argjson n "$1" --arg c "${out##*$'\n'}" --argjson at "$at" --argjson till "$(date +%s)" \
+      --arg id "$(jq -r '.trigger // empty' <<<"${out%$'\n'*}" 2>/dev/null)" '{k: "hook", n: $n, code: $c, at: $at, till: $till, id: $id}'
   }
   probe() { # the data MCP server
     local ok=false
@@ -93,14 +94,21 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
   }
   head -c 4194304 /dev/zero | tr '\0' a >pad
   : >stream
+  : >accepted
   follow &
   follower=$!
   jobs_=()
-  n=0
+  n=0 direct=0
   while [[ ! -e stop ]]; do
     n=$((n + 1))
-    if ((n % 2)); then hook "$n" & else msg s "$n" & fi
+    if ((n % 2)); then hook "$n" "$HOOK_URL" & else msg s "$n" & fi
     jobs_+=($!)
+    # The file direct names one copy of the webhook: it gets events that take 14 s to arrive.
+    if url=$(cat direct 2>/dev/null) && [[ -n $url ]]; then
+      direct=$((direct + 1))
+      hook $((200000 + direct)) "$url" --limit-rate 300k &
+      jobs_+=($!)
+    fi
     probe &
     jobs_+=($!)
     ((n % 15 != 1)) || { msg p "$n" & jobs_+=($!); }
@@ -111,7 +119,13 @@ elif [[ ${BASH_SOURCE[0]} == "$0" && ${1:-} == traffic ]]; then
     sleep 1
   done
   wait "${jobs_[@]}"
-  sleep 20 # the last events of the stream
+  # After an outage the Session types its backlog for a while: the stream is read until it has all.
+  end=$((SECONDS + 240))
+  until jq -es --slurpfile want accepted '$want - [.[] | select(.type == "user.message") | .text |
+    scan("say s-([0-9]+)[.]") | .[0] | tonumber] == []' stream >/dev/null 2>&1 || ((SECONDS >= end)); do
+    sleep 2
+  done
+  sleep 10 # for one that comes twice
   kill "$follower"
   jq -sc '{k: "stream", gaps: ([.[] | select(.type == "gap")] | length),
     got: [.[] | select(.type == "user.message") | .text | scan("say s-([0-9]+)[.]") | .[0] | tonumber]}' stream
@@ -156,6 +170,12 @@ else
          end)' "$4"
   }
 
+  # One event sent to the copy itself was taken, and one was on its way when its container ended.
+  ha_under_way() { # the time it ended, records
+    jq -es --argjson t "$1" 'map(select(.k == "hook" and .n > 200000))
+      | any(.[]; .code == "202") and any(.[]; .at < $t and .till >= $t)' "$2" >/dev/null
+  }
+
   # The accepted webhook events are in the trigger log and went to one Session.
   ha_hooks() { # records, entries
     jq -rn --slurpfile r "$1" --slurpfile e "$2" '
@@ -168,13 +188,13 @@ else
 
   # A run every minute, each once, up to the end; what was taken reached the Session.
   ha_schedule() { # strict(0|1), the time the traffic stopped, entries, events of its Session
-    jq -rn --argjson strict "$1" --argjson end "$2" --slurpfile e "$3" --slurpfile ev "$4" '
+    jq -rn --argjson strict "$1" --argjson stopped "$2" --slurpfile e "$3" --slurpfile ev "$4" '
       ($e | map(.trigger.at | sub("[.][0-9]+"; "") | fromdateiso8601) | sort) as $at
       | ([$e[] | select(.outcome == "started" or .outcome == "sent")] | length) as $taken
       | ([$ev[] | select(.type == "user.message") | .text | scan("say scheduled")] | length) as $got
       | (if ($at | length) < 2 then "only \($at | length) runs of the Schedule, not 2" else empty end),
         (range(1; $at | length) | select($at[.] - $at[. - 1] != 60) | "a run \($at[.] - $at[. - 1])s after the one before"),
-        (select(($at | length) > 0 and $at[-1] < $end - 90) | "the Schedule stopped \($end - $at[-1])s before the traffic"),
+        (select(($at | length) > 0 and $at[-1] < $stopped - 90) | "the Schedule stopped \($stopped - $at[-1])s before the traffic"),
         ($e[] | select(.outcome != "started" and .outcome != "sent" and ($strict == 1 or .reason != "operator_down"))
           | "a run of the Schedule was \(.outcome) \(.reason)"),
         (select($taken == 0 or $got != $taken) | "\($taken) runs were taken and \($got) prompts arrived")'

@@ -69,6 +69,12 @@ tcp() { # host port
 }
 
 prompt
-# shellcheck source=/dev/null
-. "/aaso-test/case-${line%% *}.sh"
+# A first prompt that names no script is answered too: the note of a continued run, for one.
+script=/aaso-test/case-${line%% *}.sh
+if [[ -e $script ]]; then
+  # shellcheck source=/dev/null
+  . "$script"
+else
+  answer "done"
+fi
 while prompt; do answer "done"; done
