@@ -30,7 +30,7 @@ func wireEvent(e session.Event) events.Event {
 		Name: e.ToolName, Input: e.Input, IsError: e.IsError, Model: e.Model, NewTurn: e.NewTurn,
 		AgentID: e.AgentID, ParentToolUseID: e.ParentToolUseID, ParentAgentID: e.ParentAgentID,
 		AgentType: e.AgentType, Description: e.Description, Depth: e.Depth, DurationMS: e.DurationMS,
-		Truncated: e.Truncated, Bytes: e.Bytes,
+		Truncated: e.Truncated, Bytes: e.Bytes, ContextWindow: e.ContextWindow,
 	}
 	if e.Type == events.AgentUsage {
 		out.Usage = &e.Usage

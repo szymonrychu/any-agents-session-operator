@@ -24,7 +24,7 @@ func TestRenderHooksPermissionsAndEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := doc["hooks"].(map[string]any)
-	if len(hooks) != 7 {
+	if len(hooks) != 8 {
 		t.Fatalf("hooks = %v", hooks)
 	}
 	for event, groups := range hooks {
@@ -76,7 +76,7 @@ func TestRenderStatusLine(t *testing.T) {
 			!strings.Contains(cmd, "Bearer tok") || !strings.HasSuffix(cmd, ">/dev/null 2>&1") {
 			t.Errorf("statusLine = %v", line)
 		}
-		if n := len(doc["hooks"].(map[string]any)); n != 7 {
+		if n := len(doc["hooks"].(map[string]any)); n != 8 {
 			t.Errorf("%d hooks", n)
 		}
 	}

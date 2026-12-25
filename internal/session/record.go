@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/events"
+	"github.com/szymonrychu/any-agents-session-operator/internal/hooks"
 	"github.com/szymonrychu/any-agents-session-operator/internal/redact"
 	"github.com/szymonrychu/any-agents-session-operator/internal/transcript"
 )
@@ -172,6 +173,13 @@ func (s *Session) callLocked(agent, id, name string) {
 	}
 }
 
+// windowLocked keeps the window a hook names for its agent.
+func (s *Session) windowLocked(p hooks.Payload) {
+	if n := p.WindowSize(); n > 0 && (len(s.windows) < maxAgents || s.windows[p.AgentID] > 0) {
+		s.windows[short(p.AgentID)] = n
+	}
+}
+
 // countLocked keeps the highest counts of a message until another one follows.
 func (s *Session) countLocked(agent, turnID, parent string, ev transcript.Event) {
 	if len(s.usage) >= maxAgents && s.usage[agent] == nil {
@@ -210,7 +218,7 @@ func (s *Session) closeUsageLocked(agent, next string) {
 	a.sent = append(a.sent, p.id)
 	a.sent = a.sent[max(0, len(a.sent)-maxSentIDs):]
 	s.emit(Event{Type: events.AgentUsage, AgentID: agent, ParentToolUseID: p.parent, TurnID: p.turnID,
-		MessageID: p.id, Model: p.model, Usage: p.usage})
+		MessageID: p.id, Model: p.model, Usage: p.usage, ContextWindow: s.windows[short(agent)]})
 }
 
 func (s *Session) closeAllUsageLocked() {

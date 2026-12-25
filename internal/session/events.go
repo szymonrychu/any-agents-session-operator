@@ -38,6 +38,7 @@ type Event struct {
 	Truncated       bool
 	Bytes           int64 // size of the whole text, when Truncated
 	Usage           transcript.TokenUsage
+	ContextWindow   int // agent.usage: of the agent's model, 0 while unknown
 }
 
 // Listener receives session events one at a time, in order, from a dedicated goroutine, so it
