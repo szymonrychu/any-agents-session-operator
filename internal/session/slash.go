@@ -51,6 +51,13 @@ func Command(text string) bool {
 	return slash || ShellCommand(text) != ""
 }
 
+// typedAsCommand reports a typed text that claude is to run as a slash command. Any other text,
+// also one with leading white space, stays one paste, so claude keeps marking a long one.
+func typedAsCommand(text string) bool {
+	_, _, ok := SlashCommand(text)
+	return ok && strings.HasPrefix(text, "/")
+}
+
 // Blocked reports whether text runs a command that is never typed.
 func Blocked(text string) bool {
 	name, _, ok := SlashCommand(text)

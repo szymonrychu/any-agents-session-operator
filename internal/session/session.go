@@ -473,6 +473,7 @@ func (s *Session) spawn(resume bool) (*pty.Process, error) {
 		OnOutput:    func(b []byte) { s.onOutput(gen, b) },
 		OnExit:      func(code int) { s.onExit(gen, code) },
 		SubmitDelay: t.SubmitDelay, ClearGap: t.ClearGap, EscSpacing: t.EscSpacing,
+		Split: typedAsCommand,
 	})
 	if err != nil {
 		return nil, err
