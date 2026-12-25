@@ -68,14 +68,14 @@ own, sent like any first message.
 ## Shell commands
 
 A text that starts with `!` runs in the shell mode of Claude Code, for every caller. It is typed
-as it came, without a marker. Control and format characters are dropped from it, white space
-stays. A lone `!` is ordinary text.
+as it came, without a marker. Control, format and other invisible characters are dropped from it,
+white space stays. A lone `!` is ordinary text.
 
 | Case | What happens |
 |---|---|
 | `!cmd` or `! cmd` to an idle session | It runs at once, without a permission rule. Then Claude answers by itself and may use tools. |
 | The command is over | The records `<bash-input>` and `<bash-stdout>` are written together, not before. The message is `confirmed`. |
-| The turn is over | The `Stop` hook after Claude's answer. It is the only hook. |
+| The turn is over | The `Stop` hook after Claude's answer. There is no `UserPromptSubmit`. |
 | `respondToBashCommands: false` in `claudeSettings` | A record `<local-command-caveat>` comes first, no answer and no `Stop`. The turn is over with `<bash-stdout>`. |
 | Longer than 30 seconds | The message is not confirmed in time, though the command runs on. |
 | Longer than 2 minutes | It goes on in the background; the record says so. |
@@ -83,6 +83,10 @@ stays. A lone `!` is ordinary text.
 | Sent into a running turn | It runs after it, as a turn Claude starts itself. The answer is `queued`. |
 | White space in front | Ordinary text. |
 | Invisible character in front | The wrapper drops it. |
+
+A command sent right after a turn that has a queued command may be `confirmed` and completed by
+the record of the queued one: its own answer then comes as a turn of source `self`, and if the pod
+dies in between it counts as `delivered` without having run.
 
 ## Self-commands
 
