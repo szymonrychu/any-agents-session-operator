@@ -263,10 +263,10 @@ func (p *Process) Write(data []byte) error {
 }
 
 // SendPrompt empties the input box and pastes text as one bracketed paste, or as several in one
-// write when Options.Split says so (ESC removed so the text cannot end a paste early), waits the submit delay and then writes the submit key (KeyEnter or KeyCtrlEnter), all
-// under one lock hold so no other writer can interleave. guard, when not nil, is checked under
-// the lock before the paste and again before the key; SendPrompt then returns false and writes
-// nothing more.
+// write when Options.Split says so (ESC removed so the text cannot end a paste early), waits the
+// submit delay and then writes the submit key (KeyEnter or KeyCtrlEnter), all under one lock hold
+// so no other writer can interleave. guard, when not nil, is checked under the lock before the
+// paste and again before the key; SendPrompt then returns false and writes nothing more.
 //
 // The box may hold text of an earlier prompt: a paste that was never submitted, or a prompt
 // claude put back after an interrupt. ctrl+l does not clear it and one ctrl+u removes only one
@@ -336,6 +336,7 @@ func pieces(text string) []string {
 // countLines bounds the lines text takes in the input box.
 func countLines(text string) int {
 	n := 0
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	for _, line := range strings.Split(text, "\n") {
 		n += 1 + utf8.RuneCountInString(line)/wrapRunes
 	}

@@ -137,6 +137,13 @@ func TestSendPromptPastesThenSubmitsAfterDelay(t *testing.T) {
 	}
 }
 
+// A bare CR starts a line in the input box too: the kill burst has to cover it.
+func TestCountLinesCountsCR(t *testing.T) {
+	if got := countLines("a\rb\r\nc\nd"); got != 4 {
+		t.Fatalf("countLines = %d, want 4", got)
+	}
+}
+
 func TestPieces(t *testing.T) {
 	text := "/compact " + strings.Repeat("a\u0105\U0001F642", 400) + strings.Repeat("x\r\n", 5) + "\n\n\r\nend\n\n\n"
 	got := pieces(text)

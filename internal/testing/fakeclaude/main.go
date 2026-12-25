@@ -5,9 +5,10 @@
 // writes a transcript JSONL.
 //
 // The input box behaves like claude 2.1.357: ctrl+l leaves it alone, ctrl+u (CSI-u) deletes one
-// line, a long pasted slash command is marked as pasted content and does not run, an ESC before any reply or a prompt blocked by its hook puts the prompt back into it,
-// text starting with "!" runs in the shell without UserPromptSubmit, and a message queued while
-// busy runs UserPromptSubmit at once, behind a "!" only when the command is over.
+// line, a long pasted slash command is marked as pasted content and does not run, an ESC before
+// any reply or a prompt blocked by its hook puts the prompt back into it, text starting with "!"
+// runs in the shell without UserPromptSubmit, and a message queued while busy runs
+// UserPromptSubmit at once, behind a "!" only when the command is over.
 //
 // A "!" text writes no record while it runs ("seconds" of its turn), then both records of the
 // command, and is answered like any turn. With "quiet" (respondToBashCommands false) a caveat
