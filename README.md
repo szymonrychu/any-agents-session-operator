@@ -101,7 +101,7 @@ that installs needs the right on `validatingwebhookconfigurations`; more on that
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.14.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.15.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -238,6 +238,23 @@ does not. The next event takes one. See [docs/warm.md](docs/warm.md).
 
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
 `AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
+
+## Upgrading from 0.14.0
+
+The chat starts no Session any more. `allowNewSessions` of `chatRefs` is gone, and Kubernetes drops
+it from stored objects without a word; take it out of your manifests. `chat_send` has no `pool`, and
+`chat_members` lists no pools and no waiting sessions. An agent that starts Sessions needs the tool
+[`session_start`](docs/chat.md#starting-a-session) of the [MCP server](#mcp-server-for-data), through
+an `AgentMcpServer` with `sessionHeaders: true`; see [examples/chat.yaml](examples/chat.yaml).
+`message_send` of the MCP server is for a Session only: to start one in a pool use `session_start`.
+`POST /v1/messages` is unchanged.
+
+`message_send` of the MCP server now refuses `/`, `!` and `@path` texts by default, and so does
+`session_start` without `replyChat`. `mcpServer.enableSlashCommands`, `enableExclCommands` and
+`enableAtCommands` turn each on ([commands](docs/mcp.md#commands)).
+
+If you alert on `aaso_mcp_gateway_requests_total`: the 503s of a busy gateway now count with the
+result `busy` or `session_limit`, no longer `refused`.
 
 ## Upgrading from 0.13.0
 
@@ -407,7 +424,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -529,7 +546,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:
@@ -647,8 +664,8 @@ What you have to know:
 ## Chat
 
 Sessions that name the same `AgentsChat` see each other and send each other messages: to one
-session, to the whole room, or to a pool, where a new session starts; the last two only if the
-sender may. Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+session, or to the whole room if the sender may. A new Session is started with `session_start` of
+the [MCP server](#mcp-server-for-data). Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
 to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
 pool of reviewers.
 
@@ -784,6 +801,11 @@ The API can serve sessions, history, messages, the queue, the trigger log and th
 mcpServer:
   enabled: true
   port: 8090
+  # message_send and session_start refuse /command, @path and !shell texts unless switched on
+  # here. enableExclCommands gives everyone with those tools a shell in the session pods.
+  enableSlashCommands: false
+  enableAtCommands: false
+  enableExclCommands: false
   auth:                     # at least one of the two; both may be set
     # At least 32 characters, random: value, or secretFrom (a Secret of the release namespace).
     token: {value: "", secretFrom: {name: data-mcp, value: token}}

@@ -79,7 +79,7 @@ func TestCommandsInARoom(t *testing.T) {
 		check(w.rooms.Client.Create(t.Context(), &v1alpha1.AgentsChat{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name}, Spec: spec,
 		}))
-		w.me.Spec.ChatRefs = append(w.me.Spec.ChatRefs, v1alpha1.ChatRef{Name: v1alpha1.ObjectName(name), AllowNewSessions: true})
+		w.me.Spec.ChatRefs = append(w.me.Spec.ChatRefs, v1alpha1.ChatRef{Name: v1alpha1.ObjectName(name)})
 	}
 	check(w.rooms.Client.Create(t.Context(), &v1alpha1.SessionPool{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "helpers"},
@@ -138,12 +138,13 @@ func TestCommandsInARoom(t *testing.T) {
 		{room: "on", text: "see @/etc/hostname", want: wrapped},
 		{room: "on", text: "/exit", code: "blocked_command"},
 	} {
-		req := chat.SendRequest{Chat: c.room, Text: c.text, Session: "peer"}
-		if c.pool {
-			req.Session, req.Pool = "", "helpers"
-		}
 		before := len(w.queue.sent)
-		_, err := w.rooms.Send(t.Context(), w.me, req)
+		var err error
+		if c.pool {
+			_, err = w.rooms.Start(t.Context(), w.me, c.room, "helpers", c.text)
+		} else {
+			_, err = w.rooms.Send(t.Context(), w.me, chat.SendRequest{Chat: c.room, Text: c.text, Session: "peer"})
+		}
 		var refused chat.Error
 		switch {
 		case c.code != "":

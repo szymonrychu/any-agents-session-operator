@@ -28,7 +28,6 @@ const (
 var chatStatus = map[string]int{
 	"unauthorized":               http.StatusUnauthorized,
 	"run_over":                   http.StatusForbidden,
-	"new_sessions_not_allowed":   http.StatusForbidden,
 	"room_messages_not_allowed":  http.StatusForbidden,
 	"slash_commands_not_allowed": http.StatusForbidden,
 	"excl_commands_not_allowed":  http.StatusForbidden,
@@ -140,6 +139,24 @@ func chatHistory(ctx context.Context, rooms *chat.Rooms, sender *v1alpha1.Sessio
 		out.Next = strconv.FormatInt(last.At.UnixMicro(), 10) + "." + last.ID.String()
 	}
 	return out, err
+}
+
+// CallingSession is the Session that the MCP gateway names with its session headers. False: no such Session
+// is in a run.
+func (s *Server) CallingSession(ctx context.Context, namespace, name, uid string) (*v1alpha1.Session, bool, error) {
+	if !s.served(namespace) || name == "" || uid == "" {
+		return nil, false, nil
+	}
+	session := &v1alpha1.Session{}
+	err := s.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, session)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	ok := string(session.UID) == uid && session.DeletionTimestamp == nil && !session.Spec.Stop && mcpkey.InRun(session)
+	return session, ok, nil
 }
 
 // sender is the Session whose current run signed in.

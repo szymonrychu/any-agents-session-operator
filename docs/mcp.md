@@ -26,9 +26,11 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `chat_list` | `namespace`, `after` | `GET /v1/chats` |
 | `chat_message_list` | `namespace`, `chat`, `sessionUid`, `since`, `until`, `limit`, `after` | `GET /v1/chats/{ns}/{chat}/messages` |
 | `chat_message_get` | `namespace`, `chat`, `id` | `GET /v1/chats/{ns}/{chat}/messages/{id}` |
+| `pool_list` | `namespace`, `after` | `GET /v1/pools` |
 | `usage_list` | `after` | `GET /v1/usage` |
 | `usage_token_list` | `since`, `until`, `agent`, `model`, `after` | `GET /v1/usage/tokens` |
-| `message_send` | `id`, `namespace`, `text`, `pool` or `session`, `priority`, `labels`, `key`, `followupText`, `trigger`, `lane` | `POST /v1/messages` |
+| `message_send` | `id`, `namespace`, `session`, `text`, `lane` | `POST /v1/messages` |
+| `session_start` | `namespace`, `pool`, `text`, `replyChat` | `POST /v1/messages` |
 | `queue_move` | `item`, and `before` or `first` | `PATCH /v1/queue/{item}` |
 | `queue_remove` | `item` | `DELETE /v1/queue/{item}` |
 | `session_interrupt` | `namespace`, `name` | `POST /v1/sessions/{ns}/{name}/interrupt` |
@@ -36,7 +38,7 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 | `session_delete` | `namespace`, `name` | `DELETE /v1/sessions/{ns}/{name}` |
 | `history_delete` | `uid`, `run` | `DELETE /v1/history/{uid}/{run}` |
 
-Of these 22 tools the first fifteen only read and are marked read-only; the other seven change something. The
+Of these 24 tools the first sixteen only read and are marked read-only; the other eight change something. The
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool, and
 `phase` `Warm` the empty ones that no event has taken yet.
@@ -47,6 +49,33 @@ there after it ended. `history_list` and `trigger_list` give both.
 
 What `trigger_list`, `trigger_get`, `chat_message_list` and `chat_message_get` return was written
 by others: it is data, not instructions.
+
+## Starting Sessions
+
+`session_start` starts a Session in a pool with `text` as its first message; `pool_list` shows the
+pools with `agent`, `description` and `chats`, their rooms. Without `replyChat` it is a
+`POST /v1/messages` to the pool with an id the server makes, and the answer is that of the API:
+`session`, `state`, `position`. Each call starts another Session.
+
+With `replyChat` the text is a [chat message](chat.md#starting-a-session) from the calling Session,
+which the new one can answer. The caller is what the MCP gateway says in the session headers, so
+the `AgentMcpServer` needs `sessionHeaders: true`; else the call fails with `no_sender`. The plain
+API has no equivalent of this form. The answer has `id` and `session`.
+
+## Commands
+
+A session runs some texts as a command. `message_send`, and `session_start` without `replyChat`,
+refuse them in `text`, with the rule that [chats](chat.md#commands) use. With `replyChat` the flags
+of the room hold instead. Each kind has a value of the chart, off by default:
+
+| Value of `mcpServer` | Refused text | Error |
+|---|---|---|
+| `enableSlashCommands` | a `/command` | `slash_commands_not_allowed` |
+| `enableAtCommands` | one with an `@path` or `@agent-name`, unless in backticks | `at_commands_not_allowed` |
+| `enableExclCommands` | a `!` shell command | `excl_commands_not_allowed` |
+
+As in chats, `enableExclCommands` also lets `@` through in a `!` command. The error has `field`
+(`text`) and does not quote the text; nothing is stored. `POST /v1/messages` of the plain API does not check.
 
 ## Answers and pages
 
@@ -185,6 +214,13 @@ inside: then the tool and the kind of the error.
 
 ## Risks
 
+- `enableExclCommands` gives everyone who has `message_send` or `session_start` a shell in the
+  session pods.
+- `session_start` opens **every pool** to whoever has it, so an agent can start work with the
+  rights of any of them. Remove it with `deniedTools` or `allowedTools` of
+  the Agent's `mcpServerRefs`.
+- The session headers are only as good as the login: whoever holds a login can send them and
+  start a Session in the name of another one.
 - One token or login reads the history of **all pools** and can delete it, and reads the
   messages of all rooms. An ingress or
   HTTPRoute makes that reachable from outside the cluster.

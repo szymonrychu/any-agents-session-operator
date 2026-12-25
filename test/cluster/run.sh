@@ -35,7 +35,8 @@
 # tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
-# The chat case is left out when the release has no chat port. It needs NAMESPACE among the release's
+# The chat case is left out when the release has no chat port or no MCP server for data (with its
+# static token). It needs NAMESPACE among the release's
 # namespaces: with networkPolicy.enabled the chart admits their session pods to that port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
@@ -132,16 +133,19 @@ setup() {
     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -- '-api$') || return
   chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
     -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+  # Not optional(): setup_chat is run by the case itself.
+  local data_mcp
+  data_mcp=$(mcp_service) || return
   if ((named == 0)); then
-    if [[ -n $chat ]]; then
+    if [[ -n $chat && -n $data_mcp ]]; then
       cases+=(chat)
       loaded chat
     else
-      echo 'skip chat: the release has no chat port'
+      echo 'skip chat: the release has no chat port or no MCP server for data'
     fi
   fi
   if wants chat; then
-    [[ -n $chat ]] || { echo 'the release has no chat port' >&2; return 1; }
+    [[ -n $chat && -n $data_mcp ]] || { echo 'the release has no chat port or no MCP server for data' >&2; return 1; }
   fi
   local admission no_admission="the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
   admission=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return

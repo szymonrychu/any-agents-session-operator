@@ -1,5 +1,6 @@
 # Agents that use the data of the operator through its MCP server (docs/mcp.md), on top of
-# quickstart.yaml: one only reads, one also sends and reorders messages. Give a SessionPool the
+# quickstart.yaml: one only reads, one also starts Sessions, sends and
+# reorders messages. Give a SessionPool the
 # agentRef. Set the wrapper image as in quickstart.yaml. The names are those of a release "aaso"
 # in the namespace any-agents-session-operator.
 #
@@ -45,10 +46,10 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   mcpServerRefs:
     - name: sessions-data
-      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get]
+      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, pool_list]
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent
@@ -57,7 +58,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   mcpServerRefs:
     - name: sessions-data
-      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, message_send, queue_move]
+      allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, pool_list, message_send, session_start, queue_move]

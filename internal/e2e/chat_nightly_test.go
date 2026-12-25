@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +23,10 @@ import (
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpauth"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpgateway"
+	"github.com/szymonrychu/any-agents-session-operator/internal/mcpserver"
+	"github.com/szymonrychu/any-agents-session-operator/internal/render"
 )
 
 func TestAPlannerAsksAPool(t *testing.T) {
@@ -44,16 +52,41 @@ func TestAPlannerAsksAPool(t *testing.T) {
 		}
 		return res.StatusCode
 	}
+	// The operator's MCP server behind the gateway, which tells it who calls.
+	const mcpToken = "static-token-of-the-chat-end-to-end-test"
+	tokenFile := filepath.Join(t.TempDir(), "mcp-token")
+	check(t, os.WriteFile(tokenFile, []byte(mcpToken), 0o600))
+	auth, err := mcpauth.New(ctx, mcpauth.Config{TokenFile: tokenFile})
+	check(t, err)
+	backend := &api.Server{Client: st.mgr.GetClient(), Queue: st.queue, AdminTokenFile: st.tokenFile, Namespaces: []string{ns}}
+	server := httptest.NewServer(auth.Handler(mcpserver.Handler(backend, mcpserver.Commands{})))
+	t.Cleanup(server.Close)
+	gateway := mcpgateway.New(mcpgateway.Options{
+		Client: st.mgr.GetClient(), Direct: st.k8s, Key: gatewayKey, ServiceNamespaces: []string{"aaso-system"},
+		Transport: &services{to: map[string]string{mcpHost: server.Listener.Addr().String()}},
+	})
+	front := httptest.NewServer(gateway)
+	t.Cleanup(front.Close)
+	t.Cleanup(gateway.Close)
+	check(t, st.k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "operator-token", Namespace: ns},
+		Data: map[string][]byte{"value": []byte(mcpToken)}}))
+	check(t, st.k8s.Create(ctx, &v1alpha1.AgentMcpServer{ObjectMeta: metav1.ObjectMeta{Name: "operator", Namespace: ns},
+		Spec: v1alpha1.McpServerSpec{URL: "http://" + mcpHost + "/mcp", SessionHeaders: true,
+			Auth: &v1alpha1.McpAuth{Token: &v1alpha1.McpTokenAuth{
+				SecretRef: v1alpha1.SecretKeyRef{Name: "operator-token", Key: "value"}}}}}))
+
 	// room makes an Agent and its pool in the room.
-	room := func(name, agent, scenario string, idle time.Duration, newSessions bool) {
+	room := func(name, agent, scenario string, idle time.Duration, refs ...v1alpha1.McpServerRef) {
 		t.Helper()
-		check(t, st.k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: agent, Namespace: ns},
-			Spec: v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"},
-				IdleTimeout: metav1.Duration{Duration: idle},
-				Envs:        []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: scenario}}}}))
+		spec := v1alpha1.AgentSpec{AuthRef: "auth", Harness: v1alpha1.Harness{Image: "img:1"},
+			IdleTimeout: metav1.Duration{Duration: idle}, McpServerRefs: refs}
+		if scenario != "" {
+			spec.Envs = []corev1.EnvVar{{Name: "FAKE_CLAUDE_SCENARIO", Value: scenario}}
+		}
+		check(t, st.k8s.Create(ctx, &v1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: agent, Namespace: ns}, Spec: spec}))
 		pool := &v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: v1alpha1.SessionPoolSpec{AgentRef: v1alpha1.ObjectName(agent), MaxSessions: 1,
-				ChatRefs: []v1alpha1.ChatRef{{Name: "feature-x", AllowNewSessions: newSessions}}}}
+				ChatRefs: []v1alpha1.ChatRef{{Name: "feature-x"}}}}
 		check(t, st.k8s.Create(ctx, pool))
 		eventually(t, "the token of the pool "+name, func() bool {
 			return st.mgr.GetClient().Get(ctx, client.ObjectKeyFromObject(pool), pool) == nil &&
@@ -61,9 +94,8 @@ func TestAPlannerAsksAPool(t *testing.T) {
 		})
 	}
 
-	room("planners", "planner", `{"turns": [{"match": "^ask", "steps": [`+
-		`{"call": "chat_send", "input": {"chat": "feature-x", "pool": "reviewers", "text": "review branch a"}},`+
-		`{"text": "asked"}]}]}`, time.Hour, true)
+	room("planners", "planner", "", time.Hour,
+		v1alpha1.McpServerRef{Name: "operator", AllowedTools: &[]v1alpha1.ToolName{"session_start"}})
 	var planner string
 	eventually(t, "the session planner", func() bool {
 		var answer api.MessageAnswer
@@ -73,7 +105,7 @@ func TestAPlannerAsksAPool(t *testing.T) {
 	})
 	room("reviewers", "reviewer", `{"turns": [{"match": "^Message from", "steps": [`+
 		`{"call": "chat_send", "input": {"chat": "feature-x", "session": "`+planner+`", "text": "looks good"}},`+
-		`{"text": "sent"}]}]}`, 10*time.Second, false)
+		`{"text": "sent"}]}]}`, 10*time.Second)
 
 	var res *http.Response
 	eventually(t, "the event stream of the planner", func() bool {
@@ -91,11 +123,22 @@ func TestAPlannerAsksAPool(t *testing.T) {
 	t.Cleanup(func() { _ = res.Body.Close() })
 	out := &stream{}
 	go out.read(res.Body)
-	var asked api.MessageAnswer
-	if status := call(http.MethodPost, "/v1/messages",
-		`{"namespace":"`+ns+`","session":"`+planner+`","id":"p2","text":"ask"}`, &asked); status != http.StatusAccepted {
-		t.Fatalf("message: %d", status)
-	}
+	// The planner calls with the key of its run.
+	var key corev1.Secret
+	eventually(t, "the live run of the planner", func() bool {
+		var s v1alpha1.Session
+		return st.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: planner}, &s) == nil && s.Status.Phase == v1alpha1.PhaseRunning &&
+			st.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: render.RunName(planner, s.UID, 1) + render.SuffixMCPKey}, &key) == nil
+	})
+	var operator *mcp.ClientSession
+	eventually(t, "the gateway to reach the operator", func() bool {
+		operator, err = connect(ctx, front.URL+mcpgateway.Path+"operator", string(key.Data["key"]))
+		return err == nil
+	})
+	t.Cleanup(func() { _ = operator.Close() })
+	var asked struct{ Session string }
+	use(t, operator, "session_start",
+		map[string]any{"namespace": ns, "pool": "reviewers", "text": "review branch a", "replyChat": "feature-x"}, &asked)
 
 	var run api.RunView
 	eventually(t, "the run of the reviewer in the history", func() bool {
@@ -106,6 +149,9 @@ func TestAPlannerAsksAPool(t *testing.T) {
 		run = list.Runs[0]
 		return true
 	})
+	if run.Session != asked.Session {
+		t.Errorf("session_start named %s, %s ran", asked.Session, run.Session)
+	}
 	if run.Trigger == nil || run.Trigger.Kind != "chat" || run.Trigger.Name != "feature-x" || run.Trigger.From != planner {
 		t.Errorf("trigger of the run: %+v", run.Trigger)
 	}

@@ -50,8 +50,6 @@ spec:
               chatRefs:
                 items:
                   properties:
-                    allowNewSessions:
-                      type: boolean
                     allowRoomMessages:
                       type: boolean
                     name:

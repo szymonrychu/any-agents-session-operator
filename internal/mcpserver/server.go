@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
+	"github.com/szymonrychu/any-agents-session-operator/internal/chat"
 	"github.com/szymonrychu/any-agents-session-operator/internal/history"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpauth"
 )
@@ -42,14 +43,29 @@ type server struct {
 	mcp      *mcp.Server
 	wait     time.Duration // for a place
 	toolTime time.Duration
+	commands Commands
+}
+
+// Commands are the kinds of text that message_send and a session_start without replyChat let
+// through although the receiving session runs them as a command.
+type Commands struct{ Slash, At, Excl bool }
+
+// check refuses the text of field, without quoting it.
+func (c Commands) check(field, text string) error {
+	err := chat.Check(text, c.Slash, c.At, c.Excl)
+	var refused chat.Error
+	if errors.As(err, &refused) {
+		return refusal{Code: refused.Code, Field: field}
+	}
+	return err
 }
 
 // Handler serves the tools. Every request must have passed mcpauth.
-func Handler(a *api.Server) http.Handler { return newServer(a).handler() }
+func Handler(a *api.Server, commands Commands) http.Handler { return newServer(a, commands).handler() }
 
-func newServer(a *api.Server) *server {
+func newServer(a *api.Server, commands Commands) *server {
 	s := &server{
-		api: a,
+		api: a, commands: commands,
 		// No list is announced as changing: a client could hold a stream open for that for ever.
 		mcp: mcp.NewServer(&mcp.Implementation{Name: "any-agents-session-operator", Version: "1"},
 			&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}}),
@@ -67,7 +83,7 @@ func (s *server) handler() http.Handler {
 	// The place is taken before the body is read.
 	bounded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The SDK ends a call with its request for the newest protocol only; add does it for all.
-		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, r.Context()))
+		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, r))
 		wait := time.NewTimer(s.wait)
 		defer wait.Stop()
 		select {
@@ -109,7 +125,7 @@ func refuse(w http.ResponseWriter, status int, code string) {
 	_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
 }
 
-// requestKey holds the context of the HTTP request of a call.
+// requestKey holds the HTTP request of a call.
 type requestKey struct{}
 
 // refusal is an error of a tool that the API does not have.
@@ -135,8 +151,8 @@ func add[In any](s *server, name, about string, changes bool, target func(In) st
 		ctx, cancel := context.WithTimeout(ctx, s.toolTime)
 		defer cancel()
 		// A client that left gets no answer, so its place is given back at once.
-		if request, ok := ctx.Value(requestKey{}).(context.Context); ok {
-			defer context.AfterFunc(request, cancel)()
+		if request, ok := ctx.Value(requestKey{}).(*http.Request); ok {
+			defer context.AfterFunc(request.Context(), cancel)()
 		}
 		var args In
 		var aimed string
@@ -226,11 +242,15 @@ func decode(raw json.RawMessage, into any) error {
 func refused(err error) (answer []byte, code, kind string) {
 	out := map[string]string{}
 	var own refusal
+	var room chat.Error
 	if errors.As(err, &own) {
 		code = own.Code
 		if own.Field != "" {
 			out["field"] = own.Field
 		}
+	} else if errors.As(err, &room) {
+		// Without its text, which may quote the message.
+		code = room.Code
 	} else if _, known, ok := api.Reason(err); ok {
 		code = known
 	} else {

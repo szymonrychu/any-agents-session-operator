@@ -112,6 +112,11 @@ api:
 mcpServer:
   enabled: false
   port: 8090
+  # message_send and session_start refuse texts that run as a command in the session: /command,
+  # @path and !shell. enableExclCommands gives everyone with those tools a shell in the session pods.
+  enableSlashCommands: false
+  enableAtCommands: false
+  enableExclCommands: false
   # At least one of the two; both may be set.
   auth:
     # At least 32 characters, random.

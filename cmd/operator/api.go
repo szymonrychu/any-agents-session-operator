@@ -45,6 +45,10 @@ func runAPI(args []string) error {
 	flags.StringVar(&login.Issuer, "mcp-oidc-issuer", "", "issuer of the access tokens of the MCP server")
 	flags.StringVar(&login.Audience, "mcp-oidc-audience", "", "audience of those tokens")
 	flags.StringVar(&login.PublicURL, "mcp-public-url", "", "https://host under which clients reach the MCP server")
+	var commands mcpserver.Commands
+	flags.BoolVar(&commands.Slash, "mcp-enable-slash-commands", false, "message_send and session_start take /command texts")
+	flags.BoolVar(&commands.At, "mcp-enable-at-commands", false, "message_send and session_start take texts with @path or @agent-name")
+	flags.BoolVar(&commands.Excl, "mcp-enable-excl-commands", false, "message_send and session_start take !shell texts, which run in the session pod")
 	historyHours := flags.Int("default-history-hours", 72, "for a Session without a pool; 0 keeps none")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -142,7 +146,7 @@ func runAPI(args []string) error {
 	if auth != nil {
 		servers = append(servers, &http.Server{
 			Addr:              *mcpListen,
-			Handler:           auth.Handler(mcpserver.Handler(backend)),
+			Handler:           auth.Handler(mcpserver.Handler(backend, commands)),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       30 * time.Second,
 			// A call may wait for a place and then run for the time of a tool.

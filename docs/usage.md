@@ -43,7 +43,7 @@ A limit is reached when the figure is equal to it or above it. One reached limit
 
 | What | What happens |
 |---|---|
-| A message, a `Webhook` or `chat_send` that needs a new Session | Accepted as before. It waits without a time limit |
+| A message, a `Webhook` or `session_start` that needs a new Session | Accepted as before. It waits without a time limit |
 | A `Session` made with `kubectl` in this pool | Waits as `Queued` |
 | A message to a living Session, running Sessions | Go on |
 | A crashed Session | Is continued |

@@ -107,7 +107,7 @@ func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, pool, fir
 	check(t, os.WriteFile(tokenFile, []byte(staticToken), 0o600))
 	auth, err := mcpauth.New(ctx, mcpauth.Config{TokenFile: tokenFile, Issuer: login.Issuer(), Audience: audience})
 	check(t, err)
-	server := httptest.NewServer(auth.Handler(mcpserver.Handler(backend)))
+	server := httptest.NewServer(auth.Handler(mcpserver.Handler(backend, mcpserver.Commands{})))
 	defer server.Close()
 
 	anonymous, err := http.Post(server.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
@@ -230,9 +230,12 @@ func dataOverMCP(t *testing.T, k8s client.Client, backend *api.Server, pool, fir
 	check(t, err)
 	defer func() { _ = straight.Close() }()
 	var started api.MessageAnswer
-	// The same id again sends nothing and names the Session once the item has one.
+	use(t, straight, "session_start", map[string]any{"namespace": ns, "pool": pool, "text": "hello"}, &started)
+	// The item names the Session once it has one.
 	eventually(t, "the made session", func() bool {
-		use(t, straight, "message_send", map[string]any{"namespace": ns, "pool": pool, "id": "mcp1", "text": "hello"}, &started)
+		var item api.ItemView
+		use(t, straight, "queue_get", map[string]any{"item": started.Item}, &item)
+		started.Session = item.Session
 		return started.Session != ""
 	})
 	history := func() []api.RunView {

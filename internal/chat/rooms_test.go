@@ -62,7 +62,7 @@ func refs(names ...string) []v1alpha1.ChatRef {
 type world struct {
 	rooms *chat.Rooms
 	queue *store
-	// me is in dev and ops, may start sessions in dev, and names a room that was deleted.
+	// me is in dev and ops and names a room that was deleted.
 	me *v1alpha1.Session
 }
 
@@ -108,8 +108,6 @@ func newWorld(t *testing.T) *world {
 		return s
 	}
 	me := session("team", "me", "plan", v1alpha1.PhaseRunning, true, "dev", "ops", "gone", "broken")
-	me.Spec.ChatRefs[0].AllowNewSessions = true
-	me.Spec.ChatRefs[1].AllowNewSessions = true
 	me.Spec.ChatRefs[0].AllowRoomMessages = true // dev
 	me.Spec.ChatRefs[3].AllowRoomMessages = true // broken
 	session("team", "busy", "review", v1alpha1.PhaseRunning, true, "dev", "broken").Spec.Description = "tests"
@@ -155,8 +153,6 @@ func TestMembers(t *testing.T) {
 		"busy":     {Name: "busy", Pool: "review", Agent: "coder", State: "working", Description: "tests"},
 		"idle":     {Name: "idle", Agent: "coder", State: "idle"},
 		"starting": {Name: "starting", Pool: "review", Agent: "coder", State: "starting"},
-		"crashed":  {Name: "crashed", Pool: "review", Agent: "coder", State: "waiting"},
-		"queued":   {Name: "queued", Pool: "review", Agent: "agent-review", State: "waiting", Description: "reviews"},
 	}
 	for name, m := range want {
 		if members[name] != m {
@@ -166,10 +162,6 @@ func TestMembers(t *testing.T) {
 	if len(members) != len(want) {
 		t.Errorf("members %+v", members)
 	}
-	if !slices.Equal(got.Chats[0].Pools, []chat.MemberPool{{Name: "plan", Description: "plans"}, {Name: "review", Description: "reviews"}}) {
-		t.Errorf("pools %+v", got.Chats[0].Pools)
-	}
-
 	all, err := w.rooms.Members(t.Context(), w.me, "")
 	if err != nil {
 		t.Fatal(err)
@@ -219,8 +211,12 @@ func TestSend(t *testing.T) {
 		to(got)["busy"] != "uid-busy" || to(got)["idle"] != "uid-idle" {
 		t.Fatalf("to the room %+v %v", got, out.Sessions)
 	}
-	out, got = send(chat.SendRequest{Chat: "dev", Text: "new", Pool: "review"})
-	if got.Pool != "review" || got.PoolGeneration != 4 || got.Prompt != "start: me plan coder dev false new" || len(got.To) != 0 ||
+	out, err := w.rooms.Start(t.Context(), w.me, "dev", "review", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = w.queue.sent[len(w.queue.sent)-1]
+	if got.Message.Text != "new" || got.Message.From.Session != "me" || got.Pool != "review" || got.PoolGeneration != 4 || got.Prompt != "start: me plan coder dev false new" || len(got.To) != 0 ||
 		!slices.Equal(out.Sessions, []string{"session-new"}) {
 		t.Fatalf("to a pool %+v %v", got, out.Sessions)
 	}
@@ -235,10 +231,9 @@ func TestSendRefusals(t *testing.T) {
 	w := newWorld(t)
 	session := func(name string) chat.SendRequest { return chat.SendRequest{Chat: "dev", Text: "x", Session: name} }
 	in := func(room string) chat.SendRequest { return chat.SendRequest{Chat: room, Text: "x", Room: true} }
-	pool := func(room, name string) chat.SendRequest { return chat.SendRequest{Chat: room, Text: "x", Pool: name} }
 	const (
 		gone = "no such session in this chat, it may have ended"
-		one  = "give exactly one of session, pool and room"
+		one  = "give exactly one of session and room"
 	)
 	for name, c := range map[string]struct {
 		req        chat.SendRequest
@@ -250,8 +245,6 @@ func TestSendRefusals(t *testing.T) {
 		"ended session":        {session("ended"), "not_found", gone},
 		"stopped session":      {session("stopped"), "not_found", gone},
 		"unknown session":      {session("nobody"), "not_found", gone},
-		"foreign pool":         {pool("dev", "closed"), "not_found", "no such pool in this chat"},
-		"pool without switch":  {pool("broken", "review"), "new_sessions_not_allowed", "your session may not start sessions in this chat"},
 		"room without switch":  {in("ops"), "room_messages_not_allowed", "your session may not message the whole chat"},
 		"room of others":       {in("other"), "not_found", "no such chat"},
 		"room deleted":         {in("gone"), "not_found", "no such chat"},
@@ -268,6 +261,10 @@ func TestSendRefusals(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Code != c.code || c.text != "" && refused.Text != c.text {
 			t.Errorf("%s: %v, want %s %q", name, err, c.code, c.text)
 		}
+	}
+	var refused chat.Error
+	if _, err := w.rooms.Start(t.Context(), w.me, "dev", "closed", "x"); !errors.As(err, &refused) || refused.Code != "not_found" {
+		t.Errorf("a pool of another room: %v", err)
 	}
 	if len(w.queue.sent) != 0 {
 		t.Fatalf("stored %+v", w.queue.sent)

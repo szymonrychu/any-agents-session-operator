@@ -34,6 +34,7 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 | `DELETE /v1/history/{uid}/{run}` | 204, erases one run; admin token only; 409 while its Session exists. |
 | `GET /v1/triggers` | The [trigger log](#triggers), newest first. |
 | `GET /v1/triggers/{id}` | One entry with the whole event. |
+| `GET /v1/pools?namespace=&after=` | The `SessionPool`s: `{"pools": [{"namespace", "name", "agent", "description", "chats"}]}`, ordered by `<namespace>/<name>`; admin token only. |
 | `GET /v1/chats?namespace=&after=` | The rooms (`AgentsChat`), see [Chats](#chats); admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages` | The messages of a room, newest first; admin token only. |
 | `GET /v1/chats/{ns}/{chat}/messages/{id}` | One message; admin token only. |

@@ -31,7 +31,6 @@ type chatSendInput struct {
 	Chat    string `json:"chat" jsonschema:"the room"`
 	Text    string `json:"text" jsonschema:"the message"`
 	Session string `json:"session,omitempty" jsonschema:"to this session of the room"`
-	Pool    string `json:"pool,omitempty" jsonschema:"to a new session of this pool of the room"`
 	Room    bool   `json:"room,omitempty" jsonschema:"to every running session of the room"`
 }
 
@@ -43,11 +42,10 @@ type chatHistoryInput struct {
 
 func (r *Runtime) addChatTools(server *mcp.Server, meta mcp.Meta) {
 	mcp.AddTool(server, &mcp.Tool{Name: "chat_members", Meta: meta,
-		Description: "Who is in your rooms and what for: the sessions, and the pools where a new session " +
-			"can be started."}, chatTool[chatMembersInput](r, "members"))
+		Description: "Who is in your rooms and what for: the sessions that work, idle or start."}, chatTool[chatMembersInput](r, "members"))
 	mcp.AddTool(server, &mcp.Tool{Name: "chat_send", Meta: meta,
-		Description: "Send a message in a room: to one session, to a pool, which starts a new session, or " +
-			"to the whole room. Give exactly one of session, pool and room. It does not wait: an answer " +
+		Description: "Send a message in a room: to one session or to the whole room. Give exactly one of " +
+			"session and room. It does not wait: an answer " +
 			"arrives as a new message, so end your turn instead of polling. Your normal reply reaches " +
 			"nobody in the room."}, chatTool[chatSendInput](r, "send"))
 	mcp.AddTool(server, &mcp.Tool{Name: "chat_history", Meta: meta,

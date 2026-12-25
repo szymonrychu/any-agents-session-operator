@@ -90,7 +90,7 @@ func toolsOf(t *testing.T, g *rig) []*mcp.Tool {
 
 func TestChatTools(t *testing.T) {
 	const (
-		members = `{"chats":[{"name":"feature-x","sessions":[],"pools":[]}]}`
+		members = `{"chats":[{"name":"feature-x","sessions":[]}]}`
 		sent    = `{"id":"m-1","sessions":["reviewer-1"]}`
 		history = `{"messages":[],"next":"c"}`
 		ended   = "no such session in this chat, it may have ended"
@@ -106,7 +106,7 @@ func TestChatTools(t *testing.T) {
 	g := newRig(t, scripted(t,
 		turnOf("^go",
 			call("chat_members", map[string]any{}),
-			call("chat_send", map[string]any{"chat": "feature-x", "text": "look at it", "pool": "reviewers"}),
+			call("chat_send", map[string]any{"chat": "feature-x", "text": "look at it", "session": "reviewer-1"}),
 			call("chat_history", map[string]any{"chat": "feature-x", "limit": 5, "after": "c"})),
 		turnOf("^gone", call("chat_members", map[string]any{"chat": "feature-x"}))),
 		withChat(port.URL))
@@ -128,7 +128,7 @@ func TestChatTools(t *testing.T) {
 
 	want := []struct{ path, body string }{
 		{"/v1/chat/members", `{}`},
-		{"/v1/chat/send", `{"chat":"feature-x","pool":"reviewers","text":"look at it"}`},
+		{"/v1/chat/send", `{"chat":"feature-x","session":"reviewer-1","text":"look at it"}`},
 		{"/v1/chat/history", `{"after":"c","chat":"feature-x","limit":5}`},
 	}
 	got := port.requests()

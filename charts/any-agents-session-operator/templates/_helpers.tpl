@@ -276,6 +276,15 @@ spec:
             {{- with $v.mcpServer.publicURL }}
             - {{ printf "--mcp-public-url=%s" . | quote }}
             {{- end }}
+            {{- if $v.mcpServer.enableSlashCommands }}
+            - --mcp-enable-slash-commands
+            {{- end }}
+            {{- if $v.mcpServer.enableAtCommands }}
+            - --mcp-enable-at-commands
+            {{- end }}
+            {{- if $v.mcpServer.enableExclCommands }}
+            - --mcp-enable-excl-commands
+            {{- end }}
             {{- end }}
             {{- else if $gateway }}
             - --listen=:{{ $c.port }}

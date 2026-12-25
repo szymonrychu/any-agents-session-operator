@@ -64,9 +64,34 @@ type fakeQueue struct {
 	runs     []queue.Run // newest first
 	triggers []queue.TriggerEntry
 	chat     []queue.ChatMessage // newest first
-	fail     error               // of Enqueue
+	living   []queue.Living
+	sent     []queue.ChatSend
+	fail     error // of Enqueue
 	usage    metrics.Usage
 	days     []queue.TokenDay
+}
+
+func (q *fakeQueue) Living(context.Context, string) ([]queue.Living, error) { return q.living, nil }
+
+func (q *fakeQueue) SendChat(_ context.Context, s queue.ChatSend) ([]queue.SessionRef, error) {
+	q.sent = append(q.sent, s)
+	return []queue.SessionRef{{Namespace: s.Message.Namespace, Name: "session-new"}}, nil
+}
+
+// Session knows team/s only.
+func (q *fakeQueue) Session(_ context.Context, ref queue.SessionRef) (queue.Session, error) {
+	if ref.Name != "s" {
+		return queue.Session{}, queue.ErrNotFound
+	}
+	return queue.Session{Ref: ref, Pool: "p"}, nil
+}
+
+func (q *fakeQueue) AddMessage(_ context.Context, to queue.SessionRef, id, text string, lane queue.Lane, _ queue.Trigger,
+	_ queue.Log,
+) (queue.Stored, error) {
+	m := queue.Message{ID: uuid.New(), DedupID: id, Lane: lane, State: queue.MessagePending}
+	q.messages = append(q.messages, m)
+	return queue.Stored{Message: m, Session: to}, nil
 }
 
 func (q *fakeQueue) Usage(context.Context) (metrics.Usage, error) { return q.usage, nil }
@@ -95,9 +120,6 @@ func (q *fakeQueue) GetChat(_ context.Context, _, _ string, id uuid.UUID) (queue
 	return q.chat[n], nil
 }
 
-func (q *fakeQueue) Session(context.Context, queue.SessionRef) (queue.Session, error) {
-	return queue.Session{}, queue.ErrNotFound
-}
 func (q *fakeQueue) End(context.Context, queue.SessionRef, string, string) error { return nil }
 func (q *fakeQueue) ListTriggers(context.Context, queue.TriggerFilter) ([]queue.TriggerEntry, error) {
 	return q.triggers, nil
@@ -299,7 +321,7 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 	t.Cleanup(plain.Close)
 	auth, err := mcpauth.New(t.Context(), mcpauth.Config{TokenFile: filepath.Join(dir, "mcp")})
 	check(t, err)
-	e.server = newServer(a)
+	e.server = newServer(a, Commands{})
 	served := httptest.NewServer(auth.Handler(e.server.handler()))
 	t.Cleanup(served.Close)
 	e.http, e.mcp = plain.URL, served.URL+"/mcp"
@@ -411,8 +433,12 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 			map[string]any{"namespace": "team", "chat": "room", "id": chatID}, nil},
 		{"usage_list", "GET", "/v1/usage", "", map[string]any{}, nil},
 		{"usage_token_list", "GET", "/v1/usage/tokens", "", map[string]any{}, nil},
-		{"message_send", "POST", "/v1/messages", `{"id":"m1","namespace":"team","pool":"p","text":"go"}`,
-			map[string]any{"id": "m1", "namespace": "team", "pool": "p", "text": "go"},
+		{"pool_list", "GET", "/v1/pools", "", map[string]any{}, nil},
+		{"message_send", "POST", "/v1/messages", `{"id":"m1","namespace":"team","session":"s","text":"go"}`,
+			map[string]any{"id": "m1", "namespace": "team", "session": "s", "text": "go"},
+			func(e *env) bool { return len(e.queue.messages) == 3 && e.queue.messages[2].DedupID == "m1" }},
+		{"session_start", "POST", "/v1/messages", `{"id":"m1","namespace":"team","pool":"p","text":"go"}`,
+			map[string]any{"namespace": "team", "pool": "p", "text": "go"},
 			func(e *env) bool { return len(e.queue.items) == 4 && e.queue.items[3].Prompt == "go" }},
 		{"queue_move", "PATCH", "/v1/queue/" + secondID.String(), `{"first":true}`, map[string]any{"item": secondID, "first": true},
 			func(e *env) bool { return e.queue.items[0].ID == secondID }},
@@ -448,7 +474,7 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 			changing = append(changing, c.tool)
 		}
 	}
-	want := []string{"message_send", "queue_move", "queue_remove", "session_interrupt", "session_stop", "session_delete", "history_delete"}
+	want := []string{"message_send", "session_start", "queue_move", "queue_remove", "session_interrupt", "session_stop", "session_delete", "history_delete"}
 	if !slices.Equal(changing, want) {
 		t.Errorf("changing tools: %v", changing)
 	}
@@ -468,7 +494,12 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 				}
 				switch c.tool {
 				case "message_send":
-					if got["state"] != "queued" || got["id"] != "m1" {
+					if got["state"] != "pending" || got["session"] != "s" {
+						t.Errorf("%v", got)
+					}
+				case "session_start":
+					// It waits for a slot, and is named all the same.
+					if got["state"] != "queued" || got["id"] == "" || got["session"] != fmt.Sprint("session-", got["item"]) {
 						t.Errorf("%v", got)
 					}
 				case "queue_move":
@@ -524,6 +555,112 @@ func TestWarmSessionsAreListed(t *testing.T) {
 	got := e.object("queue_list", map[string]any{"namespace": "team", "pool": "p"})
 	if counts := got["counts"].(map[string]any); len(got["items"].([]any)) != 3 || counts["warm"] != 1.0 || counts["running"] != 1.0 {
 		t.Errorf("queue_list: %v", got)
+	}
+}
+
+func TestCommandsAreRefused(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		enabled    Commands
+		code       string // of a refusal
+	}{
+		{name: "slash", text: "/compact", code: "slash_commands_not_allowed"},
+		{name: "at", text: "read @notes.md", code: "at_commands_not_allowed"},
+		{name: "excl", text: "!env", code: "excl_commands_not_allowed"},
+		{name: "slash on", text: "/compact", enabled: Commands{Slash: true}},
+		{name: "at on", text: "read @notes.md", enabled: Commands{At: true}},
+		{name: "excl on", text: "!env", enabled: Commands{Excl: true}},
+		{name: "slash with the others on", text: "/compact", enabled: Commands{At: true, Excl: true},
+			code: "slash_commands_not_allowed"},
+		{name: "at with the others on", text: "read @notes.md", enabled: Commands{Slash: true, Excl: true},
+			code: "at_commands_not_allowed"},
+		{name: "excl with the others on", text: "!env", enabled: Commands{Slash: true, At: true},
+			code: "excl_commands_not_allowed"},
+		{name: "ordinary", text: "go on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, interceptor.Funcs{})
+			e.server.commands = c.enabled
+			for tool, args := range map[string]map[string]any{
+				"message_send":  {"id": "m1", "namespace": "team", "session": "s", "text": c.text},
+				"session_start": {"namespace": "team", "pool": "p", "text": c.text},
+			} {
+				stored := len(e.queue.items) + len(e.queue.messages)
+				if c.code == "" {
+					e.object(tool, args)
+					if len(e.queue.items)+len(e.queue.messages) != stored+1 {
+						t.Errorf("%s: not stored", tool)
+					}
+					continue
+				}
+				got := decoded(t, e.fails(tool, args, c.code)[0])
+				if got["field"] != "text" || len(got) != 2 || len(e.queue.items)+len(e.queue.messages) != stored {
+					t.Errorf("%s: %v", tool, got)
+				}
+			}
+		})
+	}
+}
+
+// headers is what the MCP gateway adds for a server with sessionHeaders.
+type headers map[string]string
+
+func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	for k, v := range h {
+		r.Header.Set(k, v)
+	}
+	return bearer{}.RoundTrip(r)
+}
+
+func TestSessionStartWithReplyChat(t *testing.T) {
+	sender := object("team", "planner")
+	sender.Spec.ChatRefs = []v1alpha1.ChatRef{{Name: "room"}}
+	pool := &v1alpha1.SessionPool{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "helpers"},
+		Spec:       v1alpha1.SessionPoolSpec{AgentRef: "agent", ChatRefs: []v1alpha1.ChatRef{{Name: "room"}}},
+	}
+	args := map[string]any{"namespace": "team", "pool": "helpers", "text": "review it", "replyChat": "room"}
+	call := func(t *testing.T, e *env, uid string) *mcp.CallToolResult {
+		t.Helper()
+		h := headers{}
+		if uid != "" {
+			h = headers{"X-Aaso-Namespace": "team", "X-Aaso-Session": "planner", "X-Aaso-Session-Uid": uid}
+		}
+		c, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(),
+			&mcp.StreamableClientTransport{Endpoint: e.mcp, HTTPClient: &http.Client{Transport: h}, DisableStandaloneSSE: true}, nil)
+		check(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		res, err := c.CallTool(t.Context(), &mcp.CallToolParams{Name: "session_start", Arguments: args})
+		check(t, err)
+		return res
+	}
+	text := func(res *mcp.CallToolResult) string { return res.Content[0].(*mcp.TextContent).Text }
+
+	e := newEnv(t, interceptor.Funcs{}, sender, pool)
+	res := call(t, e, "uid-planner")
+	if res.IsError || len(e.queue.sent) != 1 || decoded(t, text(res))["session"] != "session-new" {
+		t.Fatalf("%s, %+v", text(res), e.queue.sent)
+	}
+	got := e.queue.sent[0]
+	if got.Pool != "helpers" || got.Message.Chat != "room" || got.Message.Text != "review it" ||
+		got.Message.From.Session != "planner" || got.Message.From.SessionUID != "uid-planner" ||
+		!strings.HasPrefix(got.Prompt, "Message from the agent planner (agent) in the chat room:\nreview it\n") ||
+		!strings.Contains(got.Prompt, `call chat_send with chat "room" and session "planner"`) {
+		t.Errorf("stored %+v", got)
+	}
+
+	stopped := sender.DeepCopy()
+	stopped.Spec.Stop = true
+	for name, c := range map[string]struct {
+		sender *v1alpha1.Session
+		uid    string
+	}{"no headers": {sender, ""}, "wrong uid": {sender, "uid-before"}, "stopped sender": {stopped, "uid-planner"}} {
+		e := newEnv(t, interceptor.Funcs{}, c.sender.DeepCopy(), pool.DeepCopy())
+		res := call(t, e, c.uid)
+		if !res.IsError || decoded(t, text(res))["error"] != "no_sender" || len(e.queue.sent) != 0 {
+			t.Errorf("%s: %s", name, text(res))
+		}
 	}
 }
 
@@ -727,8 +864,8 @@ func TestErrorsQuoteNothing(t *testing.T) {
 	}), nil)))
 	t.Cleanup(func() { slog.SetDefault(before) })
 
-	send := map[string]any{"id": "id-of-the-message", "namespace": "team", "pool": "p", "text": message}
-	for tool, args := range map[string]map[string]any{"message_send": send, "session_stop": {"namespace": "team", "name": "s"}} {
+	start := map[string]any{"namespace": "team", "pool": "p", "text": message}
+	for tool, args := range map[string]map[string]any{"session_start": start, "session_stop": {"namespace": "team", "name": "s"}} {
 		answer := strings.Join(e.fails(tool, args, "internal"), "")
 		if strings.Contains(answer, prompt) || strings.Contains(answer, message) {
 			t.Errorf("%s: the answer quotes: %s", tool, answer)
@@ -743,7 +880,7 @@ func TestErrorsQuoteNothing(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`login=token subject="" client="" tool=message_send target=team/p result=*errors.errorString`,
+		`login=token subject="" client="" tool=session_start target=team/p result=*errors.errorString`,
 		`login=token subject="" client="" tool=session_stop target=team/s result=Forbidden`,
 	} {
 		if !strings.Contains(logged, want) {
