@@ -64,6 +64,8 @@ type RunState struct {
 	OpenSince time.Time // zero unless a turn runs
 	ExitCode  *int
 	Windows   map[string]Window // the windows the run reported, by name
+	Context   *Context          `json:"context,omitempty"`
+	Agents    map[string]*Track `json:"agents,omitempty"`
 }
 
 // Sample adds Value to one series. A histogram is kept as the series name_bucket (the last label
@@ -111,6 +113,9 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		s.ExitCode, s.OpenSince = e.ExitCode, time.Time{}
 	case events.AgentUsage:
 		out = tokens(run, models, e)
+		s.used(models, e)
+	case events.SubagentStarted:
+		s.started(e)
 	case events.UsageReported:
 		out = s.usage(run, e)
 	case events.SessionNudged:
@@ -167,14 +172,19 @@ func (s *RunState) turn(run Run, e events.Event) []Sample {
 // modelName limits what may become a label; how many per agent is up to the store.
 var modelName = regexp.MustCompile(`^claude-[a-z0-9.-]{1,60}$`)
 
+// model is the name as a label and a context entry take it.
+func model(name string, models []string) string {
+	if !modelName.MatchString(name) && !slices.Contains(models, name) {
+		return Other
+	}
+	return name
+}
+
 func tokens(run Run, models []string, e events.Event) []Sample {
 	if e.Usage == nil {
 		return nil
 	}
-	model := e.Model
-	if !modelName.MatchString(model) && !slices.Contains(models, model) {
-		model = Other
-	}
+	model := model(e.Model, models)
 	var out []Sample
 	for _, t := range []struct {
 		kind string

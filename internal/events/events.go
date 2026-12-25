@@ -141,4 +141,5 @@ type Event struct {
 	Windows         map[string]UsageWindow `json:"windows,omitempty"`   // usage.reported, by name
 	CostUSD         float64                `json:"cost_usd,omitempty"`  // usage.reported: what was added
 	ContextTokens   int                    `json:"context_tokens,omitempty"`
+	ContextWindow   int                    `json:"context_window,omitempty"` // agent.usage: of the model
 }
