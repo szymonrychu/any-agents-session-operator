@@ -186,10 +186,12 @@ type Item struct {
 }
 
 // Limits caps claimed items. A pool missing from Pools uses Default; zero stops
-// the pool. Items without a pool are not capped.
+// the pool. Items without a pool are not capped. No new item of a pool in Held
+// is claimed; its resumes are.
 type Limits struct {
 	Pools   map[PoolRef]int
 	Default int
+	Held    map[PoolRef]bool
 }
 
 type Message struct {
