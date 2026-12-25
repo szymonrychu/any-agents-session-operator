@@ -56,7 +56,7 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	about := []any{"namespace", hook.Namespace, "webhook", hook.Name}
-	rules, err := h.check(ctx, hook)
+	rules, generation, err := h.check(ctx, hook)
 	var secret string
 	if err == nil && hook.Spec.Auth != nil {
 		secret, err = h.secret(ctx, hook)
@@ -113,7 +113,7 @@ func (h *Hooks) receive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	trigger, err := h.take(ctx, hook, rules, headers(r.Header, hook.Spec.Auth), body, raw)
+	trigger, err := h.take(ctx, hook, rules, generation, headers(r.Header, hook.Spec.Auth), body, raw)
 	if err != nil {
 		// The database's message may quote the event; its code does not.
 		var refused *pgconn.PgError
@@ -158,7 +158,7 @@ func (m *metered) Read(p []byte) (int, error) {
 
 // take filters the event, makes its prompts and stores it. It returns the id of the log entry,
 // empty when none is kept.
-func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, header map[string]string, body any, raw []byte) (string, error) {
+func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, generation int64, header map[string]string, body any, raw []byte) (string, error) {
 	id := uuid.New()
 	trigger := queue.Trigger{Kind: "webhook", Name: hook.Name, ID: id.String(), At: h.now()}
 	entry := queue.Log{ID: id, Hours: ptr.Deref(hook.Spec.HistoryHours, defaultHours), Headers: header, Body: raw}
@@ -178,7 +178,7 @@ func (h *Hooks) take(ctx context.Context, hook *v1alpha1.Webhook, rules *Rules, 
 	}
 	start, followup, startErr, followupErr := rules.Prompts(body, header)
 	event := queue.Event{
-		Pool: pool, Trigger: trigger, Log: entry,
+		Pool: pool, PoolGeneration: generation, Trigger: trigger, Log: entry,
 		Prompt: start, PromptReason: prompt.Unfit(start, startErr),
 		Followup: followup, FollowupReason: prompt.Unfit(followup, followupErr),
 	}

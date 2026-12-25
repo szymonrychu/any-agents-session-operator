@@ -87,7 +87,7 @@ func newWorld(t *testing.T) *world {
 	room("far", "dev", v1alpha1.AgentsChatSpec{})
 	pool := func(name, description string, rooms ...string) {
 		objects = append(objects, &v1alpha1.SessionPool{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name, Generation: 4},
 			Spec:       v1alpha1.SessionPoolSpec{AgentRef: "agent-" + v1alpha1.ObjectName(name), ChatRefs: refs(rooms...), Description: description},
 		})
 	}
@@ -220,7 +220,7 @@ func TestSend(t *testing.T) {
 		t.Fatalf("to the room %+v %v", got, out.Sessions)
 	}
 	out, got = send(chat.SendRequest{Chat: "dev", Text: "new", Pool: "review"})
-	if got.Pool != "review" || got.Prompt != "start: me plan coder dev false new" || len(got.To) != 0 ||
+	if got.Pool != "review" || got.PoolGeneration != 4 || got.Prompt != "start: me plan coder dev false new" || len(got.To) != 0 ||
 		!slices.Equal(out.Sessions, []string{"session-new"}) {
 		t.Fatalf("to a pool %+v %v", got, out.Sessions)
 	}
