@@ -375,7 +375,7 @@ if wants gvisor; then
   gv=1
 fi
 if wants functions; then
-  phase default 600 'message tool mcp resume stop self webhook chat' cases
+  phase default 600 'message tool mcp resume stop self webhook chat lock' cases
   phase session-pod 900 'security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret history-agent-proxy history-agent-direct history-outside history-no-egress' \
     cases security wrapper-port containers logs closing endpoint-x-api-key endpoint-bearer hostile auth-missing-secret \
     history-agent-proxy history-agent-direct history-outside history-no-egress
@@ -386,7 +386,7 @@ if wants load; then
   phase load 1500 'history-load tr-idle-race tr-memory history-expiry tr-bad-image' load_cases
 fi
 if wants gvisor; then
-  phase gvisor-default 600 'message tool mcp resume stop self webhook chat' gvisor_cases
+  phase gvisor-default 600 'message tool mcp resume stop self webhook chat lock' gvisor_cases
   phase gvisor-cases 900 'gv-inside gv-net gv-stop gv-memory gv-image' cases gv-inside gv-net gv-stop gv-memory gv-image
 fi
 if wants go; then

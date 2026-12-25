@@ -2,7 +2,7 @@
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
 # model is asked. Parameters by environment, see below and lib.sh. KEEP=1 keeps the objects.
 #
-#   test/cluster/run.sh             # message tool mcp resume stop self, and webhook and chat if there are
+#   test/cluster/run.sh             # message tool mcp resume stop self, and webhook, chat and lock if there are
 #   test/cluster/run.sh case...     # those only, of the above and of
 #     security wrapper-port containers logs closing                       (case-pod.sh)
 #     endpoint-x-api-key endpoint-bearer hostile auth-missing-secret      (case-login.sh)
@@ -33,9 +33,11 @@
 # tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
-# The chat case is left out when the release has no chat port.
+# The chat case is left out when the release has no chat port. It needs NAMESPACE among the release's
+# namespaces: with networkPolicy.enabled the chart admits their session pods to that port.
 # The webhook case is left out when the release has no webhook. Its events come from the pod
 # aaso-test-mcp: a release with networkPolicy.enabled must admit it in webhookIngressFrom.
+# The lock case is left out when the release has no chat port or no ValidatingWebhookConfiguration.
 set -euo pipefail
 
 MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
@@ -44,6 +46,7 @@ named=$#
 cases=(message tool mcp resume stop self)
 ((named == 0)) || cases=("$@")
 pool=aaso-test # a case with an Agent of its own changes it
+set_up=''       # the cases whose setup_<case> runs in setup
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 . "$here/lib.sh"
@@ -66,6 +69,26 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
+
+# A default case that needs something of the release: without it, left out with a line, or a
+# failure when it was asked for by name. Its case-<name>.sh may have setup_ and cleanup_<name>.
+optional() { # case, value and what is missing when it is empty, ...
+  local c=$1
+  shift
+  while (($#)); do
+    if [[ -z $1 ]]; then
+      ((named)) || { echo "skip $c: $2"; return 0; }
+      ! wants "$c" || { echo "$c: $2" >&2; return 1; }
+      return 0
+    fi
+    shift 2
+  done
+  if ((named == 0)); then
+    cases+=("$c")
+    loaded "$c"
+  fi
+  ! wants "$c" || set_up+=" $c"
+}
 
 setup_failed() {
   local c
@@ -101,8 +124,9 @@ setup() {
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
     WRAPPER_IMAGE=${operator/session-operator:/session-wrapper:}
   fi
+  # By name: other Services of the API's pods carry its labels too.
   api_service=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" \
-    -o jsonpath='{.items[0].metadata.name}') || return
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -- '-api$') || return
   chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
     -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
   if ((named == 0)); then
@@ -116,6 +140,9 @@ setup() {
   if wants chat; then
     [[ -n $chat ]] || { echo 'the release has no chat port' >&2; return 1; }
   fi
+  local admission no_admission="the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
+  admission=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
+  optional lock "$admission" "$no_admission" "$chat" 'it needs a room, and the release has no chat port' || return
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
@@ -207,6 +234,8 @@ spec:
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
+  local c
+  for c in $set_up; do "setup_$c" || return; done
   if wants webhook; then
     apply <<YAML || return
 apiVersion: v1
@@ -349,10 +378,10 @@ case_stop() {
   check 'the history lacks the answer' history_holds "handover $run: aaso-test says stop"
 }
 
-# The groups of the named cases, with mock and test in one file; the others are the session pod's only.
-for group in webhook self pod login history data triggers load gvisor chat ha ha-up ha-fail; do # one case-<group>.sh each
+# The files with mock and test side; the others are the session pod's only.
+for file in "$here"/case-*.sh; do
   # shellcheck source=/dev/null
-  . "$here/case-$group.sh"
+  ! grep -q 'transcript:-' "$file" || . "$file"
 done
 
 run_case() {

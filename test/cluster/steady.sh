@@ -146,19 +146,18 @@ GVISOR=${GVISOR:-}
 here=$(cd "$(dirname "$0")" && pwd)
 name=aaso-steady-$(date +%s)
 
-k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
-apply() { k apply -f - >&2; }
+# shellcheck source=/dev/null
+. "$here/lib.sh" # k, apply, end_pools
 service() { # component
   kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$1" \
-    -o jsonpath='{range .items[*]}http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local:{.spec.ports[0].port}{end}'
+    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.namespace} {.spec.ports[0].port}{"\n"}{end}' |
+    awk -v end="-$1\$" '$1 ~ end { printf "http://%s.%s.svc.cluster.local:%s", $1, $2, $3 }' # by name: others carry the label too
 }
 
 cleanup() {
-  local sessions failed=0
-  k delete webhook,sessionpool,pod -l aaso-test=steady --ignore-not-found --timeout=90s || failed=1
-  sessions=$(k get session -o jsonpath='{range .items[?(@.spec.poolRef=="aaso-steady")]}session/{.metadata.name} {end}') || failed=1
-  # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
+  local failed=0
+  k delete webhook,pod -l aaso-test=steady --ignore-not-found --timeout=90s || failed=1
+  end_pools aaso-steady || failed=1
   k delete agent,agentauth,configmap,secret -l aaso-test=steady --ignore-not-found --timeout=90s || failed=1
   return "$failed"
 }

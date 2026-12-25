@@ -105,7 +105,7 @@ func TestAnAgentFollowsItsAuth(t *testing.T) {
 	}
 	agent, pool, auth := &v1alpha1.Agent{}, &v1alpha1.SessionPool{}, &v1alpha1.AgentAuth{}
 	accepted("f", agent, &agent.Status.Conditions, metav1.ConditionFalse, "authRef: ")
-	accepted("p", pool, &pool.Status.Conditions, metav1.ConditionFalse, "authRef: ")
+	accepted("p", pool, &pool.Status.Conditions, metav1.ConditionFalse, `AgentAuth "later" of Agent "f" is missing`)
 
 	secret := v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "token"}}
 	w.create(&v1alpha1.AgentAuth{ObjectMeta: w.meta("later"), Spec: v1alpha1.AgentAuthSpec{Subscription: &secret}})

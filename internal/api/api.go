@@ -50,7 +50,9 @@ type Wrapper interface {
 // Server serves the API. Zero durations take the defaults.
 type Server struct {
 	// Client reads Sessions and SessionPools, usually from a cache.
-	Client         client.Client
+	Client client.Client
+	// Reader reads from the API server, for the admission webhook.
+	Reader         client.Reader
 	Queue          queue.Queue
 	Archive        archive.Archive
 	Wrapper        Wrapper

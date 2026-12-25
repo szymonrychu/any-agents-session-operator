@@ -143,8 +143,9 @@ and writes who sent a message. The agent cannot choose it.
 | Whole room, nobody else is running | no error, the list of receivers is empty |
 | The receiver ends at that moment | received, or `not_found` and nothing is stored |
 | The pool is full | the new session waits in the queue; the answer names it |
-| `chatRefs` names a room that does not exist | the Session does not start and says so |
-| Room deleted | the tools answer `not_found`; its log stays until it expires |
+| `chatRefs` of a new `Session` names a room that does not exist | it is [refused](references.md) |
+| `chatRefs` of a pool names a room that does not exist | no Session starts there; messages wait until the room is made |
+| Deleting a room | [refused](references.md#what-is-locked) while a living Session names it; its log stays until it expires |
 | `chatRefs` of a pool changed | applies to new sessions |
 
 Other refusals, which store nothing:
@@ -208,9 +209,9 @@ slot.
   can still send while it answers the stop message. If it was stopped, an answer to it gets
   `not_found`.
 - The texts are stored and sent unmasked, as written, known token shapes too.
-- A Session whose room is missing, or whose operator has the chat off, is a
-  [failed start](api.md#when-a-run-fails) with that message and is tried 8 times. This also hits
-  a Session that is continued after a crash when its room was deleted meanwhile.
+- A pool whose room is missing is `Accepted: False` and its messages [wait](references.md).
+- A Session whose operator has the chat off is a
+  [failed start](api.md#when-a-run-fails) with that message and is tried 8 times.
 - An Agent with a wrapper image of 0.9.0 and a room gets no tools and no error.
 - There is no notice when a receiver ends without an answer, people cannot write into a room, and
   rooms do not cross namespaces.
