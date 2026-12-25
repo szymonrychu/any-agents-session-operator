@@ -46,7 +46,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   mcpServerRefs:
     - name: sessions-data
       allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, pool_list]
@@ -58,7 +58,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   mcpServerRefs:
     - name: sessions-data
       allowedTools: [session_list, session_get, message_list, history_list, history_get, event_get, queue_list, queue_get, pool_list, message_send, session_start, queue_move]

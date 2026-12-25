@@ -30,7 +30,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   # Without allowedTools an Agent gets every tool, session_delete included.
   mcpServerRefs:
     - name: operator
@@ -43,7 +43,7 @@ metadata:
 spec:
   authRef: claude
   harness:
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.15.0
   # An idle reviewer holds a slot of the pool.
   idleTimeout: 5m
 ---
