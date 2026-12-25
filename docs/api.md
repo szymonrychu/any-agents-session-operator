@@ -217,7 +217,7 @@ A stream also ends when its API copy stops, as in an upgrade: resume it the same
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats. A client that stops reading is disconnected.
+heartbeats. A client that stops reading is disconnected: each write has 10 s to be taken.
 
 One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
