@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/szymonrychu/any-agents-session-operator/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
@@ -224,4 +225,47 @@ func TestWarmSessionsAreReplaced(t *testing.T) {
 	must(t, k8s.Delete(context.Background(), &v1alpha1.SessionPool{ObjectMeta: w.meta("p")}))
 	w.eventually("gone with the pool", func() bool { return w.gone(last) && len(w.volumes()) == 0 && w.claimed() == 0 })
 	w.clean()
+}
+
+func TestAPoolReplacesAWarmSessionEndedByHand(t *testing.T) {
+	w := newWorld(t)
+	w.pool("p", 1, warmed(1))
+	w.operate()
+	w.warm("p", 1)
+	for what, end := range map[string]func(*v1alpha1.Session) error{
+		"stopped": func(s *v1alpha1.Session) error {
+			return k8s.Patch(context.Background(), s, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"stop":true}}`)))
+		},
+		"deleted": func(s *v1alpha1.Session) error { return k8s.Delete(context.Background(), s) },
+	} {
+		old := w.warmOnes("p")[0]
+		must(t, end(&v1alpha1.Session{ObjectMeta: w.meta(old)}))
+		w.eventually("another after one was "+what, func() bool {
+			now := w.warmOnes("p")
+			return w.gone(old) && len(now) == 1 && now[0] != old
+		})
+	}
+	w.clean()
+}
+
+// Until an event takes it, nobody's text is the starting prompt of a warm Session.
+func TestAPromptWrittenIntoAWarmSession(t *testing.T) {
+	w := newWorld(t)
+	w.idle(0)
+	p := w.pool("p", 1, warmed(1))
+	// The write lands before the first look at the Session.
+	w.funcs = interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+		if s, ok := o.(*v1alpha1.Session); ok && s.Spec.Prompt == "" {
+			s.Spec.Prompt = "by hand"
+		}
+		return c.Create(ctx, o, opts...)
+	}}
+	w.operate()
+	w.warm("p", 1)
+	s := w.warmOnes("p")[0]
+	w.event(p, "event")
+	w.eventually("answered", func() bool { return len(w.done(s)) > 0 })
+	if done := w.done(s); done[0] != "event" {
+		t.Errorf("claude got %v", done)
+	}
 }
