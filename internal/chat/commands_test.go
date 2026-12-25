@@ -37,6 +37,7 @@ func TestAtWords(t *testing.T) {
 		"@\x01.. @secret\x01.txt":                             {"@..", "@secret.txt"},
 		" \u200b@/x":                                          {"@/x"},
 		"see \ufe0f@/a \u034f@/b \u3164@/c":                   {"@/a", "@/b", "@/c"},
+		"@\ufeffsecret.txt":                                   {"@secret.txt"},
 		"a\u0085@x.txt\u0085b":                                {"@x.txt"},
 		"\ufe0f@agent-reviewer":                               {"@agent-reviewer"},
 		"@agent-reviewer":                                     {"@agent-reviewer"},

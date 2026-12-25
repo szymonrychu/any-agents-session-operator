@@ -370,7 +370,7 @@ func TestSelfStartedTurnHasEvents(t *testing.T) {
 func TestBlockedSlashCommandsAreRefused(t *testing.T) {
 	g := newRig(t, "")
 	g.start("")
-	for i, text := range []string{"/exit", "  /QUIT now", "\n/Login", "/logout\n"} {
+	for i, text := range []string{"/exit", "  /QUIT now", "\n/Login", "/logout\n", "/\ufeffexit", "/exit\u0085x"} {
 		if code, out := g.message(fmt.Sprint(i), text); code != 422 {
 			t.Errorf("%q = %d %v", text, code, out)
 		}
