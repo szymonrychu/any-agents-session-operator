@@ -37,18 +37,62 @@ if [[ -n ${transcript:-} ]]; then
       ;;
   esac
 else
+  # The room of the chat case, and an Agent and a pool in it.
+  setup_chat() {
+    local api_address
+    api_address=$(op get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+    apply <<YAML || return
+apiVersion: any-agents.io/v1alpha1
+kind: AgentsChat
+metadata: {name: aaso-test, labels: {aaso-test: "true"}}
+spec:
+  startPrompt: "chat peer {{ .from.session }} {{ .text }}"
+  followupPrompt: "{{ .from.session }}: {{ .text }}"
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
+spec:
+  authRef: aaso-test
+  $gvisor
+  harness:
+    image: $WRAPPER_IMAGE
+    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+  idleTimeout: 60s
+  terminationGracePeriodSeconds: 30
+  envs:
+    - {name: AASO_TEST_CHAT, value: "$chat"}
+    - {name: AASO_TEST_API_ADDR, value: "$api_address"}
+  volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
+  volumeMounts:
+    - {name: aaso-test, mountPath: /aaso-test, readOnly: true}
+    - {name: aaso-test, mountPath: /usr/local/bin/claude, subPath: claude.sh, readOnly: true}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
+spec:
+  agentRef: aaso-test-chat
+  maxSessions: 3
+  chatRefs: [{name: aaso-test, allowNewSessions: true, allowRoomMessages: true}]
+YAML
+    k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
+    k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return
+  }
+
   case_chat() {
-    local lead one two chat api heard reply
+    local lead one two port api heard reply
+    setup_chat || fail 'the room of the chat was not set up'
     start 'chat alone'
     turn 1
     check 'a session without a room reaches the chat port' says 1 'alone: chat=000'
-    case_pool=aaso-test-chat token_secret=aaso-test-chat-token
+    pool=aaso-test-chat
     start 'chat lead'
     lead=$session
     turn 1
-    read -r _ one two chat api <<<"$(answer 1)"
+    read -r _ one two port api <<<"$(answer 1)"
     check "the pool did not start two other sessions: $one $two" test -n "$two" -a "$one" != "$two" -a "$one" != "$lead" -a "$two" != "$lead"
-    check "the chat port without a key: $chat" test "$chat" = chat=401
+    check "the chat port without a key: $port" test "$port" = chat=401
     check "the session reaches the API port: $api" test "$api" = api=000
     turn 5 240
     check 'the room message did not go to the two peers only' says 3 "room: $(printf '%s\n' "$one" "$two" | sort | paste -sd' ' -)"

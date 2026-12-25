@@ -1,6 +1,38 @@
 #!/usr/bin/env bash
 # Tests the operator of a cluster with Sessions in which claude.sh stands in for Claude Code: no
-# model is asked. Parameters by environment, see below. KEEP=1 keeps the objects.
+# model is asked. Parameters by environment, see below and lib.sh. KEEP=1 keeps the objects.
+#
+#   test/cluster/run.sh             # message tool mcp resume stop self shell, and webhook, chat, lock and
+#                                   # usage if there are
+#   test/cluster/run.sh case...     # those only, of the above and of
+#     security wrapper-port containers logs closing                       (case-pod.sh)
+#     endpoint-x-api-key endpoint-bearer hostile auth-missing-secret      (case-login.sh)
+#     history-agent-proxy history-agent-direct history-outside history-no-egress  (case-history.sh)
+#     data-read-static data-network data-rotate                           (case-data.sh)
+#     tr-payloads tr-background tr-idle-race tr-memory tr-bad-image       (case-triggers.sh)
+#     history-load history-expiry                                         (case-load.sh)
+#     self-name self-many                                                 (case-self.sh)
+#     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
+#     chat                                                               (case-chat.sh)
+#     warm                                                               (case-warm.sh)
+#     rolling rolling-upgrade kill outage evict                           (case-ha-fail.sh)
+#
+# The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from
+# NAMESPACE (history-*, data-network); mcpServer.enabled with a static token (data-*), with
+# mcpIngressFrom admitting MCP_CLIENT_LABEL (data-network) and two API copies (data-rotate, which
+# changes the release's token for a while and runs after the others).
+# tr-payloads and tr-memory: a webhook that admits their pods aaso-test-*-send (label aaso-test=true).
+# tr-idle-race: the clock of this machine agrees with the cluster's.
+# tr-bad-image: controller.extraArgs [--start-timeout=60s, --start-backoff=1s, --start-backoff-max=5s].
+# gv-*: apiIngressFrom as above (gv-net, gv-stop), and nodes that gVisor starts on (up.sh). gv-long
+# takes GV_LONG_ROUNDS (2) rounds, GV_LONG_EVERY (180) seconds apart.
+# history-load: apiIngressFrom as above, and nodes/proxy for the memory (also tr-memory).
+# history-expiry, on a throwaway cluster only, as it writes to the database and restarts the
+# controller, after the others: PSQL (a command that reads SQL, e.g. "kubectl -n db exec -i
+# deploy/postgres -- psql -U postgres"), S3_URL (the bucket as a pod of NAMESPACE reaches it, e.g.
+# http://s3.db.svc.cluster.local:7070/sessions), S3_USER (access:secret), S3_REGION, S3_PREFIX.
+# rolling to evict: see case-ha-fail.sh; on a throwaway cluster only, alone, one after another.
+# tr-payloads, tr-memory and history-load run python in PYTHON_IMAGE.
 # The objects named aaso-test* in NAMESPACE are replaced and deleted, so one run at a time; with an
 # operator image pinned by digest WRAPPER_IMAGE must be set. GVISOR=1 runs the Sessions in gVisor.
 # The chat case is left out when the release has no chat port. It needs NAMESPACE among the release's
@@ -11,53 +43,22 @@
 # The usage case is left out when the release has no ValidatingWebhookConfiguration.
 set -euo pipefail
 
-NAMESPACE=${NAMESPACE:-sessions} # where the Sessions run
-OPERATOR_NAMESPACE=${OPERATOR_NAMESPACE:-any-agents-session-operator}
-RELEASE=${RELEASE:-aaso}
-WRAPPER_IMAGE=${WRAPPER_IMAGE:-} # default: that of the running operator's version
 MCP_IMAGE=${MCP_IMAGE:-}         # needs perl; default: WRAPPER_IMAGE
-STORAGE_CLASS=${STORAGE_CLASS:-} # default: the cluster's
-PULL_SECRET=${PULL_SECRET:-}     # for the MCP server's pod; session pods get the operator's
-KEEP=${KEEP:-}
-GVISOR=${GVISOR:-}
 
+named=$#
 cases=(message tool mcp resume stop self shell)
+((named == 0)) || cases=("$@")
+pool=aaso-test # a case with an Agent of its own changes it
+set_up=''       # the cases whose setup_<case> runs in setup
 here=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=case-webhook.sh
-. "$here/case-webhook.sh"
-# shellcheck source=case-self.sh
-. "$here/case-self.sh"
-# shellcheck source=case-chat.sh
-. "$here/case-chat.sh"
-# shellcheck source=case-lock.sh
-. "$here/case-lock.sh"
-# shellcheck source=case-usage.sh
-. "$here/case-usage.sh"
-# shellcheck source=case-warm.sh
-. "$here/case-warm.sh"
-# shellcheck source=case-shell.sh
-. "$here/case-shell.sh"
+# shellcheck source=/dev/null
+. "$here/lib.sh"
 tmp=$(mktemp -d)
 run=$(date +%s)-$$ # message ids are taken once, so they differ between runs
 port_forward=
 
-k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
-auth() { printf 'Authorization: Bearer %s\n' "$(k get secret "${token_secret:-aaso-test-token}" -o jsonpath='{.data.token}' | base64 --decode)"; }
-api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
+wants() { [[ " ${cases[*]} " == *" $1 "* ]]; }
 
-cleanup() {
-  # The pools first, so that no new Session comes; a Session needs its Agent to go.
-  local failed=0 # every step is tried
-  end_pools aaso-test aaso-test-chat || failed=1
-  cleanup_lock || failed=1
-  cleanup_usage || failed=1
-  cleanup_warm || failed=1
-  k delete webhook/aaso-test secret/aaso-test-hook --ignore-not-found --timeout=60s || failed=1
-  k delete agent/aaso-test agent/aaso-test-chat agentschat/aaso-test agentauth/aaso-test agenthttpegress/aaso-test-api agentmcpserver/aaso-test-mcp \
-    pod/aaso-test-mcp service/aaso-test-mcp configmap/aaso-test-scripts secret/aaso-test-key \
-    --ignore-not-found --timeout=90s || failed=1
-  return "$failed"
-}
 finish() {
   local status=$?
   trap - EXIT INT TERM
@@ -72,6 +73,26 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
+# A default case that needs something of the release: without it, left out with a line, or a
+# failure when it was asked for by name. Its case-<name>.sh may have setup_ and cleanup_<name>.
+optional() { # case, value and what is missing when it is empty, ...
+  local c=$1
+  shift
+  while (($#)); do
+    if [[ -z $1 ]]; then
+      ((named)) || { echo "skip $c: $2"; return 0; }
+      ! wants "$c" || { echo "$c: $2" >&2; return 1; }
+      return 0
+    fi
+    shift 2
+  done
+  if ((named == 0)); then
+    cases+=("$c")
+    loaded "$c"
+  fi
+  ! wants "$c" || set_up+=" $c"
+}
+
 setup_failed() {
   local c
   for c in "${cases[@]}"; do echo "FAIL $c: setup: $1"; done
@@ -79,21 +100,28 @@ setup_failed() {
   exit 1
 }
 
-apply() { k apply -f - >&2; }
-
 setup() {
-  local operator api_service pull='[]' storage='' gvisor=''
-  local c case_files=() webhook chat api_address
+  local operator file case_files=() webhook
+  pull='[]' storage='' gvisor=''
   cleanup >&2 || return
   webhook=$(kubectl -n "$OPERATOR_NAMESPACE" get svc -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=webhook" \
     -o jsonpath='{range .items[*]}http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local:{.spec.ports[0].port}{end}') || return
-  if [[ -n $webhook ]]; then
-    cases+=(webhook)
-    # shellcheck disable=SC2034 # for case-webhook.sh
-    WEBHOOK=$webhook hook_secret=$(openssl rand -hex 32)
-  else
-    echo 'skip webhook: the release has no webhook'
+  if ((named == 0)); then
+    if [[ -n $webhook ]]; then
+      cases+=(webhook)
+      loaded webhook
+    else
+      echo 'skip webhook: the release has no webhook'
+    fi
   fi
+  # shellcheck disable=SC2034 # for case-webhook.sh and case-triggers.sh
+  WEBHOOK=$webhook
+  if wants webhook; then
+    [[ -n $webhook ]] || { echo 'the release has no webhook' >&2; return 1; }
+    # shellcheck disable=SC2034 # for case-webhook.sh
+    hook_secret=$(openssl rand -hex 32)
+  fi
+  for file in "$here"/case-*.sh "$here"/*.py; do case_files+=("--from-file=$file"); done
   if [[ -z $WRAPPER_IMAGE ]]; then
     operator=$(kubectl -n "$OPERATOR_NAMESPACE" get deploy -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=controller" \
       -o jsonpath='{.items[0].spec.template.spec.containers[0].image}') || return
@@ -104,27 +132,21 @@ setup() {
     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -- '-api$') || return
   chat=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "${api_service%-api}-chat" --ignore-not-found \
     -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
-  api_address=$(kubectl -n "$OPERATOR_NAMESPACE" get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
-  if [[ -n $chat ]]; then
-    cases+=(chat)
-  else
-    echo 'skip chat: the release has no chat port'
+  if ((named == 0)); then
+    if [[ -n $chat ]]; then
+      cases+=(chat)
+      loaded chat
+    else
+      echo 'skip chat: the release has no chat port'
+    fi
   fi
-  local lock
-  lock=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
-  if [[ -z $lock ]]; then
-    echo "skip lock: the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
-  elif [[ -z $chat ]]; then
-    echo 'skip lock: it needs a room, and the release has no chat port'
-  else
-    cases+=(lock)
+  if wants chat; then
+    [[ -n $chat ]] || { echo 'the release has no chat port' >&2; return 1; }
   fi
-  if [[ -z $lock ]]; then
-    echo "skip usage: the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
-  else
-    cases+=(usage)
-  fi
-  for c in "${cases[@]}"; do case_files+=("--from-file=$here/case-$c.sh"); done
+  local admission no_admission="the release has no ValidatingWebhookConfiguration $OPERATOR_NAMESPACE-${api_service%-api}"
+  admission=$(kubectl get validatingwebhookconfiguration "$OPERATOR_NAMESPACE-${api_service%-api}" --ignore-not-found -o name) || return
+  optional lock "$admission" "$no_admission" "$chat" 'it needs a room, and the release has no chat port' || return
+  optional usage "$admission" "$no_admission" || return
   [[ -z $PULL_SECRET ]] || pull="[{name: $PULL_SECRET}]"
   [[ -z $STORAGE_CLASS ]] || storage="storageClassName: $STORAGE_CLASS, "
   [[ -z $GVISOR ]] || gvisor='gVisor: {enabled: true}'
@@ -219,10 +241,9 @@ spec:
 YAML
   k wait --for=condition=Accepted agentmcpserver/aaso-test-mcp agent/aaso-test --timeout=60s >&2 || return
   k wait --for=condition=TokenReady sessionpool/aaso-test --timeout=90s >&2 || return
-  [[ -z $chat ]] || setup_chat || return
-  [[ " ${cases[*]} " != *' lock '* ]] || setup_lock || return
-  [[ " ${cases[*]} " != *' usage '* ]] || setup_usage || return
-  if [[ -n $webhook ]]; then
+  local c
+  for c in $set_up; do "setup_$c" || return; done
+  if wants webhook; then
     apply <<YAML || return
 apiVersion: v1
 kind: Secret
@@ -241,7 +262,11 @@ YAML
     k wait --for=condition=Accepted webhook/aaso-test --timeout=120s >&2 || return
   fi
 
-  kubectl -n "$OPERATOR_NAMESPACE" port-forward "svc/$api_service" :8080 >"$tmp/port-forward" 2>&1 &
+  # The last ready copy: history-load fills every stream place of the first (api_pod_ip).
+  local api_pod
+  api_pod=$(op get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" -o json |
+    jq -er '[.items[] | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | last | .metadata.name // empty') || return
+  kubectl -n "$OPERATOR_NAMESPACE" port-forward "pod/$api_pod" :8080 >"$tmp/port-forward" 2>&1 &
   port_forward=$!
   local port='' end=$((SECONDS + 30))
   until port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$tmp/port-forward") && [[ -n $port ]]; do
@@ -251,86 +276,59 @@ YAML
   API=http://127.0.0.1:$port/v1
 }
 
-# The room of the chat case, and an Agent and a pool in it. Reads the locals of setup.
-setup_chat() {
-  apply <<YAML || return
-apiVersion: any-agents.io/v1alpha1
-kind: AgentsChat
-metadata: {name: aaso-test, labels: {aaso-test: "true"}}
-spec:
-  startPrompt: "chat peer {{ .from.session }} {{ .text }}"
-  followupPrompt: "{{ .from.session }}: {{ .text }}"
----
-apiVersion: any-agents.io/v1alpha1
-kind: Agent
-metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
-spec:
-  authRef: aaso-test
-  $gvisor
-  harness:
-    image: $WRAPPER_IMAGE
-    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
-  idleTimeout: 60s
-  terminationGracePeriodSeconds: 30
-  envs:
-    - {name: AASO_TEST_CHAT, value: "$chat"}
-    - {name: AASO_TEST_API_ADDR, value: "$api_address"}
-  volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
-  volumeMounts:
-    - {name: aaso-test, mountPath: /aaso-test, readOnly: true}
-    - {name: aaso-test, mountPath: /usr/local/bin/claude, subPath: claude.sh, readOnly: true}
----
-apiVersion: any-agents.io/v1alpha1
-kind: SessionPool
-metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
-spec:
-  agentRef: aaso-test-chat
-  maxSessions: 3
-  chatRefs: [{name: aaso-test, allowNewSessions: true, allowRoomMessages: true}]
-YAML
-  k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
-  k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return
-}
-
 # --- what a case is made of; each runs in a subshell of its own, with case, session and n
 
-fail() {
-  echo "FAIL $case: $1" >"$tmp/$case"
-  exit 1
-}
-check() { # what is wrong otherwise, command...
-  "${@:2}" || fail "$1"
-  n=$((n + 1))
-}
-wait_for() { # seconds, what, command...
-  local end=$((SECONDS + $1))
-  until "${@:3}" 2>/dev/null; do
-    ((SECONDS < end)) || fail "no $2 within ${1}s"
-    sleep 1
-  done
-}
 message() { # id suffix, target field, target, text
   api_call /messages -d "$(jq -nc --arg id "$run-$case-$1" --arg ns "$NAMESPACE" --arg f "$2" --arg to "$3" --arg t "$4" \
     '{id: $id, namespace: $ns, text: $t} + {($f): $to}')"
 }
-claimed() { session=$(message 1 pool "${case_pool:-aaso-test}" "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
-start() { wait_for 90 'Session' claimed "$1"; } # prompt
-send() { message 2 session "$session" "$1" >/dev/null; }
 events() { api_call "/events?namespace=$NAMESPACE&session=$session&follow=false" | sed -n 's/^data: //p'; }
-has() { events | jq -es "any(.[]; $1)" >/dev/null; }
-turns() { events | jq -es "[.[] | select(.type == \"turn.completed\")] | length >= $1" >/dev/null; }
-turn() { wait_for "${2:-150}" "completed turn $1" turns "$1"; } # number, seconds
-answer() { events | jq -rs "[.[] | select(.type == \"turn.completed\")][$1 - 1].text"; }
-says() { # turn, pattern
-  local got
-  got=$(answer "$1")
-  # shellcheck disable=SC2053 # a pattern
-  [[ $got == $2 ]] || {
-    echo "$case: turn $1 answered: $got" >&2
-    return 1
-  }
+# An Agent and a SessionPool aaso-test-<name> of a case's own; stdin: more of the Agent's spec.
+own_agent() { # name auth
+  pool=aaso-test-$1
+  {
+    cat <<YAML
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata: {name: $pool, labels: {aaso-test: "true"}}
+spec:
+  authRef: $2
+  $gvisor
+  harness:
+    image: $WRAPPER_IMAGE
+    resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+  volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
+  volumeMounts:
+    - {name: aaso-test, mountPath: /aaso-test, readOnly: true}
+    - {name: aaso-test, mountPath: /usr/local/bin/claude, subPath: claude.sh, readOnly: true}
+YAML
+    sed 's/^/  /'
+    cat <<YAML
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata: {name: $pool, labels: {aaso-test: "true"}}
+spec: {agentRef: $pool, maxSessions: 1}
+YAML
+  } | apply || fail "$pool was not applied"
+  k wait --for=condition=Accepted "agent/$pool" --timeout=90s >&2 || fail "$pool is not accepted"
+  k wait --for=condition=TokenReady "sessionpool/$pool" --timeout=90s >&2 || fail "$pool has no token"
 }
-session_is() { api_call "/sessions/$NAMESPACE/$session" | jq -e "$1" >/dev/null; }
+# The environments, command lines and files of the agent container hold none of the values. The
+# placeholder, which they do hold, shows that they were read.
+agent_holds_none() { # value...
+  local v
+  in_agent 'cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null; true' >"$tmp/$case.dump"
+  in_agent 'find /home/agent /workspace /tmp /var/tmp /dev/shm /run /etc -type f -exec cat {} + 2>/dev/null; true' >"$tmp/$case.files"
+  check 'control: the placeholder is not in a file of the agent container' grep -aqF aaso-egress-placeholder "$tmp/$case.files"
+  check 'control: the placeholder is not in the agent container' grep -aqF aaso-egress-placeholder "$tmp/$case.dump"
+  cat "$tmp/$case.files" >>"$tmp/$case.dump"
+  for v; do
+    check 'a value to search for is empty' test -n "$v"
+    check 'a secret is in the agent container' lacks "$v" "$tmp/$case.dump"
+  done
+}
+outside_blocked() { case $(outside "$@") in '000 7' | '000 28') ;; *) return 1 ;; esac; }
 
 # --- the cases
 
@@ -373,10 +371,7 @@ case_resume() {
   check 'the second run is in the same pod' test "${first##* on }" != "${second##* on }"
 }
 
-entry() { # reason
-  found=$(curl -fsS --max-time 15 "$API/history?namespace=$NAMESPACE&pool=aaso-test" |
-    jq -ce --arg s "$session" --arg r "$1" 'first(.runs[] | select(.session == $s and .reason == $r))')
-}
+# shellcheck disable=SC2154 # found is set by entry
 history_has() { # jq condition on an event, jq arguments
   curl -fsS --max-time 15 "$API/history/$(jq -r '"\(.uid)/\(.run)"' <<<"$found")?view=full" |
     jq -e "${@:2}" "any(.events[]; $1)" >/dev/null
@@ -394,26 +389,58 @@ case_stop() {
   check 'the history lacks the answer' history_holds "handover $run: aaso-test says stop"
 }
 
+# The files with mock and test side; the others are the session pod's only.
+for file in "$here"/case-*.sh; do
+  # shellcheck source=/dev/null
+  ! grep -q 'transcript:-' "$file" || . "$file"
+done
+
 run_case() {
   case=$1 n=0 session=
-  "case_$case"
+  set -E # the last failed command is what ended a case that died
+  trap 'echo "${BASH_SOURCE[0]##*/}:$LINENO: $BASH_COMMAND" >"$tmp/$case.died"' ERR
+  "case_${case//-/_}"
   ((n > 0)) || fail 'asserted nothing'
   echo "ok $case" >"$tmp/$case"
 }
 
+# A case without a function would only say that it died: the run ends before anything is applied.
+loaded() { # case...
+  local c
+  for c; do
+    declare -F "case_${c//-/_}" >/dev/null || {
+      echo "no case $c" >&2
+      trap - EXIT
+      rm -rf "$tmp"
+      exit 2
+    }
+  done
+}
+loaded "${cases[@]}"
+# They change what the others use (the token, the controller, the release): alone, after them.
+alone=(data-rotate history-expiry rolling rolling-upgrade kill outage evict)
 setup || setup_failed 'see the lines above'
-[[ ${1:-} != warm ]] || cases=(warm) # by name only
 for c in "${cases[@]}"; do
-  run_case "$c" >&2 &
+  [[ " ${alone[*]} " == *" $c "* ]] || run_case "$c" >&2 &
 done
 # Not a plain wait: the port-forward never ends.
 for job in $(jobs -p); do
   [[ $job == "$port_forward" ]] || wait "$job" || true
 done
+# In the foreground, where an interrupt still reaches the restore of data-rotate.
+for c in "${alone[@]}"; do
+  wants "$c" || continue
+  set +e
+  (
+    set -e
+    run_case "$c"
+  ) >&2
+  set -e
+done
 
 passed=0
 for c in "${cases[@]}"; do
-  line=$(cat "$tmp/$c" 2>/dev/null) || line="FAIL $c: the case died"
+  line=$(cat "$tmp/$c" 2>/dev/null) || line="FAIL $c: the case died at $(head -n 1 "$tmp/$c.died" 2>/dev/null)"
   echo "$line"
   [[ $line != "ok $c" ]] || passed=$((passed + 1))
 done

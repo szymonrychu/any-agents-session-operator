@@ -4,6 +4,8 @@ golangci-lint = "2.15.0"
 gitleaks = "8.30.1"
 pre-commit = "4.7.0"
 helm = "4.2.4"
+kind = "0.33.0"
+kubectl = "1.37.0"
 
 [env]
 CGO_ENABLED = "0"
@@ -68,3 +70,59 @@ run = [
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd:maxDescLen=0,allowDangerousTypes=true paths=./api/... output:crd:dir=config/crd",
   "go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 rbac:roleName=any-agents-session-operator paths=./internal/controller/ paths=./internal/worker/ paths=./internal/schedule/ paths=./cmd/operator/ output:rbac:dir=config/rbac",
 ]
+
+# The phases of the nightly (test/nightly/run.sh); CLUSTER_KUBECONFIG names the kubeconfig of the
+# kind cluster that each makes and deletes.
+[tasks."nightly:functions"]
+description = "Nightly: the cluster cases of single functions"
+run = "test/nightly/run.sh functions"
+
+[tasks."nightly:load"]
+description = "Nightly: load and clocks"
+run = "test/nightly/run.sh load"
+
+[tasks."nightly:failures"]
+description = "Nightly: killed copies, an outage and an eviction under traffic"
+run = "test/nightly/run.sh failures"
+
+[tasks."nightly:gvisor"]
+description = "Nightly: the gVisor cases; gv-long takes an hour"
+run = "test/nightly/run.sh gvisor"
+
+[tasks."nightly:all"]
+description = "All of the nightly, as the CronJob runs it"
+run = "test/nightly/run.sh"
+
+# Checks a person starts by hand against an installed operator (test/demand/run.sh), check name
+# as argument. KUBECONFIG must name the cluster.
+[tasks."demand:claude"]
+description = "Run one check with the real Claude Code; costs tokens"
+run = "test/demand/run.sh claude"
+
+[tasks."demand:storage"]
+description = "Run the gVisor volume check (volume) on a storage class"
+run = "test/demand/run.sh storage"
+
+[tasks."demand:git"]
+description = "Run the git check (git) on your repositories"
+run = "test/demand/run.sh git"
+
+[tasks."demand:load"]
+description = "Run the load check (data-load) on one API copy"
+run = "test/demand/run.sh load"
+
+[tasks."cluster:up"]
+description = "kind cluster with the operator; needs CLUSTER_KUBECONFIG (parameters in test/cluster/up.sh)"
+run = "test/cluster/up.sh up"
+
+[tasks."cluster:down"]
+description = "Delete the kind cluster"
+run = "test/cluster/up.sh down"
+
+[tasks."cluster:smoke"]
+description = "Run the default cluster cases (test/cluster/run.sh)"
+run = "test/cluster/up.sh run"
+
+[tasks."cluster:case"]
+description = "Run cluster cases by name"
+run = "test/cluster/up.sh run"

@@ -5,23 +5,6 @@
 if [[ -n ${transcript:-} ]]; then
   answer "locked: $line"
 else
-  # A pool with a living Session cannot be deleted: first no new one, then those that live.
-  end_pools() { # pools
-    local pool sessions failed=0
-    for pool in "$@"; do
-      [[ -n $(k get sessionpool "$pool" --ignore-not-found -o name) ]] || continue
-      k patch sessionpool "$pool" --type=merge -p '{"spec":{"agentRef":"uninstalled"}}' || failed=1
-      k wait --for=condition=Accepted=false "sessionpool/$pool" --timeout=60s || failed=1
-    done
-    for pool in "$@"; do
-      sessions=$(k get session -o jsonpath="{range .items[?(@.spec.poolRef==\"$pool\")]}session/{.metadata.name} {end}") || failed=1
-      # shellcheck disable=SC2086 # a list of names
-      [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=120s || failed=1
-      k delete sessionpool "$pool" --ignore-not-found --timeout=60s || failed=1
-    done
-    return "$failed"
-  }
-
   cleanup_lock() {
     local failed=0
     end_pools aaso-test-lock || failed=1

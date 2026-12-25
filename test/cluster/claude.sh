@@ -43,6 +43,13 @@ prompt() { input; record '{type:"user",message:{role:"user",content:$t}}' "$text
 # queued takes a message typed into the running turn.
 queued() { input; record '{type:"attachment",attachment:{type:"queued_command",prompt:$t}}' "$text"; }
 say() { record '{type:"assistant",message:{id:$id,role:"assistant",model:"stand-in",content:[{type:"text",text:$t}]}}' "$1"; }
+# stop is the Stop hook; tasks is its list of unfinished background work, null when unknown.
+stop() { # text [tasks]
+  local url auth
+  read -r url auth < <(jq -r '.hooks.Stop[0].hooks[0] | "\(.url) \(.headers.Authorization)"' "$settings")
+  jq -nc --arg s "$sid" --arg t "$1" --argjson b "${2:-null}" '{session_id:$s,last_assistant_message:$t,background_tasks:$b}' |
+    curl -sS --noproxy '*' -H "Authorization: $auth" -H 'Content-Type: application/json' -d @- "$url" >/dev/null
+}
 # status gives a document to the status line command, if the settings have one.
 status() {
   local command
@@ -51,14 +58,29 @@ status() {
 }
 # answer ends the turn: the record, then the Stop hook.
 answer() {
-  local url auth
   say "$1"
-  read -r url auth < <(jq -r '.hooks.Stop[0].hooks[0] | "\(.url) \(.headers.Authorization)"' "$settings")
-  jq -nc --arg s "$sid" --arg t "$1" '{session_id:$s,last_assistant_message:$t}' |
-    curl -sS --noproxy '*' -H "Authorization: $auth" -H 'Content-Type: application/json' -d @- "$url" >/dev/null
+  stop "$@"
+}
+
+# report says what a case found and holds the turn, so that the pod stays, until a message.
+report() {
+  say "report $1"
+  queued
+  answer "done"
+}
+# Whether a TCP connection opens; a refused one, a timeout and an unknown name are blocked.
+tcp() { # host port
+  timeout 6 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null
+  case $? in 0) echo open ;; 1 | 124) echo blocked ;; *) echo broken ;; esac
 }
 
 prompt
-# shellcheck source=/dev/null
-. "/aaso-test/case-${line%% *}.sh"
+# A first prompt that names no script is answered too: the note of a continued run, for one.
+script=/aaso-test/case-${line%% *}.sh
+if [[ -e $script ]]; then
+  # shellcheck source=/dev/null
+  . "$script"
+else
+  answer "done"
+fi
 while prompt; do answer "done"; done
