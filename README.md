@@ -101,7 +101,7 @@ that installs needs the right on `validatingwebhookconfigurations`; more on that
 
 The images (`ghcr.io/szymonrychu/any-agents-session-operator`,
 `ghcr.io/szymonrychu/any-agents-session-wrapper` and, for [gVisor](#gvisor),
-`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.13.0`) and the chart
+`ghcr.io/szymonrychu/any-agents-session-gvisor`, `0.14.0`) and the chart
 (`oci://ghcr.io/szymonrychu/charts/any-agents-session-operator`, same version) are published by
 the release. To run your own build, make the images from `images/`.
 
@@ -229,10 +229,20 @@ The spec of the claim is passed on unchecked, `volumeName`, `selector` and `data
 So whoever may create a `Session` or a `SessionPool` can use the operator's right to create claims.
 They can copy any claim or snapshot of the namespace, or bind a free volume of the cluster.
 
+### Warm sessions
+
+A pool with `warmSessions` keeps empty Sessions ready, in the phase `Warm`: the pod runs, Claude
+does not. The next event takes one. See [docs/warm.md](docs/warm.md).
+
 ### Usage limits
 
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
 `AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
+
+## Upgrading from 0.13.0
+
+Nothing changes for a pool without [`warmSessions`](#warm-sessions). Running Sessions go on, and
+the Agents can keep their wrapper image. The migration adds two columns and changes one index.
 
 ## Upgrading from 0.12.0
 
@@ -397,7 +407,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: Agent
 metadata: {name: support}
 spec:
-  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0"}
+  harness: {image: "ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0"}
   mcpServerRefs:
     - name: tickets
       allowedTools: [list_tickets, close_ticket]
@@ -519,7 +529,7 @@ metadata: {name: builder}
 spec:
   authRef: claude               # required, an AgentAuth; see Login
   harness:                      # the agent container; image is required
-    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.13.0
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
     resources: {requests: {cpu: "1", memory: 2Gi}}
     # securityContext: {...}
   envs:

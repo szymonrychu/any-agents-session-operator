@@ -14,6 +14,7 @@
 #     self-name self-many                                                 (case-self.sh)
 #     gv-inside gv-net gv-stop gv-memory gv-image gv-long                 (case-gvisor.sh)
 #     chat                                                               (case-chat.sh)
+#     warm                                                               (case-warm.sh)
 #     rolling rolling-upgrade kill outage evict                           (case-ha-fail.sh)
 #
 # The named cases may need: networkPolicy.enabled with apiIngressFrom admitting READER_LABELS from

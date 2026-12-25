@@ -225,7 +225,7 @@ func (s *Server) toPool(ctx context.Context, c Caller, m MessageRequest) (Messag
 	out, err := s.Queue.Store(ctx, queue.Event{
 		Pool: queue.PoolRef{Namespace: m.Namespace, Name: m.Pool}, DedupID: m.ID, Key: m.Key, Prompt: m.Text,
 		Followup: m.FollowupText, Priority: int(priority), Labels: m.Labels, Trigger: trigger,
-		Log: queue.Log{Hours: ptr.Deref(p.Spec.HistoryHours, 0)},
+		Log: queue.Log{Hours: ptr.Deref(p.Spec.HistoryHours, 0)}, PoolGeneration: p.Generation,
 	})
 	if err != nil {
 		return MessageAnswer{}, err
@@ -368,7 +368,13 @@ func (s *Server) PoolQueue(ctx context.Context, c Caller, namespace, pool string
 		return QueueView{}, err
 	}
 	waiting, running := []ItemView{}, []ItemView{}
+	warm := 0
 	for _, i := range items {
+		// An empty Session is nobody yet: it is a number only.
+		if i.Kind == queue.KindWarm {
+			warm++
+			continue
+		}
 		v := view(i)
 		if i.State == queue.StateQueued {
 			waiting = append(waiting, v)
@@ -377,7 +383,7 @@ func (s *Server) PoolQueue(ctx context.Context, c Caller, namespace, pool string
 		}
 	}
 	return QueueView{Waiting: waiting, Running: running, MaxSessions: p.Spec.MaxSessions,
-		Counts: map[string]int{"queued": len(waiting), "running": len(running)}}, nil
+		Counts: map[string]int{"queued": len(waiting), "running": len(running), "warm": warm}}, nil
 }
 
 func (s *Server) getQueue(w http.ResponseWriter, r *http.Request, c Caller) error {

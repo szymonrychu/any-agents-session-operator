@@ -69,6 +69,11 @@ type slots struct {
 	mu       sync.Mutex
 	assigned map[string]bool
 	released []string
+	// warm names the Sessions made for a pool, taken holds the prompt of the event that took
+	// one, unused why one ended without one.
+	warm   map[string]bool
+	taken  map[string]string
+	unused map[string]string
 }
 
 func key(r controller.SessionRef) string { return r.Name + "-" + strconv.Itoa(int(r.Run)) }
@@ -106,6 +111,28 @@ func (s *slots) End(context.Context, controller.SessionRef, string) error { retu
 
 func (s *slots) Cancel(context.Context, controller.SessionRef) error { return nil }
 
+func (s *slots) Event(_ context.Context, session *v1alpha1.Session) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prompt, taken := s.taken[session.Name]
+	if taken && session.Spec.Prompt == "" {
+		session.Spec.Prompt, session.Spec.Labels, session.Spec.Priority = prompt, map[string]v1alpha1.LabelValue{"from": "event"}, 1
+	}
+	return s.warm[session.Name] && !taken, nil
+}
+
+func (s *slots) Unused(_ context.Context, r controller.SessionRef, reason string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, taken := s.taken[r.Name]; taken || !s.warm[r.Name] {
+		return false, nil
+	}
+	if s.unused[r.Name] == "" {
+		s.unused[r.Name] = reason
+	}
+	return true, nil
+}
+
 func (s *slots) Continue(context.Context, *v1alpha1.Session, controller.SessionRef, int32, string, bool) error {
 	return nil
 }
@@ -127,9 +154,16 @@ type pod struct {
 	id    string
 	// lose takes the next start and loses the answer.
 	lose bool
+	// deaf answers no probe.
+	deaf bool
 }
 
-func (p *pod) Ready(context.Context, wrapperclient.Target) error { return nil }
+func (p *pod) Ready(context.Context, wrapperclient.Target) error {
+	if p.deaf {
+		return errors.New("connection refused")
+	}
+	return nil
+}
 
 func (p *pod) State(context.Context, wrapperclient.Target) (wrapperclient.State, error) {
 	if p.state == "" {
@@ -586,6 +620,31 @@ func TestSessionSpecIsImmutableExceptStop(t *testing.T) {
 	s = w.session("s")
 	s.Spec.Stop = true
 	must(t, k8s.Update(context.Background(), s))
+
+	w.create(&v1alpha1.Session{ObjectMeta: w.meta("bare"), Spec: v1alpha1.SessionSpec{AgentRef: "a"}})
+	patch := func(spec string) error {
+		return k8s.Patch(context.Background(), &v1alpha1.Session{ObjectMeta: w.meta("bare")},
+			client.RawPatch(types.MergePatchType, []byte(`{"spec":`+spec+`}`)))
+	}
+	if err := patch(`{"labels":{"a":"b"}}`); !apierrors.IsInvalid(err) {
+		t.Errorf("labels without a prompt: %v", err)
+	}
+	must(t, patch(`{"prompt":"go","labels":{"a":"b"},"priority":1}`))
+	if err := patch(`{"prompt":"again"}`); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "prompt is immutable once set") {
+		t.Errorf("second prompt: %v", err)
+	}
+}
+
+func TestWarmSessionsFitThePool(t *testing.T) {
+	w := newWorld(t)
+	pool := func(name string, warm int32) error {
+		return k8s.Create(context.Background(), &v1alpha1.SessionPool{ObjectMeta: w.meta(name),
+			Spec: v1alpha1.SessionPoolSpec{AgentRef: "a", MaxSessions: 2, WarmSessions: warm}})
+	}
+	if err := pool("over", 3); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "warmSessions must not be above maxSessions") {
+		t.Errorf("3 of 2: %v", err)
+	}
+	must(t, pool("full", 2))
 }
 
 // TestManager runs the controllers as the operator does, against the watches.

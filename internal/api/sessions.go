@@ -42,7 +42,7 @@ type SessionFilter struct {
 	Namespace string   `json:"namespace,omitempty"`
 	Pool      *string  `json:"pool,omitempty" jsonschema:"empty text: sessions without a pool"`
 	Agent     string   `json:"agent,omitempty"`
-	Phase     *string  `json:"phase,omitempty" jsonschema:"Queued, Starting, Running, Finished or Failed"`
+	Phase     *string  `json:"phase,omitempty" jsonschema:"Queued, Warm, Starting, Running, Finished or Failed"`
 	Labels    []string `json:"labels,omitempty" jsonschema:"each as key=value; all must match"`
 	After     string   `json:"after,omitempty" jsonschema:"next of the page before"` // "<namespace>/<name>"
 }

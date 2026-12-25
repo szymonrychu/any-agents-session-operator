@@ -25,11 +25,13 @@ type Claims struct {
 	Run       int32  `json:"run"`
 }
 
-// Live tells whether s is the Session of the claims and their run is its current one, starting
-// or running. A key is good for nothing else.
+// Live tells whether s is the Session of the claims and their run is its current one, warm,
+// starting or running. A key is good for nothing else.
 func (c Claims) Live(s *v1alpha1.Session) bool {
 	return string(s.UID) == c.UID && s.Status.Run == c.Run &&
-		(s.Status.Phase == v1alpha1.PhaseStarting || s.Status.Phase == v1alpha1.PhaseRunning)
+		// Warm too: claude may ask before a cache has seen that the Session was taken.
+		(s.Status.Phase == v1alpha1.PhaseWarm || s.Status.Phase == v1alpha1.PhaseStarting ||
+			s.Status.Phase == v1alpha1.PhaseRunning)
 }
 
 // ErrKey is any key Verify refuses.

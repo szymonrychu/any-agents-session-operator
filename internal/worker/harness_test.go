@@ -554,6 +554,11 @@ func (p *pod) exitLocked() {
 	if p.state == "exiting" {
 		return
 	}
+	wait := savedWait
+	// Nobody follows a pod claude never started in: no test waits for its 5s.
+	if p.state == "waiting" {
+		wait = exitGrace
+	}
 	p.state = "exiting"
 	p.publishLocked("run.closing", map[string]any{"reason": "idle_timeout"})
 	if p.stuck {
@@ -561,7 +566,7 @@ func (p *pod) exitLocked() {
 	}
 	go func() {
 		time.Sleep(exitGrace)
-		p.end(0)
+		p.endWithin(0, wait)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.exited = true
@@ -571,14 +576,16 @@ func (p *pod) exitLocked() {
 }
 
 // end says that the run ended and waits, as the wrapper does, until the operator has saved it.
-func (p *pod) end(code int) {
+func (p *pod) end(code int) { p.endWithin(code, savedWait) }
+
+func (p *pod) endWithin(code int, wait time.Duration) {
 	p.mu.Lock()
 	p.publishLocked("run.ended", map[string]any{"exit_code": code})
 	p.ended = uint64(len(p.events))
 	p.mu.Unlock()
 	select {
 	case <-p.saved:
-	case <-time.After(savedWait):
+	case <-time.After(wait):
 	}
 }
 

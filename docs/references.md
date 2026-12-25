@@ -58,6 +58,7 @@ After ten names it only counts them: `and 7 more`. Locked this way are `Agent`, 
 - A Session is living while it may still run: also while it is queued, while its next try is due,
   or while it is to be continued after a crash. One that is being stopped or deleted counts until
   its pod is gone, not until its history is cleaned up.
+- A [warm Session](warm.md), in phase `Warm`, locks nothing: no event has taken it yet.
 - A Session's own fields count, not those its pool has today. After a pool was changed to another
   Agent, its old Sessions lock the old Agent and not the new one.
 - The garbage collector is refused like everybody else: an object in use whose owner was deleted

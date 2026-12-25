@@ -40,6 +40,8 @@ type ChatSend struct {
 	To      []Session // Ref and UID; living ones
 	Room    bool      // nobody left is no error
 	Pool    string    // instead of To: a new session there
+	// PoolGeneration is that of Pool, as Event.PoolGeneration.
+	PoolGeneration int64
 }
 
 // ChatFilter: zero fields do not filter.
@@ -73,7 +75,8 @@ func (q *Postgres) SendChat(ctx context.Context, s ChatSend) ([]SessionRef, erro
 	var sent []SessionRef
 	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
 		if s.Pool != "" {
-			out, err := storeEvent(ctx, tx, Event{Pool: PoolRef{m.Namespace, s.Pool}, Prompt: s.Prompt, Trigger: t, Log: l})
+			out, err := storeEvent(ctx, tx, Event{Pool: PoolRef{m.Namespace, s.Pool}, Prompt: s.Prompt, Trigger: t, Log: l,
+				PoolGeneration: s.PoolGeneration})
 			if err != nil {
 				return err
 			}
@@ -205,7 +208,7 @@ func (q *Postgres) receivers(ctx context.Context, messages []ChatMessage) error 
 func (q *Postgres) Living(ctx context.Context, namespace string) ([]Living, error) {
 	rows, err := q.db.Query(ctx, `SELECT ns, name, uid, pool, coalesce((SELECT r.ended = '' AND r.open_since IS NOT NULL
 			FROM runs r WHERE r.session_uid = s.uid AND s.uid <> '' ORDER BY r.run DESC LIMIT 1), false)
-		FROM sessions s WHERE ns = $1 AND ended_at IS NULL ORDER BY name`, namespace)
+		FROM sessions s WHERE ns = $1 AND ended_at IS NULL AND warm IS NULL ORDER BY name`, namespace)
 	if err != nil {
 		return nil, err
 	}

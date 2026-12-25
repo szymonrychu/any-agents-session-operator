@@ -31,13 +31,13 @@ type VolumeClaimMetadata struct {
 // +kubebuilder:validation:MaxLength=253
 type ObjectName string
 
-// SessionSpec is immutable except stop and description.
+// SessionSpec is immutable except stop and description; prompt is set once, with labels and priority.
 // +kubebuilder:validation:XValidation:rule="self.agentRef == oldSelf.agentRef",message="agentRef is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.prompt) || (has(self.prompt) && self.prompt == oldSelf.prompt)",message="prompt is immutable once set"
 // +kubebuilder:validation:XValidation:rule="has(self.volumeClaimTemplates) == has(oldSelf.volumeClaimTemplates) && (!has(self.volumeClaimTemplates) || self.volumeClaimTemplates == oldSelf.volumeClaimTemplates)",message="volumeClaimTemplates is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.volumeMounts) == has(oldSelf.volumeMounts) && (!has(self.volumeMounts) || self.volumeMounts == oldSelf.volumeMounts)",message="volumeMounts is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.priority) == has(oldSelf.priority) && (!has(self.priority) || self.priority == oldSelf.priority)",message="priority is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.priority) == has(oldSelf.priority) && (!has(self.priority) || self.priority == oldSelf.priority)) || (!has(oldSelf.prompt) && has(self.prompt))",message="priority is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)) || (!has(oldSelf.prompt) && has(self.prompt))",message="labels is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.poolRef) == has(oldSelf.poolRef) && (!has(self.poolRef) || self.poolRef == oldSelf.poolRef)",message="poolRef is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.chatRefs) == has(oldSelf.chatRefs) && (!has(self.chatRefs) || self.chatRefs == oldSelf.chatRefs)",message="chatRefs is immutable"
 type SessionSpec struct {
@@ -67,11 +67,12 @@ type SessionSpec struct {
 // +kubebuilder:validation:MaxLength=256
 type LabelValue string
 
-// +kubebuilder:validation:Enum=Queued;Starting;Running;Finished;Failed
+// +kubebuilder:validation:Enum=Queued;Warm;Starting;Running;Finished;Failed
 type SessionPhase string
 
 const (
 	PhaseQueued   SessionPhase = "Queued"
+	PhaseWarm     SessionPhase = "Warm"
 	PhaseStarting SessionPhase = "Starting"
 	PhaseRunning  SessionPhase = "Running"
 	PhaseFinished SessionPhase = "Finished"
@@ -121,6 +122,7 @@ type SessionList struct {
 	Items           []Session `json:"items"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!has(self.warmSessions) || self.warmSessions <= self.maxSessions",message="warmSessions must not be above maxSessions"
 type SessionPoolSpec struct {
 	AgentRef ObjectName `json:"agentRef"`
 	// VolumeClaimTemplates and VolumeMounts are copied into the new Sessions of the pool.
@@ -130,6 +132,9 @@ type SessionPoolSpec struct {
 	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	MaxSessions int32 `json:"maxSessions"`
+	// WarmSessions is how many empty Sessions the pool keeps ready for its next events.
+	// +kubebuilder:validation:Minimum=0
+	WarmSessions int32 `json:"warmSessions,omitempty"`
 	// HistoryHours is how long a finished run stays readable; 0: no history.
 	// A pointer: a 0 written by a Go client would turn into the default otherwise.
 	// +kubebuilder:default=72
@@ -168,6 +173,8 @@ type UsageThreshold struct {
 type SessionPoolStatus struct {
 	Queued  int32 `json:"queued"`
 	Running int32 `json:"running"`
+	// Warm counts the empty Sessions whose pod is up.
+	Warm int32 `json:"warm,omitempty"`
 	// TokenHash is the SHA-256 of the pool's token in hex; empty: the pool is closed.
 	TokenHash string `json:"tokenHash,omitempty"`
 	// +listType=map
@@ -192,6 +199,7 @@ func HashToken(token string) string {
 // +kubebuilder:resource:shortName=spool,categories=any-agents
 // +kubebuilder:printcolumn:name="Queued",type=integer,JSONPath=`.status.queued`
 // +kubebuilder:printcolumn:name="Running",type=integer,JSONPath=`.status.running`
+// +kubebuilder:printcolumn:name="Warm",type=integer,JSONPath=`.status.warm`
 // +kubebuilder:printcolumn:name="Max",type=integer,JSONPath=`.spec.maxSessions`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type SessionPool struct {

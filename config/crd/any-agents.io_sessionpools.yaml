@@ -25,6 +25,9 @@ spec:
     - jsonPath: .status.running
       name: Running
       type: integer
+    - jsonPath: .status.warm
+      name: Warm
+      type: integer
     - jsonPath: .spec.maxSessions
       name: Max
       type: integer
@@ -246,10 +249,17 @@ spec:
                   type: object
                 maxItems: 16
                 type: array
+              warmSessions:
+                format: int32
+                minimum: 0
+                type: integer
             required:
             - agentRef
             - maxSessions
             type: object
+            x-kubernetes-validations:
+            - message: warmSessions must not be above maxSessions
+              rule: '!has(self.warmSessions) || self.warmSessions <= self.maxSessions'
           status:
             properties:
               conditions:
@@ -299,6 +309,9 @@ spec:
                 type: integer
               tokenHash:
                 type: string
+              warm:
+                format: int32
+                type: integer
             required:
             - queued
             - running

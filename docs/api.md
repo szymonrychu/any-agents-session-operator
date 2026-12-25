@@ -16,7 +16,7 @@ What a Session is, when it ends, and Webhooks and Schedules are in [triggers.md]
 | Method and path | Does |
 |---|---|
 | `POST /v1/messages` | A message for a pool or a Session, see below. 202. |
-| `GET /v1/pools/{ns}/{pool}/queue` | `waiting` (with position), `running`, `counts`, `maxSessions`. |
+| `GET /v1/pools/{ns}/{pool}/queue` | `waiting` (with position), `running`, `maxSessions`, `counts` (`queued`, `running`, and `warm`: the empty Sessions of `warmSessions`, which are in neither list). |
 | `GET /v1/queue/{item}` | One item with `state` and `reason`. |
 | `PATCH /v1/queue/{item}` | `{"before": "<item>"}` or `{"first": true}`. 409 once claimed. |
 | `DELETE /v1/queue/{item}` | 204; 409 once claimed. |
@@ -74,7 +74,7 @@ the entry in the [trigger log](#triggers), left out when none is kept. With it a
 
 | Target | `state` | `session`, `position` |
 |---|---|---|
-| `pool` | Of the queue item: `queued`, `claimed`, `done`, `removed`. | `session` is empty while it waits; `position` is in the pool's queue, 0 once it left. The answer also has `item`, the id `/v1/queue` takes. |
+| `pool` | Of the queue item: `queued`, `claimed`, `done`, `removed`. | `session` is empty while it waits; `position` is in the pool's queue, 0 once it left. The answer also has `item`, the id `/v1/queue` takes. A warm Session takes the message at once: `claimed`, with `session`. |
 | `session` | Of the message: `pending`, `delivered`, `unconfirmed`. | The Session and its queue position, 0 when it does not wait. |
 
 A message that joins a living Session through its `key` answers as one for the target `session`:
@@ -82,7 +82,8 @@ A message that joins a living Session through its `key` answers as one for the t
 of the Session in the queue, and there is no `item`.
 
 A message to an ended Session is 404 `not_found`, at once, also while it closes. A stopped or
-deleted Session is ended as soon as that call answered.
+deleted Session is ended as soon as that call answered. A Session in phase `Warm`, which no event
+has taken yet, is 404 too.
 
 A message to a pool whose Agent, login, rooms or anything else it needs is missing is 202
 `queued`: it waits, the pool says why, and it starts when the object is there. See

@@ -110,7 +110,7 @@ func newWorld(t *testing.T, objects ...client.Object) *world {
 		t.Fatal(err)
 	}
 	objects = append(objects,
-		&v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "events"}},
+		&v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "events", Generation: 3}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "login"}, Data: map[string][]byte{"key": []byte(secret + "\n")}})
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&v1alpha1.Webhook{}, pathField, indexPath).
 		WithStatusSubresource(&v1alpha1.Webhook{}).WithObjects(objects...).Build()
@@ -201,6 +201,12 @@ func TestAWebhook(t *testing.T) {
 		hook("moved", v1alpha1.WebhookSpec{}),
 		&v1alpha1.SessionPool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "other"}},
 	)
+	// The first event takes the warm Session of the pool, which is possible with its generation only.
+	if _, err := w.q.Warm(t.Context(), []queue.WarmPool{{
+		Pool: queue.PoolRef{Namespace: ns, Name: "events"}, Generation: 3, Want: 1, Slots: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	code, first := post(w.h, "plain", `{"n":1}`, secret)
 	if code != http.StatusAccepted {

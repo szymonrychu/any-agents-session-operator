@@ -40,6 +40,8 @@ type Kind string
 const (
 	KindNew    Kind = "new"
 	KindResume Kind = "resume"
+	// KindWarm is an empty Session no event took yet; it becomes KindNew when one does.
+	KindWarm Kind = "warm"
 )
 
 type State string
@@ -100,6 +102,8 @@ type Event struct {
 	// Slots above 0 is the size of the pool: a new session is then stored only if the waiting
 	// and the running ones leave one free, else the outcome is missed.
 	Slots int
+	// PoolGeneration is that of the pool the event was taken for; 0 takes no warm Session.
+	PoolGeneration int64
 }
 
 type Outcome string
@@ -192,6 +196,15 @@ type Limits struct {
 	Pools   map[PoolRef]int
 	Default int
 	Held    map[PoolRef]bool
+}
+
+// WarmPool is what one pool wants of empty Sessions.
+type WarmPool struct {
+	Pool       PoolRef
+	Generation int64
+	// Want is warmSessions; Slots is what Limits.Pools has, 0 for a refused pool.
+	Want, Slots int
+	Held        bool // as in Limits.Held
 }
 
 type Message struct {

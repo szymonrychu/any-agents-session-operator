@@ -125,8 +125,9 @@ func ref(s *v1alpha1.Session, run int32) SessionRef {
 	return SessionRef{Namespace: s.Namespace, Name: s.Name, UID: s.UID, Run: run}
 }
 
-func active(p v1alpha1.SessionPhase) bool {
-	return p == v1alpha1.PhaseStarting || p == v1alpha1.PhaseRunning
+// Active reports a phase in which the Session has a run with a pod.
+func Active(p v1alpha1.SessionPhase) bool {
+	return p == v1alpha1.PhaseStarting || p == v1alpha1.PhaseRunning || p == v1alpha1.PhaseWarm
 }
 
 // Over tells from the status alone that a Session is not to run again.
@@ -184,12 +185,14 @@ func (r *SessionReconciler) reconcile(ctx context.Context, req ctrl.Request) (ct
 	switch {
 	case s.Spec.Stop:
 		return r.stop(ctx, s)
-	case active(s.Status.Phase) && meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
+	case Active(s.Status.Phase) && meta.IsStatusConditionTrue(s.Status.Conditions, ConditionAborted):
 		return r.abort(ctx, s)
 	case s.Status.Phase == v1alpha1.PhaseStarting:
 		return r.starting(ctx, s)
 	case s.Status.Phase == v1alpha1.PhaseRunning:
 		return r.running(ctx, s)
+	case s.Status.Phase == v1alpha1.PhaseWarm:
+		return r.warm(ctx, s)
 	}
 	return r.queued(ctx, s)
 }
@@ -201,10 +204,11 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 		return ctrl.Result{}, nil
 	}
 	// A message must not be taken while the pod closes.
-	if err := r.Dispatcher.End(ctx, ref(s, s.Status.Run), "removed"); err != nil {
+	unused, err := r.end(ctx, ref(s, s.Status.Run), "removed")
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if active(s.Status.Phase) {
+	if Active(s.Status.Phase) {
 		wait, err := r.teardown(ctx, s)
 		if wait > 0 || err != nil {
 			return ctrl.Result{RequeueAfter: wait}, err
@@ -213,7 +217,7 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 			return ctrl.Result{}, err
 		}
 		// Before the cleanup forgets the run.
-		if r.Follower != nil {
+		if r.Follower != nil && !unused {
 			if err := r.Follower.Ended(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -225,6 +229,16 @@ func (r *SessionReconciler) deleted(ctx context.Context, s *v1alpha1.Session) (c
 	before := s.DeepCopy()
 	controllerutil.RemoveFinalizer(s, SlotFinalizer)
 	return ctrl.Result{}, PatchSession(ctx, r.Client, s, before)
+}
+
+// end marks the Session ended for good. unused reports that no event had taken it: there is no
+// run to count or keep.
+func (r *SessionReconciler) end(ctx context.Context, run SessionRef, reason string) (unused bool, err error) {
+	unused, err = r.Dispatcher.Unused(ctx, run, reason)
+	if err != nil || unused {
+		return unused, err
+	}
+	return false, r.Dispatcher.End(ctx, run, reason)
 }
 
 // PatchSession writes what changed of s since before, unless it changed in the cluster too. An
@@ -347,6 +361,11 @@ func (r *SessionReconciler) queued(ctx context.Context, s *v1alpha1.Session) (ct
 		return ctrl.Result{}, err
 	}
 	if ok {
+		// Before the status changes: the patch of the spec reads it anew.
+		empty, err := r.take(ctx, s)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		if c := meta.FindStatusCondition(s.Status.Conditions, ConditionInterrupted); c != nil && c.Status == metav1.ConditionTrue {
 			err := r.Dispatcher.Continue(ctx, s, ref(s, s.Status.Run+1), s.Status.Restarts, c.Message, c.Reason == reasonIdleCut)
 			if err != nil {
@@ -356,6 +375,9 @@ func (r *SessionReconciler) queued(ctx context.Context, s *v1alpha1.Session) (ct
 		meta.RemoveStatusCondition(&s.Status.Conditions, ConditionInterrupted)
 		s.Status.Run++
 		s.Status.Phase = v1alpha1.PhaseStarting
+		if empty {
+			s.Status.Phase = v1alpha1.PhaseWarm
+		}
 		s.Status.JobName = render.RunName(s.Name, s.UID, s.Status.Run)
 		s.Status.PodIP, s.Status.Message, s.Status.QueuePosition = "", "", 0
 		// The start timeout counts from here.
@@ -409,6 +431,17 @@ func jobEnd(job *batchv1.Job) (v1alpha1.SessionPhase, string) {
 // Every step can be repeated, and the Session may be marked as ended already.
 func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, phase v1alpha1.SessionPhase, message string) error {
 	run := ref(s, s.Status.Run)
+	if s.Status.Phase == v1alpha1.PhaseWarm {
+		// An unused one is not repaired: the dispatcher deletes it.
+		unused, err := r.Dispatcher.Unused(ctx, run, "failed")
+		if err != nil || unused {
+			return err
+		}
+		// An event took it just now: the history has to show what it brought.
+		if _, err := r.take(ctx, s); err != nil {
+			return err
+		}
+	}
 	report := RunReport{Code: -1}
 	if r.Follower != nil {
 		// Before the phase says so: the next run may only start after it.
@@ -430,7 +463,7 @@ func (r *SessionReconciler) finish(ctx context.Context, s *v1alpha1.Session, pha
 	}
 	// A run is Running once claude was ready; the wrapper may still say that it never was.
 	neverRan := report.Code == wrapperclient.ExitBootFailed || report.Code == wrapperclient.ExitNeverStarted
-	ready := s.Status.Phase != v1alpha1.PhaseStarting && !neverRan
+	ready := s.Status.Phase == v1alpha1.PhaseRunning && !neverRan
 	endedBy, said, ended, err := r.Dispatcher.Ended(ctx, run)
 	if err != nil {
 		return err
@@ -716,6 +749,10 @@ func (r *SessionReconciler) starting(ctx context.Context, s *v1alpha1.Session) (
 		s.Status.Message = message
 		return again, r.save(ctx, s)
 	}
+	if s.Status.Phase == v1alpha1.PhaseWarm {
+		s.Status.PodIP, s.Status.Message = ip, ""
+		return ctrl.Result{RequeueAfter: warmRequeue}, r.save(ctx, s)
+	}
 	id, err := r.startClaude(ctx, s, to)
 	var refused *wrapperclient.Error
 	if errors.As(err, &refused) && refused.Permanent() {
@@ -842,6 +879,9 @@ func (r *SessionReconciler) createRun(ctx context.Context, s *v1alpha1.Session) 
 	out, err := render.Run(in)
 	if err != nil {
 		return refusal{err}
+	}
+	if s.Status.Phase == v1alpha1.PhaseWarm {
+		metav1.SetMetaDataAnnotation(&out.Job.ObjectMeta, render.AnnotationRevision, out.Revision())
 	}
 	var objects []client.Object
 	for _, pvc := range out.PVCs {
@@ -1026,10 +1066,10 @@ func (r *SessionReconciler) service(ctx context.Context, h render.ClusterHost) (
 // stop ends the run with its pod, then releases the slot.
 func (r *SessionReconciler) stop(ctx context.Context, s *v1alpha1.Session) (ctrl.Result, error) {
 	// At once: a message must not be taken while the pod closes.
-	if err := r.Dispatcher.End(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
+	if _, err := r.end(ctx, ref(s, s.Status.Run), "stopped"); err != nil {
 		return ctrl.Result{}, err
 	}
-	if !active(s.Status.Phase) {
+	if !Active(s.Status.Phase) {
 		if err := r.Dispatcher.Cancel(ctx, ref(s, s.Status.Run+1)); err != nil {
 			return ctrl.Result{}, err
 		}

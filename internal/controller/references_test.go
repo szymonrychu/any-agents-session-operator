@@ -110,6 +110,11 @@ func TestWhoUsesAnObject(t *testing.T) {
 		}},
 		"finished": {false, func(s *v1alpha1.Session) { s.Status.Phase = v1alpha1.PhaseFinished }},
 		"stopped":  {false, func(s *v1alpha1.Session) { s.Spec.Stop, s.Status.Phase = true, v1alpha1.PhaseFinished }},
+		"warm":     {false, func(s *v1alpha1.Session) { s.Status.Phase = v1alpha1.PhaseWarm }},
+		"warm being deleted": {false, func(s *v1alpha1.Session) {
+			s.Status.Phase = v1alpha1.PhaseWarm
+			s.DeletionTimestamp, s.Finalizers = &now, []string{controller.SlotFinalizer}
+		}},
 		"being cleaned up": {false, func(s *v1alpha1.Session) {
 			s.DeletionTimestamp, s.Finalizers = &now, []string{"any-agents.io/cleanup"}
 		}},
