@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2034,SC2016 # variables shared with claude.sh and run.sh; jq programs
 # The chat case. In the session pod this is the script of the prompt "chat <role> ...": the
-# stand-in calls the chat tools of the wrapper's own MCP server; run.sh sources it for the case.
+# stand-in calls the chat tools of the wrapper's own MCP server, and session_start of the
+# operator's one through the gateway; run.sh sources it for the case.
 if [[ -n ${transcript:-} ]]; then
   tool() { # name, arguments; prints isError and the text of the answer
     jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}' |
@@ -12,6 +13,15 @@ if [[ -n ${transcript:-} ]]; then
     tool chat_send "$(jq -nc --arg f "$1" --argjson to "$2" --arg t "$3" '{chat:"aaso-test", text:$t} + {($f): $to}')"
   }
   receivers() { jq -r '.sessions | sort | join(" ")' <<<"${1#false }"; }           # of a send
+  peer_of() { # text; prints the Session that session_start made in the pool, with the room to answer in
+    local url auth
+    read -r url auth < <(jq -r '.mcpServers["aaso-test-operator"] | "\(.url) \(.headers.Authorization)"' "$mcp")
+    jq -nc --arg ns "$AASO_TEST_NAMESPACE" --arg t "$1" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"session_start",
+        arguments:{namespace:$ns,pool:"aaso-test-chat",text:$t,replyChat:"aaso-test"}}}' |
+      curl -sS --max-time 30 -H "Authorization: $auth" -H 'Content-Type: application/json' \
+        -H 'Accept: application/json, text/event-stream' -d @- "$url" | sed 's/^data: //' | grep '^{' |
+      jq -r 'if .result.isError == true then .result.content[0].text else .result.content[0].text | fromjson | .session end'
+  }
   status() { curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' "$@"; } # 000: no connection
   read -r _ role from said <<<"$line"
   case $role in
@@ -21,8 +31,8 @@ if [[ -n ${transcript:-} ]]; then
       while prompt; do answer "peer: $(send session "\"${line%%: *}\"" "re ${line#*: }")"; done
       ;;
     lead)
-      one=$(send pool '"aaso-test-chat"' one) two=$(send pool '"aaso-test-chat"' two)
-      answer "sent: $(receivers "$one") $(receivers "$two") chat=$(status -X POST "http://$AASO_TEST_CHAT/v1/chat/members") api=$(status "http://$AASO_TEST_API_ADDR/healthz")"
+      one=$(peer_of one) two=$(peer_of two)
+      answer "sent: $one $two chat=$(status -X POST "http://$AASO_TEST_CHAT/v1/chat/members") api=$(status "http://$AASO_TEST_API_ADDR/healthz")"
       prompt
       heard=$line
       answer 'one peer answered'
@@ -39,8 +49,9 @@ if [[ -n ${transcript:-} ]]; then
 else
   # The room of the chat case, and an Agent and a pool in it.
   setup_chat() {
-    local api_address
+    local api_address service static
     api_address=$(op get svc "$api_service" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}') || return
+    data_server aaso-test-operator 'sessionHeaders: true'
     apply <<YAML || return
 apiVersion: any-agents.io/v1alpha1
 kind: AgentsChat
@@ -59,9 +70,11 @@ spec:
     image: $WRAPPER_IMAGE
     resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
   idleTimeout: 60s
+  mcpServerRefs: [{name: aaso-test-operator, allowedTools: [session_start]}]
   terminationGracePeriodSeconds: 30
   envs:
     - {name: AASO_TEST_CHAT, value: "$chat"}
+    - {name: AASO_TEST_NAMESPACE, value: "$NAMESPACE"}
     - {name: AASO_TEST_API_ADDR, value: "$api_address"}
   volumes: [{name: aaso-test, configMap: {name: aaso-test-scripts, defaultMode: 0555}}]
   volumeMounts:
@@ -74,7 +87,7 @@ metadata: {name: aaso-test-chat, labels: {aaso-test: "true"}}
 spec:
   agentRef: aaso-test-chat
   maxSessions: 3
-  chatRefs: [{name: aaso-test, allowNewSessions: true, allowRoomMessages: true}]
+  chatRefs: [{name: aaso-test, allowRoomMessages: true}]
 YAML
     k wait --for=condition=Accepted agentschat/aaso-test agent/aaso-test-chat --timeout=60s >&2 || return
     k wait --for=condition=TokenReady sessionpool/aaso-test-chat --timeout=90s >&2 || return

@@ -156,25 +156,28 @@ token_secret() {
 static_token() { # name key
   op get secret "$1" -o json | jq -er --arg k "$2" '.data[$k] | @base64d'
 }
-# The data MCP server of the release as aaso-test-data, with a copy of its static token. Sets
-# service and static, which a caller may declare local.
-data_server() {
-  local secret key
+# The data MCP server of the release as aaso-test-data, or the name given, with a copy of its
+# static token and the lines given added to its spec. Sets service and static, which a caller may
+# declare local.
+data_server() { # [name, spec lines]
+  local secret key name=${1:-aaso-test-data} copy=aaso-test-mcp-token
+  [[ -z ${1:-} ]] || copy=$1-token
   service=$(mcp_service)
   check 'no Service of the MCP server: is mcpServer enabled?' test -n "$service"
   read -r secret key <<<"$(token_secret)"
   check 'the release has no static MCP token' test -n "$key"
   static=$(static_token "$secret" "$key")
   # The AgentMcpServer reads its token in the namespace of the Sessions: a copy, over stdin.
-  printf %s "$static" | k create secret generic aaso-test-mcp-token --from-file=token=/dev/stdin --dry-run=client -o json |
+  printf %s "$static" | k create secret generic "$copy" --from-file=token=/dev/stdin --dry-run=client -o json |
     jq '.metadata.labels = {"aaso-test": "true"}' | apply || fail 'the token was not copied'
   apply <<YAML || fail 'the AgentMcpServer was not applied'
 apiVersion: any-agents.io/v1alpha1
 kind: AgentMcpServer
-metadata: {name: aaso-test-data, labels: {aaso-test: "true"}}
+metadata: {name: $name, labels: {aaso-test: "true"}}
 spec:
   url: http://$service.$OPERATOR_NAMESPACE.svc.cluster.local:8090/mcp
-  auth: {token: {secretRef: {name: aaso-test-mcp-token, key: token}}}
+  auth: {token: {secretRef: {name: $copy, key: token}}}
+  ${2:-}
 YAML
-  check 'the AgentMcpServer is not accepted' k wait --for=condition=Accepted agentmcpserver/aaso-test-data --timeout=90s
+  check 'the AgentMcpServer is not accepted' k wait --for=condition=Accepted "agentmcpserver/$name" --timeout=90s
 }

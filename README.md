@@ -239,6 +239,16 @@ does not. The next event takes one. See [docs/warm.md](docs/warm.md).
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
 `AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
 
+## Upgrading from 0.14.0
+
+The chat starts no Session any more. `allowNewSessions` of `chatRefs` is gone, and Kubernetes drops
+it from stored objects without a word; take it out of your manifests. `chat_send` has no `pool`, and
+`chat_members` lists no pools and no waiting sessions. An agent that starts Sessions needs the tool
+[`session_start`](docs/chat.md#starting-a-session) of the [MCP server](#mcp-server-for-data), through
+an `AgentMcpServer` with `sessionHeaders: true`; see [examples/chat.yaml](examples/chat.yaml).
+`message_send` of the MCP server is for a Session only: to start one in a pool use `session_start`.
+`POST /v1/messages` is unchanged.
+
 ## Upgrading from 0.13.0
 
 Nothing changes for a pool without [`warmSessions`](#warm-sessions). Running Sessions go on, and
@@ -647,8 +657,8 @@ What you have to know:
 ## Chat
 
 Sessions that name the same `AgentsChat` see each other and send each other messages: to one
-session, to the whole room, or to a pool, where a new session starts; the last two only if the
-sender may. Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
+session, or to the whole room if the sender may. A new Session is started with `session_start` of
+the [MCP server](#mcp-server-for-data). Off by default: `chat.enabled` of the chart. [docs/chat.md](docs/chat.md) says how, and what you have
 to know before you turn it on. [examples/chat.yaml](examples/chat.yaml) has a planner and a
 pool of reviewers.
 
@@ -784,8 +794,8 @@ The API can serve sessions, history, messages, the queue, the trigger log and th
 mcpServer:
   enabled: true
   port: 8090
-  # message_send refuses /command, @path and !shell texts unless switched on here.
-  # enableExclCommands gives everyone with message_send a shell in the session pods.
+  # message_send and session_start refuse /command, @path and !shell texts unless switched on
+  # here. enableExclCommands gives everyone with those tools a shell in the session pods.
   enableSlashCommands: false
   enableAtCommands: false
   enableExclCommands: false

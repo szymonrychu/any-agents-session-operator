@@ -29,7 +29,7 @@ AgentAuth "claude" of Agent "planner" is missing; AgentsChat "feature-x" is miss
 | Something the pool needs is missing | What happens |
 |---|---|
 | `POST /v1/messages` to the pool, also from the MCP server or Matrix | 202, `queued`. It waits, the pool says why, and it starts when the object is there |
-| `Webhook`, `Schedule`, `chat_send` to the pool | The same. A Schedule without `queueMissed` drops further runs as `no_slot` while what waits takes the pool's slots |
+| `Webhook`, `Schedule`, `session_start` | The same. A Schedule without `queueMissed` drops further runs as `no_slot` while what waits takes the pool's slots |
 | The pool itself is missing | The API answers 404. A Webhook answers 503 and a Schedule stands still, both `Accepted: False` |
 | A message to a living Session | 202, as ever |
 | `kubectl create` of a `Session` | Refused at once |

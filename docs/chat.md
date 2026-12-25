@@ -1,7 +1,8 @@
 # Chat: sessions that message each other
 
-An `AgentsChat` is a room. Sessions and pools that name it can see each other and send
-messages: to one session, to the whole room, or to a pool, where a new session starts.
+An `AgentsChat` is a room. Sessions that name it can see each other and send messages: to one
+session or to the whole room. The chat starts no Session. An agent starts one with the tool
+[`session_start`](#starting-a-session) of the operator's MCP server, in a pool that names the room.
 [examples/chat.yaml](../examples/chat.yaml) has a planner that asks a pool of reviewers for a
 review and gets the answer as a message.
 
@@ -10,6 +11,7 @@ review and gets the answer as a message.
 - [Who is in a room](#who-is-in-a-room)
 - [The tools](#the-tools)
 - [Sending](#sending)
+- [Starting a Session](#starting-a-session)
 - [How long a message stays](#how-long-a-message-stays)
 - [Reading from outside](#reading-from-outside)
 - [What you have to know](#what-you-have-to-know)
@@ -39,7 +41,7 @@ apiVersion: any-agents.io/v1alpha1
 kind: AgentsChat
 metadata: {name: feature-x}
 spec:
-  # startPrompt: ...       # Go template for a session that a message starts
+  # startPrompt: ...       # Go template for a session that session_start with replyChat starts
   # followupPrompt: ...    # for a session that lives
   historyHours: 72         # default
   enableSlashCommands: false   # default, see Commands
@@ -54,7 +56,7 @@ spec:
   maxSessions: 3
   description: Reviews one branch. Send the repository, the branch and the goal.   # optional
   chatRefs:
-    - name: feature-x      # allowNewSessions and allowRoomMessages are false by default
+    - name: feature-x      # allowRoomMessages is false by default
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Session
@@ -65,22 +67,21 @@ spec:
   prompt: Plan feature X, then ask the pool reviewers for a review of each branch.
   chatRefs:                # optional, at most 16 rooms
     - name: feature-x
-      allowNewSessions: true   # this session may start sessions in the pools of the room
-      allowRoomMessages: true  # and message the whole room at once
+      allowRoomMessages: true  # this session may message the whole room at once
 ```
 
 - A room, its sessions and its pools are in one namespace.
-- `allowNewSessions` and `allowRoomMessages` belong to the sender: here `reviewers` may answer,
-  and `planner` may also start reviewers and message the whole room.
+- `allowRoomMessages` belongs to the sender: here `reviewers` may answer, and `planner` may also
+  message the whole room.
 - The `chatRefs` and `description` of a pool are copied into each new Session of it. A change of
   the pool applies to new Sessions. The `chatRefs` of a Session cannot be changed, its
   `description` can.
-- A pool that names the room is in it, as a place where sessions can be started.
+- A pool that names the room is a place where `session_start` can start a Session in it.
 
 ### Prompts
 
 The receiver gets the text of a message filled into a prompt of the room: `startPrompt` for a
-session that the message starts, `followupPrompt` for one that lives. An empty one means this
+session that `session_start` with `replyChat` starts, `followupPrompt` for one that lives. An empty one means this
 text, each for itself:
 
 ```
@@ -106,8 +107,8 @@ other. The flags hold for every member.
 | `enableAtCommands` | `chat_send` fails if the text puts an `@path` or `@agent-name` into the filled prompt, which attaches a file or starts a subagent | left as typed |
 | `enableExclCommands` | `chat_send` fails if the filled prompt is a `!` shell command | a text that is a `!` command goes to a living session as it is, without the prompt of the room, and runs in its shell; `@` in it is for the shell |
 
-Only the start of a text decides whether it is a command. To a pool every text goes through
-`startPrompt`, so a command in it runs only if that prompt starts with the text. A command that
+Only the start of a text decides whether it is a command. To a new Session every text goes
+through `startPrompt`, so a command in it runs only if that prompt starts with the text. A command that
 the prompt of the room starts with by itself is not refused. A prompt that puts the text into a
 `!` command lets every sender run any command there, whatever the flag says. With the default prompts a
 `/command` or `!command` in a text does nothing and is sent.
@@ -121,14 +122,17 @@ A Session is a member by its `chatRefs` while it is [alive](triggers.md#alive-or
 waits for a slot of its pool has no object yet and counts by the `chatRefs` of the pool. A
 Session that was stopped or deleted by hand is out at once. A [warm Session](warm.md) is no member.
 
+`chat_members` lists the active ones only:
+
 | State | The Session |
 |---|---|
 | `working` | runs and has an open turn |
 | `idle` | runs without one |
 | `starting` | starts |
-| `waiting` | is alive otherwise: it waits for a slot, or is to be continued after a crash |
 
-`working` and `idle` come from the saved events and can be up to 5 s old.
+A member that is alive otherwise, waiting for a slot or to be continued after a crash, is not
+listed; `chat_send` to it by name still reaches it. `working` and `idle` come from the saved events
+and can be up to 5 s old.
 
 ## The tools
 
@@ -139,8 +143,8 @@ The agent has them on the MCP server `session` inside the wrapper, with or witho
 
 | Tool | Arguments | Does |
 |---|---|---|
-| `chat_members` | `chat`, optional | who is in the room: sessions with `name`, `pool`, `agent`, `state`, `description` and `you`, which marks your own, and the pools with `name` and `description`. Without `chat`: all your rooms |
-| `chat_send` | `chat`, `text`, and one of `session`, `pool`, `room: true` | sends; answers with the message id and the sessions it went to |
+| `chat_members` | `chat`, optional | who is in the room: the active sessions with `name`, `pool`, `agent`, `state`, `description` and `you`, which marks your own. Without `chat`: all your rooms |
+| `chat_send` | `chat`, `text`, and one of `session`, `room: true` | sends; answers with the message id and the sessions it went to |
 | `chat_history` | `chat`, `limit`, `after` | the messages of the room, newest first. `limit` is 1 to 200, default 50; `after` is the `next` of the page before |
 
 A call goes from the wrapper to the chat port through the sidecar, which adds the key of the run.
@@ -153,9 +157,9 @@ Running, and writes who sent a message. The agent cannot choose it.
   It needs `allowRoomMessages: true`.
 - **To a session:** one that works or is idle gets it. One that waits or starts gets it once it
   runs.
-- **To a pool:** a new session starts there. It needs `allowNewSessions: true`.
 - Sending never waits for an answer. An answer arrives as a new message.
-- The text of a normal reply does not go to the room. Only `chat_send` does.
+- The text of a normal reply does not go to the room. Only `chat_send` and `session_start` with
+  `replyChat` do.
 - The whole room can read the history, also what one session wrote to another.
 
 | Case | Result |
@@ -163,12 +167,9 @@ Running, and writes who sent a message. The agent cannot choose it.
 | The session ended, was stopped or deleted, or is not in the room | error `not_found`: `no such session in this chat, it may have ended` |
 | Message to yourself | error `own_session` |
 | A room you are not in | error `not_found`: `no such chat` |
-| A pool that is not in the room | error `not_found`: `no such pool in this chat` |
-| Pool without `allowNewSessions` | error `new_sessions_not_allowed` |
 | Whole room without `allowRoomMessages` | error `room_messages_not_allowed` |
 | Whole room, nobody else is running | no error, the list of receivers is empty |
 | The receiver ends at that moment | received, or `not_found` and nothing is stored |
-| The pool is full | the new session waits in the queue; the answer names it |
 | `chatRefs` of a new `Session` names a room that does not exist | it is [refused](references.md) |
 | `chatRefs` of a pool names a room that does not exist | no Session starts there; messages wait until the room is made |
 | Deleting a room | [refused](references.md#what-is-locked) while a living Session names it; its log stays until it expires |
@@ -178,7 +179,7 @@ Other refusals, which store nothing:
 
 | Error | When |
 |---|---|
-| `bad_request` | not exactly one of `session`, `pool` and `room`, or another argument that is wrong |
+| `bad_request` | not exactly one of `session` and `room`, or another argument that is wrong |
 | `bad_text` | the text or the filled prompt is empty or has a NUL byte |
 | `too_large` | the text or the filled prompt is over 256 KiB, or the body of the call over 2 MiB |
 | `template` | a prompt of the room cannot be used |
@@ -197,6 +198,26 @@ with at least one message. The wrapper does not repeat a call.
 A delivered message is an ordinary message of its Session: in its events the source is `user`.
 The message list, the [trigger log](triggers.md#the-trigger-log) and the history say `chat`, with
 `name` the room, `id` the message and `from` the sending session.
+
+## Starting a Session
+
+`session_start` is a tool of the [MCP server for data](mcp.md), not of the chat: `namespace`,
+`pool`, `text` and `replyChat`. With `replyChat` the new Session gets the text in the `startPrompt`
+of that room, so it knows who asks and how to answer, and the message is in the log of the room
+like any other. The caller and the pool must be in the room, and the flags of the room say which
+[commands](#commands) the filled prompt may be. The answer has `id`, the message, and `session`,
+the new Session. A full pool keeps it waiting in the queue.
+
+The operator knows the caller by the session headers of the MCP gateway, so the `AgentMcpServer`
+of the MCP server needs `sessionHeaders: true`, as in [examples/chat.yaml](../examples/chat.yaml).
+
+| Case | Result |
+|---|---|
+| No headers, or the Session they name is gone, stopped or not in a run | error `no_sender` |
+| `namespace` is not that of the caller | error `bad_request`, `field` `namespace` |
+| A room you are not in, a pool that is not in the room | error `not_found` |
+
+The refusals of the texts below and of [commands](#commands) hold too, as the code alone.
 
 ## How long a message stays
 
@@ -229,7 +250,8 @@ slot.
   slows them.
 - A room is one zone of trust: a message from another agent has the weight of a user's message.
   An agent that reads the web and one that can push code should not share a room lightly.
-- `allowNewSessions` lets an agent start work with the rights of the other pool.
+- `session_start` lets an agent start work with the rights of any pool: see the
+  [risks of the MCP server](mcp.md#risks).
 - A sender without `allowRoomMessages` can still message the members one by one.
 - A prompt of your own that starts with the message text makes a `/` or `!` command in it a
   command, which needs its flag. The default prompts start with other words.

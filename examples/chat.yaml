@@ -1,12 +1,27 @@
 # A planner asks a pool of reviewers for a review and gets the answer as a message (docs/chat.md).
-# It needs chat.enabled in the chart, and goes on top of quickstart.yaml, which has the AgentAuth
-# claude. Set the wrapper image as there. Apply the Session by hand: do not keep it in GitOps.
+# It goes on top of quickstart.yaml, which has the AgentAuth claude. Set the wrapper image as there.
+# Apply the Session by hand: do not keep it in GitOps.
+#
+# The planner starts reviewers with session_start of the operator's MCP server. The chart needs
+# chat.enabled, and the mcpServer, its token Secrets and serviceNamespaces as in data-mcp.yaml.
 apiVersion: any-agents.io/v1alpha1
 kind: AgentsChat
 metadata:
   name: feature-x
 spec:
   historyHours: 72
+---
+# The operator's MCP server, which learns from the headers who calls.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServer
+metadata:
+  name: operator
+spec:
+  url: http://aaso-any-agents-session-operator-mcp-server.any-agents-session-operator.svc:8090/mcp
+  sessionHeaders: true
+  auth:
+    token:
+      secretRef: {name: data-mcp, key: token}
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent
@@ -16,6 +31,10 @@ spec:
   authRef: claude
   harness:
     image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.14.0
+  # Without allowedTools an Agent gets every tool, session_delete included.
+  mcpServerRefs:
+    - name: operator
+      allowedTools: [pool_list, session_start]
 ---
 apiVersion: any-agents.io/v1alpha1
 kind: Agent
@@ -46,7 +65,9 @@ metadata:
 spec:
   agentRef: planner
   description: Plans feature X and decides.
-  prompt: Plan feature X, then ask the pool reviewers for a review of each branch.
+  # The namespace is the one you apply this to.
+  prompt: >-
+    Plan feature X in the namespace sessions, then start a reviewer for each branch with
+    session_start: the pool reviewers, replyChat feature-x.
   chatRefs:
     - name: feature-x
-      allowNewSessions: true
