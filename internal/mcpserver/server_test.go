@@ -672,6 +672,12 @@ func TestSessionStartWithReplyChat(t *testing.T) {
 	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["error"] != "session_not_in_chat" || len(e.queue.sent) != 0 {
 		t.Errorf("a session of the key outside the room: %s", text(res))
 	}
+	e = newEnv(t, interceptor.Funcs{}, sender.DeepCopy(), pool.DeepCopy())
+	e.queue.living = []queue.Living{{Ref: queue.SessionRef{Namespace: "team", Name: "planner"},
+		UID: "uid-planner", Pool: "helpers", Key: "matrix/team-room"}}
+	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["error"] != "own_session" || len(e.queue.sent) != 0 {
+		t.Errorf("the key of the caller: %s", text(res))
+	}
 	delete(args, "replyChat")
 	if res = call(t, e, "uid-planner"); !res.IsError || decoded(t, text(res))["field"] != "key" {
 		t.Errorf("key without replyChat: %s", text(res))

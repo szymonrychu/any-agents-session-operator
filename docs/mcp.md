@@ -222,6 +222,8 @@ inside: then the tool and the kind of the error.
 - `session_start` opens **every pool** to whoever has it, so an agent can start work with the
   rights of any of them. Remove it with `deniedTools` or `allowedTools` of
   the Agent's `mcpServerRefs`.
+- With `key`, `session_start` can bind a Session to an outside chat (`matrix/<room object>`): give
+  it only to agents that may write there.
 - The session headers are only as good as the login: whoever holds a login can send them and
   start a Session in the name of another one.
 - One token or login reads the history of **all pools** and can delete it, and reads the

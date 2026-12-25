@@ -223,6 +223,7 @@ of the MCP server needs `sessionHeaders: true`, as in [examples/chat.yaml](../ex
 | No headers, or the Session they name is gone, stopped or not in a run | error `no_sender` |
 | `namespace` is not that of the caller | error `bad_request`, `field` `namespace` |
 | `key` without `replyChat`, or a key that `POST /v1/messages` refuses | error `bad_request`, `field` `key` |
+| The living Session of `key` is your own | error `own_session` |
 | The living Session of `key` is not in the room, so it could not answer | error `session_not_in_chat` |
 | A room you are not in, a pool that is not in the room | error `not_found` |
 

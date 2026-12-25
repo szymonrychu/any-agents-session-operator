@@ -78,7 +78,8 @@ func (q *Postgres) SendChat(ctx context.Context, s ChatSend) ([]SessionRef, erro
 		return cmp.Or(cmp.Compare(a.Ref.Namespace, b.Ref.Namespace), cmp.Compare(a.Ref.Name, b.Ref.Name))
 	})
 	var sent []SessionRef
-	err := pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error {
+	store := func(tx pgx.Tx) error {
+		sent = nil // a run before may have filled it
 		if s.Pool != "" {
 			out, err := storeEvent(ctx, tx, Event{Pool: PoolRef{m.Namespace, s.Pool}, Prompt: s.Prompt, Trigger: t, Log: l,
 				PoolGeneration: s.PoolGeneration, Key: s.Key, Followup: s.Followup})
@@ -112,7 +113,8 @@ func (q *Postgres) SendChat(ctx context.Context, s ChatSend) ([]SessionRef, erro
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(hours => $10))`,
 			m.ID, m.Namespace, m.Chat, m.At, m.From.Session, m.From.SessionUID, m.From.Run, m.From.Pool, m.Text, s.Hours)
 		return err
-	})
+	}
+	err := repeatOnKey(ctx, func() error { return pgx.BeginFunc(ctx, q.db, store) })
 	if err != nil {
 		return nil, typed(err)
 	}

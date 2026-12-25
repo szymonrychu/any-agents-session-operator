@@ -33,9 +33,10 @@ type Error struct{ Code, Text string }
 func (e Error) Error() string { return e.Code + ": " + e.Text }
 
 var (
-	errNoChat    = Error{"not_found", "no such chat"}
-	errNoPool    = Error{"not_found", "no such pool in this chat"}
-	errNoSession = Error{"not_found", "no such session in this chat, it may have ended"}
+	errNoChat     = Error{"not_found", "no such chat"}
+	errNoPool     = Error{"not_found", "no such pool in this chat"}
+	errNoSession  = Error{"not_found", "no such session in this chat, it may have ended"}
+	errOwnSession = Error{"own_session", "this is your own session"}
 )
 
 // Store is what the rooms need of queue.Queue.
@@ -255,6 +256,9 @@ func (r *Rooms) Start(ctx context.Context, sender *v1alpha1.Session, name, pool,
 	if err != nil {
 		return SendAnswer{}, err
 	}
+	if slices.ContainsFunc(all, func(l living) bool { return l.Pool == pool && l.key == key && l.Name == sender.Name }) {
+		return SendAnswer{}, errOwnSession
+	}
 	// A Session keeps the rooms it started with: its pool may have joined this one since.
 	if slices.ContainsFunc(all, func(l living) bool {
 		return l.Pool == pool && l.key == key && refTo(l.rooms, name) < 0
@@ -335,7 +339,7 @@ func (r *Rooms) receivers(ctx context.Context, sender *v1alpha1.Session, ref v1a
 ) error {
 	switch {
 	case req.Session == sender.Name:
-		return Error{"own_session", "this is your own session"}
+		return errOwnSession
 	case req.Room && !ref.AllowRoomMessages:
 		return Error{"room_messages_not_allowed", "your session may not message the whole chat"}
 	}
