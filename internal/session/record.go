@@ -116,8 +116,18 @@ func (s *Session) logLocked(ev transcript.Event) {
 			s.context = n
 		}
 		return
+	case transcript.CompactBoundary:
+		if len(s.boundaries) < maxAgents {
+			s.boundaries[short(agent)] = [2]int{ev.PreTokens, ev.PostTokens}
+		}
+		return
 	case transcript.Compacted:
 		e.Type = events.SessionCompacted
+		// The last message is older than the compaction: its usage comes before it.
+		s.closeUsageLocked(agent, "")
+		sizes := s.boundaries[short(agent)]
+		e.PreTokens, e.PostTokens = sizes[0], sizes[1]
+		delete(s.boundaries, short(agent))
 		if !ev.Sidechain {
 			s.context = 0
 			s.compactions++

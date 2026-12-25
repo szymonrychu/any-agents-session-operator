@@ -28,6 +28,7 @@ const (
 	UsageReset      = "aaso_usage_reset_timestamp_seconds"
 	Cost            = "aaso_cost_usd_total"          // auth, agent
 	Nudges          = "aaso_compaction_nudges_total" // pool, agent, reason
+	Compactions     = "aaso_compactions_total"       // agent, kind
 )
 
 // Other stands for every name outside the set of a label.
@@ -116,6 +117,8 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		s.used(models, e)
 	case events.SubagentStarted:
 		s.started(e)
+	case events.SessionCompacted:
+		out = s.compacted(run, e)
 	case events.UsageReported:
 		out = s.usage(run, e)
 	case events.SessionNudged:
@@ -125,6 +128,7 @@ func Fold(s *RunState, run Run, mcpServers, models []string, e events.Event) []S
 		}
 		out = []Sample{{Name: Nudges, Labels: []string{run.Pool, run.Agent, reason}, Value: 1}}
 	case events.AgentToolResult:
+		s.toolResult(e)
 		result := "ok"
 		if e.IsError {
 			result = "error"

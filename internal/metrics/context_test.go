@@ -42,9 +42,9 @@ func TestContextOfEveryAgent(t *testing.T) {
 		events.Event{Type: events.SubagentStarted, AgentID: "x", AgentType: "Explore"},
 		events.Event{Type: events.SubagentStarted, AgentID: "y", AgentType: "Explore", ParentAgentID: "x"},
 		used("x", 40, 1), used("y", 50, 1), used("", 80, 1), used("x", 60, 1))
-	want := `{"main":{"model":"claude-a-1","tokens":80,"firstTokens":100,"peakTokens":100,"windowTokens":1000},` +
-		`"subagents":[{"id":"x","type":"Explore","model":"claude-a-1","tokens":60,"firstTokens":40,"peakTokens":60},` +
-		`{"id":"y","type":"Explore","parentId":"x","model":"claude-a-1","tokens":50,"firstTokens":50,"peakTokens":50}]}`
+	want := `{"main":{"model":"claude-a-1","tokens":80,"firstTokens":100,"peakTokens":100,"windowTokens":1000,"compactions":0},` +
+		`"subagents":[{"id":"x","type":"Explore","model":"claude-a-1","tokens":60,"firstTokens":40,"peakTokens":60,"compactions":0},` +
+		`{"id":"y","type":"Explore","parentId":"x","model":"claude-a-1","tokens":50,"firstTokens":50,"peakTokens":50,"compactions":0}]}`
 	if got := encoded(t, s.Context); got != want {
 		t.Fatalf("context\n%s\nwant\n%s", got, want)
 	}
@@ -59,10 +59,45 @@ func TestContextOfAHostilePodIsBounded(t *testing.T) {
 		fold(&s, events.Event{Type: events.SubagentStarted, AgentID: id, AgentType: strings.Repeat("\x00é", 1000)}, e)
 	}
 	out := encoded(t, s)
-	if len(s.Context.Subagents) != maxSubagents+1 || len(s.Agents) != maxSubagents || strings.Contains(out, `\u0000`) || len(out) > 32<<10 {
+	if len(s.Context.Subagents) != maxSubagents+1 || len(s.Agents) != maxSubagents || strings.Contains(out, `\u0000`) || len(out) > 64<<10 {
 		t.Fatalf("%d subagents, %d tracks, %d bytes", len(s.Context.Subagents), len(s.Agents), len(out))
 	}
 	if other := s.Context.Subagents[maxSubagents]; other.ID != Other || other.PeakTokens != maxTokens || other.Type != "" {
 		t.Fatalf("other %+v", other)
+	}
+}
+
+func result(tool, text string) events.Event {
+	return events.Event{Type: events.AgentToolResult, Name: tool, Text: text}
+}
+
+func TestGrowthGoesToTheToolsBetweenTwoMessages(t *testing.T) {
+	var s RunState
+	// The results of a message come before its usage, and the next message holds them.
+	fold(&s,
+		result("Read", "x"), used("", 100, 10),
+		result("Bash", "x"), result("Grep", "xxx"), used("", 210, 20), // 210-100-10 = 100 by Read
+		used("", 630, 5),                      // 630-210-20 = 400, one to three by size
+		result("Read", "x"), used("", 700, 1), // nothing owed
+		used("", 50, 1)) // a drop
+	want := `[{"tool":"Read","tokens":100,"calls":1},{"tool":"Bash","tokens":100,"calls":1},{"tool":"Grep","tokens":300,"calls":1}]`
+	if got := encoded(t, s.Context.Main.Growth); got != want {
+		t.Fatalf("growth %s", got)
+	}
+}
+
+func TestCompactionIsCountedAndGrowsNothing(t *testing.T) {
+	var s RunState
+	fold(&s, result("Read", "x"), used("", 100, 1))
+	got := fold(&s, events.Event{Type: events.SessionCompacted, PreTokens: 900, PostTokens: 30})
+	if m := s.Context.Main; m.Compactions != 1 || m.PeakTokens != 900 || m.Tokens != 30 {
+		t.Fatalf("main %+v", m)
+	}
+	if len(got) != 1 || got[0].Name != Compactions || got[0].Labels[1] != "main" {
+		t.Fatalf("samples %v", got)
+	}
+	fold(&s, used("", 200, 1))
+	if s.Context.Main.Growth != nil {
+		t.Fatalf("growth %v", s.Context.Main.Growth)
 	}
 }

@@ -170,6 +170,7 @@ type Session struct {
 	usage            map[string]*agentUsage // by agent id, "" for the main one
 	calls            map[[2]string]string   // agent and tool use id -> tool name of an open call
 	windows          map[string]int         // by agent id, the context window of its model
+	boundaries       map[string][2]int      // by agent id, the sizes of a compaction under way
 	callOrder        [][2]string
 	self             selfState
 	context          int // tokens of the main conversation, 0 while unknown
@@ -202,6 +203,7 @@ func New(cfg Config) (*Session, error) {
 		conversations: []string{cfg.SessionID},
 		usage:         map[string]*agentUsage{},
 		windows:       map[string]int{},
+		boundaries:    map[string][2]int{},
 		calls:         map[[2]string]string{},
 		done:          make(chan struct{}),
 		tailStop:      make(chan struct{}),

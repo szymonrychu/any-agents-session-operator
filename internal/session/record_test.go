@@ -70,6 +70,21 @@ func TestAgentUsageNamesTheWindowOfItsAgent(t *testing.T) {
 	}
 }
 
+func TestCompactionSaysItsSizesAfterTheUsageBeforeIt(t *testing.T) {
+	h := newHarness(t, scenario(""))
+	h.start()
+	h.feed(reply("", "m1", 1),
+		`{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":900,"postTokens":30}}`,
+		`{"type":"user","isCompactSummary":true,"message":{"content":"summary"}}`)
+	e := h.wait("compacted", ofType(events.SessionCompacted))
+	if e.PreTokens != 900 || e.PostTokens != 30 {
+		t.Fatalf("compacted = %+v", e)
+	}
+	if u, c := h.events.index(events.AgentUsage), h.events.index(events.SessionCompacted); u < 0 || u > c {
+		t.Fatalf("order: %v", h.events.types())
+	}
+}
+
 func TestSubagentsDoNotTouchTheTurn(t *testing.T) {
 	h := newHarness(t, scenario("", `{"match": "slow", "steps": [{"sleep": 1}, {"text": "mine"}]}`))
 	h.start()

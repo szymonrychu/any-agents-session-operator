@@ -142,4 +142,6 @@ type Event struct {
 	CostUSD         float64                `json:"cost_usd,omitempty"`  // usage.reported: what was added
 	ContextTokens   int                    `json:"context_tokens,omitempty"`
 	ContextWindow   int                    `json:"context_window,omitempty"` // agent.usage: of the model
+	PreTokens       int                    `json:"pre_tokens,omitempty"`     // session.compacted: the context before
+	PostTokens      int                    `json:"post_tokens,omitempty"`    // and after
 }

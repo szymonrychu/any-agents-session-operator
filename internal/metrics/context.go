@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 
@@ -13,6 +14,9 @@ const (
 	// the one called Other.
 	maxSubagents = 50
 	maxName      = 64
+	// maxTools is how many tools one agent has growth for, the one called Other included.
+	maxTools = 8
+	maxBytes = 1 << 40 // of the results of one tool between two messages
 	// synthetic is the model of the records Claude writes itself: they hold no tokens.
 	synthetic = "<synthetic>"
 )
@@ -31,6 +35,16 @@ type AgentContext struct {
 	FirstTokens  int    `json:"firstTokens"`
 	PeakTokens   int    `json:"peakTokens"`
 	WindowTokens int    `json:"windowTokens,omitempty"` // of the model; absent while unknown
+	Compactions  int    `json:"compactions"`
+	// Growth is an estimate of what the results of each tool added to the context.
+	Growth []Growth `json:"growth,omitempty"`
+}
+
+// Growth is what the calls of one tool added.
+type Growth struct {
+	Tool   string `json:"tool"`
+	Tokens int    `json:"tokens"`
+	Calls  int    `json:"calls"`
 }
 
 // SubagentContext is one subagent; ParentID is empty when the main agent started it.
@@ -45,6 +59,18 @@ type SubagentContext struct {
 type Track struct {
 	Type     string `json:"type,omitempty"`
 	ParentID string `json:"parentId,omitempty"`
+	// Prompt and Output are those of the last message.
+	Prompt int `json:"prompt,omitempty"`
+	Output int `json:"output,omitempty"`
+	// Results came since that message; Owed before it, so the next one holds them.
+	Results map[string]Results `json:"results,omitempty"`
+	Owed    map[string]Results `json:"owed,omitempty"`
+}
+
+// Results are those of one tool between two messages.
+type Results struct {
+	Bytes int64 `json:"bytes"`
+	Calls int   `json:"calls"`
 }
 
 // unsafeInName is what a name a pod gave loses: it becomes a label, and PostgreSQL takes no NUL.
@@ -135,6 +161,72 @@ func prompt(u transcript.TokenUsage) int {
 		CacheCreationTokens: bounded(u.CacheCreationTokens)}.Prompt())
 }
 
+// toolResult notes one result of the agent, for the growth its next messages show.
+func (s *RunState) toolResult(e events.Event) {
+	_, t := s.agent(e.AgentID)
+	if t == nil {
+		return
+	}
+	if t.Results == nil {
+		t.Results = map[string]Results{}
+	}
+	name := clip(e.Name)
+	if _, known := t.Results[name]; !known && len(t.Results) >= maxTools-1 {
+		name = Other
+	}
+	size := e.Bytes // of the whole text, when the pod cut it
+	if size <= 0 {
+		size = int64(len(e.Text))
+	}
+	r := t.Results[name]
+	t.Results[name] = Results{Bytes: min(r.Bytes+min(size, maxBytes), maxBytes), Calls: r.Calls + 1}
+}
+
+// grow splits what the context grew by between the tools by the size of their results.
+func (a *AgentContext) grow(tokens int, results map[string]Results) {
+	var bytes, calls float64
+	for _, r := range results {
+		bytes, calls = bytes+float64(r.Bytes), calls+float64(r.Calls)
+	}
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		r := results[name]
+		share := float64(r.Calls) / calls
+		if bytes > 0 {
+			share = float64(r.Bytes) / bytes
+		}
+		i := slices.IndexFunc(a.Growth, func(g Growth) bool { return g.Tool == name })
+		if i < 0 && len(a.Growth) >= maxTools-1 {
+			name = Other
+			i = slices.IndexFunc(a.Growth, func(g Growth) bool { return g.Tool == name })
+		}
+		if i < 0 {
+			i, a.Growth = len(a.Growth), append(a.Growth, Growth{Tool: name})
+		}
+		a.Growth[i].Tokens = bounded(a.Growth[i].Tokens + int(share*float64(tokens)))
+		a.Growth[i].Calls += r.Calls
+	}
+}
+
+// compacted counts a compaction. What the context does across it is no growth of a tool.
+func (s *RunState) compacted(run Run, e events.Event) []Sample {
+	id, t := s.agent(e.AgentID)
+	kind := "main"
+	if e.AgentID != "" {
+		kind = "subagent"
+	}
+	if t != nil {
+		t.Prompt, t.Output, t.Results, t.Owed = 0, 0, nil, nil
+	}
+	if a := s.entry(id); a != nil {
+		a.Compactions++
+		a.PeakTokens = max(a.PeakTokens, bounded(e.PreTokens))
+		if n := bounded(e.PostTokens); n > 0 {
+			a.Tokens = n
+		}
+	}
+	return []Sample{{Name: Compactions, Labels: []string{run.Agent, kind}, Value: 1}}
+}
+
 // used folds the usage of one message into the entry of its agent.
 func (s *RunState) used(models []string, e events.Event) {
 	if e.Usage == nil || e.Model == synthetic {
@@ -151,8 +243,16 @@ func (s *RunState) used(models []string, e events.Event) {
 		a.FirstTokens = n
 	}
 	a.Model, a.Tokens, a.PeakTokens = model(e.Model, models), n, max(a.PeakTokens, n)
-	// Those of Other are many agents: no window holds for them.
-	if w := bounded(e.ContextWindow); w > 0 && t != nil {
+	// Those of Other are many agents: no window and no growth hold for them.
+	if t == nil {
+		return
+	}
+	if w := bounded(e.ContextWindow); w > 0 {
 		a.WindowTokens = w
 	}
+	// A drop is a compaction or cleared results, and grows nothing.
+	if grown := n - t.Prompt - t.Output; t.Prompt > 0 && grown > 0 && len(t.Owed) > 0 {
+		a.grow(grown, t.Owed)
+	}
+	t.Prompt, t.Output, t.Owed, t.Results = n, bounded(e.Usage.OutputTokens), t.Results, nil
 }
