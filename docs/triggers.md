@@ -209,7 +209,8 @@ networkPolicy:
 - Only the prompt that is used can fail an event.
 - A Webhook made again under the same name goes on with the Session that still lives.
 
-A full pool: the event waits in the queue, without a limit. A changed `poolRef` counts for the next
+A full pool: the event waits in the queue, without a limit. It waits there too while something the
+pool [needs](references.md#what-a-session-needs) is missing. A changed `poolRef` counts for the next
 event that starts a Session. A deleted Webhook leaves its Sessions, and its log until it expires.
 
 ### Answers
@@ -293,6 +294,9 @@ Past runs, the missed ones too, are in the [trigger log](#the-trigger-log): `tri
 A run is missed when the operator was down at its time (more than 1 minute late), or when a new
 Session is needed and the pool has no free slot. Every Session that waits in the pool takes one
 of the free slots, and an idle Session still holds its slot.
+
+A run also waits while something the pool [needs](references.md#what-a-session-needs) is missing,
+and what waits takes the pool's slots.
 
 - `queueMissed: false`: the run is dropped. The log shows `missed`, with `operator_down` or
   `no_slot`.

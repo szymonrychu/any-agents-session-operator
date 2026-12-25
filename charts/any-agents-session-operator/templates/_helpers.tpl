@@ -259,6 +259,8 @@ spec:
             - --namespaces={{ include "aaso.namespaces" $root }}
             {{- if $api }}
             - --listen=:{{ $c.port }}
+            - --admission-listen=:9443
+            - --admission-cert-dir=/etc/aaso/admission
             {{- if $v.chat.enabled }}
             - --chat-listen=:{{ $v.chat.port }}
             {{- end }}
@@ -336,6 +338,9 @@ spec:
             {{- if or $api $gateway $webhook }}
             - {name: http, containerPort: {{ $c.port }}}
             {{- end }}
+            {{- if $api }}
+            - {name: admission, containerPort: 9443}
+            {{- end }}
             {{- if and $api $v.chat.enabled }}
             - {name: chat, containerPort: {{ $v.chat.port }}}
             {{- end }}
@@ -362,6 +367,7 @@ spec:
           volumeMounts:
             {{- if $api }}
             - {name: admin-token, mountPath: /etc/aaso/admin, readOnly: true}
+            - {name: admission, mountPath: /etc/aaso/admission, readOnly: true}
             {{- if $s.mcpToken }}
             - {name: mcp-token, mountPath: /etc/aaso/mcp, readOnly: true}
             {{- end }}
@@ -384,6 +390,11 @@ spec:
             secretName: {{ $s.admin.name }}
             defaultMode: 0440
             items: [{key: {{ $s.admin.key }}, path: token}]
+        - name: admission
+          secret:
+            secretName: {{ include "aaso.fullname" $root }}-admission
+            defaultMode: 0440
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
         {{- if $s.mcpToken }}
         - name: mcp-token
           secret:

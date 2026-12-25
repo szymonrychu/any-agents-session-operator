@@ -12,8 +12,10 @@ spec:
       {{- include "aaso.selector" . | nindent 6 }}
       app.kubernetes.io/component: api
   policyTypes: [Ingress]
-  {{- if or .Values.networkPolicy.apiIngressFrom .Values.mcpServer.enabled .Values.chat.enabled }}
   ingress:
+    # The admission webhook: a NetworkPolicy cannot name the API server.
+    - ports:
+        - {port: 9443, protocol: TCP}
     {{- with .Values.networkPolicy.apiIngressFrom }}
     - from:
         {{- toYaml . | nindent 8 }}
@@ -42,7 +44,6 @@ spec:
       ports:
         - {port: {{ .Values.mcpServer.port }}, protocol: TCP}
     {{- end }}
-  {{- end }}
 ---
 # Probes come from the node, which a NetworkPolicy does not keep out.
 apiVersion: networking.k8s.io/v1

@@ -15,23 +15,46 @@ MCP_CLIENT_LABEL=${MCP_CLIENT_LABEL:-aaso-test-mcp-client=true}
 
 k() { kubectl -n "$NAMESPACE" --request-timeout=30s "$@"; }
 op() { kubectl -n "$OPERATOR_NAMESPACE" --request-timeout=30s "$@"; }
-token_of() { k get secret "$pool-token" -o jsonpath='{.data.token}' | base64 --decode; }
+# token_secret and case_pool: a case that sends to a second pool while pool names another.
+token_of() { k get secret "${token_secret:-$pool-token}" -o jsonpath='{.data.token}' | base64 --decode; }
 auth() { printf 'Authorization: Bearer %s\n' "$(token_of)"; }
 api_call() { curl -fsS --max-time 15 -H @<(auth) "$API$1" "${@:2}"; }
 apply() { k apply -f - >&2; }
+# A pod may take its grace period, 180 s by default, and then its history is saved and erased.
+end_sessions() { # session/name...
+  k delete "$@" --ignore-not-found --timeout=300s && return
+  k get session,pod
+  k get session -o json | jq -c '.items[] | [.metadata.name, .metadata.finalizers, .status.conditions]' # what holds it
+  return 1
+}
+# A pool with a living Session cannot be deleted: first no new one, then those that live.
+end_pools() { # pool...
+  local pool sessions failed=0
+  for pool; do
+    [[ -n $(k get sessionpool "$pool" --ignore-not-found -o name) ]] || continue
+    k patch sessionpool "$pool" --type=merge -p '{"spec":{"agentRef":"uninstalled"}}' || failed=1
+    k wait --for=condition=Accepted=false "sessionpool/$pool" --timeout=60s || failed=1
+  done
+  for pool; do
+    sessions=$(k get session -o jsonpath="{range .items[?(@.spec.poolRef==\"$pool\")]}session/{.metadata.name} {end}") || failed=1
+    # shellcheck disable=SC2086 # a list of names
+    [[ -z $sessions ]] || end_sessions $sessions || failed=1
+    k delete sessionpool "$pool" --ignore-not-found --timeout=60s || failed=1
+  done
+  return "$failed"
+}
 cleanup() {
+  local sessions pools kinds f failed=0 # every step is tried
+  for f in $(compgen -A function cleanup_); do "$f" || failed=1; done # those of the cases
+  k delete webhook,schedule -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
   # The pools first, so that no new Session comes; a Session needs its Agent to go.
-  local sessions kinds failed=0 # every step is tried
-  k delete sessionpool,webhook,schedule -l aaso-test=true --ignore-not-found --timeout=60s || failed=1
-  # The pool's labels go into spec.labels, which no selector reads: by name.
-  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | test("^aaso-test(-|$)")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
-  # A pod may take its grace period, 180 s by default, and then its history is saved and erased.
+  pools=$(k get sessionpool -l aaso-test=true -o jsonpath='{.items[*].metadata.name}') || failed=1
   # shellcheck disable=SC2086 # a list of names
-  [[ -z $sessions ]] || k delete $sessions --ignore-not-found --timeout=300s || {
-    failed=1
-    k get session,pod
-    k get session -o json | jq -c '.items[] | [.metadata.name, .metadata.finalizers, .status.conditions]' # what holds it
-  }
+  end_pools $pools || failed=1
+  # Sessions of no pool, or of one that is gone. A pool's labels go into spec.labels: by name.
+  sessions=$(k get session -o json | jq -r '.items[] | select((.spec.poolRef // "" | test("^aaso-test(-|$)")) or .metadata.labels["aaso-test"] == "true") | "session/\(.metadata.name)"') || failed=1
+  # shellcheck disable=SC2086 # a list of names
+  [[ -z $sessions ]] || end_sessions $sessions || failed=1
   k delete agent,agentauth,agenthttpegress,agentmcpserver,pod,service,configmap,secret -l aaso-test=true \
     --ignore-not-found --timeout=90s || failed=1
   # A release before chat has no such kind.
@@ -58,7 +81,7 @@ wait_for() { # seconds, what, command...
     sleep 1
   done
 }
-claimed() { session=$(message "$2" pool "$pool" "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
+claimed() { session=$(message "$2" pool "${case_pool:-$pool}" "$1" | jq -r '.session // empty') && [[ -n $session ]]; }
 start() { wait_for 90 'Session' claimed "$1" "${2:-1}"; } # prompt [message id, for a case's next Session]
 send() { message "${2:-2}" session "$session" "$1" >/dev/null; } # text [message id]
 has() { events | jq -es "any(.[]; $1)" >/dev/null; }

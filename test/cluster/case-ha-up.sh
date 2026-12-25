@@ -24,13 +24,9 @@ if [[ -z ${transcript:-} ]]; then
     [[ -z ${forward:-} ]] || kill "$forward" 2>/dev/null || true
     op delete networkpolicy -l aaso-test=true --ignore-not-found >&2 || true
     [[ -z $KEEP ]] || return 0
-    k delete schedule,webhook,sessionpool -l "aaso-test-case=$case" --ignore-not-found --timeout=60s >&2 || true
+    k delete schedule,webhook -l "aaso-test-case=$case" --ignore-not-found --timeout=60s >&2 || true
     k delete pod "$HA_POD" --ignore-not-found --timeout=60s >&2 || true
-    local s
-    s=$(k get session -o json | jq -r --arg p "aaso-test-$case" \
-      '.items[] | select(.spec.poolRef == $p or .spec.poolRef == $p + "-churn") | "session/\(.metadata.name)"') || return 0
-    # shellcheck disable=SC2086 # a list of names
-    [[ -z $s ]] || k delete $s --ignore-not-found --timeout=120s >&2 || true
+    end_pools "aaso-test-$case" "aaso-test-$case-churn" >&2 || true
   }
 
   ha_pool() { # name, maxSessions: again, with the label of this case and a volume
