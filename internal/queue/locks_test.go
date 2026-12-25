@@ -60,6 +60,32 @@ func TestRemovingBesideAnEnqueue(t *testing.T) {
 	}
 }
 
+// A pass of the dispatcher locks the warm Sessions, and every event starts one. An event waits for
+// it: one that passes the locked rows by goes into the queue beside a free warm Session.
+func TestAnEventWaitsForAPass(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	warm(t, q, warmPool(1, 1))
+	s := idle(t, q)[0]
+	tx := must(q.db.Begin(ctx))(t)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rows as Warm locks them.
+	_, err := tx.Exec(ctx, `SELECT id FROM sessions WHERE warm IS NOT NULL AND ended_at IS NULL
+		ORDER BY created_at, id FOR UPDATE`)
+	check(t, err)
+	var out Stored
+	stored := blocked(t, q, tx, func() (err error) {
+		out, err = q.Store(ctx, Event{Pool: poolA, Prompt: "p", PoolGeneration: 1})
+		return err
+	})
+	check(t, tx.Commit(ctx))
+	check(t, <-stored)
+	if out.Session != s {
+		t.Errorf("stored %+v, the warm one is %s", out, s.Name)
+	}
+}
+
 // Forget changes several entries in an order of its own, so the sweep must not wait for one while
 // it holds others.
 func TestErasingEntriesBesideAForget(t *testing.T) {

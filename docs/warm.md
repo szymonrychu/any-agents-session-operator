@@ -50,7 +50,11 @@ and is [in no room](chat.md#who-is-in-a-room).
 - Events may start a little later while warm Sessions are replaced.
 - A warm Session older than 24 hours is replaced. The certificate of a run is valid for 7 days from
   the start of its pod.
-- A waiting session uses a changed Secret once Kubernetes has updated the file, unless an init container or a sidecar has already sent a request with that credential; from its first such request on, a session keeps the value until its pod ends. A new image under the same tag is not noticed until the 24 hours are over; deleting the warm Sessions helps at once.
+- A warm Session uses a changed Secret once Kubernetes has updated the file. The exception: one of
+  its init containers or sidecars already sent a request with that credential. From the first such
+  request on, a Session keeps the value until its pod ends.
+- A new image under the same tag is not noticed until the 24 hours are over. Deleting the warm
+  Sessions helps at once.
 - A Secret that an Agent gives to a container as an environment variable is fixed when the pod
   starts.
 - A warm Session that fails is not repaired. It ends, and its pool makes no new one for one minute.

@@ -81,9 +81,10 @@ func (d slots) Enqueue(ctx context.Context, s *v1alpha1.Session) error {
 	}
 	// For an event of a pool the row is there already and keeps its own trigger; this one is of
 	// a Session made with kubectl.
-	_, err = d.queue.EnqueueSession(ctx, ref, string(s.UID), poolOf(s), int(s.Spec.Priority),
+	item, err := d.queue.EnqueueSession(ctx, ref, string(s.UID), poolOf(s), int(s.Spec.Priority),
 		queue.Trigger{Kind: "resource", At: s.CreationTimestamp.Time}, queue.Log{Hours: hours})
-	if err != nil || s.Spec.Prompt == "" {
+	// A warm one gets its prompt from the event that takes it, under the same id as this one.
+	if err != nil || s.Spec.Prompt == "" || item.Kind == queue.KindWarm {
 		return err
 	}
 	// The starting prompt is the first message.

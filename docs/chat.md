@@ -143,8 +143,8 @@ The agent has them on the MCP server `session` inside the wrapper, with or witho
 | `chat_history` | `chat`, `limit`, `after` | the messages of the room, newest first. `limit` is 1 to 200, default 50; `after` is the `next` of the page before |
 
 A call goes from the wrapper to the chat port through the sidecar, which adds the key of the run.
-The operator checks that the key is of the current run of a Session that is Starting or Running,
-and writes who sent a message. The agent cannot choose it.
+The operator checks that the key is of the current run of a Session that is Warm, Starting or
+Running, and writes who sent a message. The agent cannot choose it.
 
 ## Sending
 
@@ -239,8 +239,8 @@ slot.
   Claude Code attaches it if it exists.
 - Claude Code has tools of its own named `SendMessage` and `ListAgents`. They do not leave the
   pod.
-- A run may send while it is the current run of its Session and Starting or Running. So an agent
-  can still send while it answers the stop message. If it was stopped, an answer to it gets
+- A run may send while it is the current run of its Session and Warm, Starting or Running. So an
+  agent can still send while it answers the stop message. If it was stopped, an answer to it gets
   `not_found`.
 - The texts are stored and sent unmasked, as written, known token shapes too.
 - A pool whose room is missing is `Accepted: False` and its messages [wait](references.md).
