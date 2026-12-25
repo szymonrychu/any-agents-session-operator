@@ -13,7 +13,7 @@ import (
 // rawCommand is text as it goes to a living session without the prompt of the room, or "".
 func rawCommand(spec v1alpha1.AgentsChatSpec, text string) string {
 	if _, _, ok := session.SlashCommand(text); ok && spec.EnableSlashCommands {
-		return strings.TrimLeftFunc(text, func(r rune) bool { return session.IsSpace(r) || session.Ignorable(r) })
+		return strings.TrimLeftFunc(text, func(r rune) bool { return unicode.IsSpace(r) || session.Ignorable(r) })
 	}
 	if spec.EnableExclCommands && session.ShellCommand(text) != "" {
 		return text
@@ -59,7 +59,7 @@ func shellWord(text string) string {
 	if cmd == "" {
 		return ""
 	}
-	return strings.FieldsFunc(cmd[1:], session.IsSpace)[0]
+	return strings.Fields(cmd[1:])[0]
 }
 
 // What follows is the rule of any-agents-matrix-connector 0.5.1 (internal/prompt).
@@ -80,8 +80,6 @@ var fileEndings = func() map[string]bool {
 // atWords are the "@" words of text that attach a path or start a subagent. Claude Code takes an
 // "@" only at the start, after white space or after one of four full stops and marks.
 func atWords(text string) []string {
-	// Claude Code turns U+0085 into a new line; for its slash commands it is no white space.
-	text = strings.ReplaceAll(text, "\u0085", "\n")
 	text = strings.Map(func(r rune) rune {
 		if session.Ignorable(r) {
 			return -1
@@ -91,7 +89,7 @@ func atWords(text string) []string {
 	var out []string
 	prev := ' '
 	for i, r := range text {
-		if r == '@' && (session.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) {
+		if r == '@' && (unicode.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) {
 			if word, acts := atWord(text[i+1:]); acts {
 				out = append(out, "@"+word)
 			}
@@ -118,7 +116,7 @@ func atWord(rest string) (word string, acts bool) {
 		word = `"` + token + `"`
 	} else {
 		token = rest
-		if end := strings.IndexFunc(token, session.IsSpace); end >= 0 {
+		if end := strings.IndexFunc(token, unicode.IsSpace); end >= 0 {
 			token = token[:end]
 		}
 		word = token
