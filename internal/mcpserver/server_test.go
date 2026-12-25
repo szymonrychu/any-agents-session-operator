@@ -37,6 +37,7 @@ import (
 	"github.com/szymonrychu/any-agents-session-operator/internal/api"
 	"github.com/szymonrychu/any-agents-session-operator/internal/archive"
 	"github.com/szymonrychu/any-agents-session-operator/internal/mcpauth"
+	"github.com/szymonrychu/any-agents-session-operator/internal/metrics"
 	"github.com/szymonrychu/any-agents-session-operator/internal/queue"
 	"github.com/szymonrychu/any-agents-session-operator/internal/wrapperclient"
 )
@@ -64,6 +65,14 @@ type fakeQueue struct {
 	triggers []queue.TriggerEntry
 	chat     []queue.ChatMessage // newest first
 	fail     error               // of Enqueue
+	usage    metrics.Usage
+	days     []queue.TokenDay
+}
+
+func (q *fakeQueue) Usage(context.Context) (metrics.Usage, error) { return q.usage, nil }
+
+func (q *fakeQueue) TokenDays(context.Context, queue.TokenFilter) ([]queue.TokenDay, error) {
+	return q.days, nil
 }
 
 func (q *fakeQueue) ListChat(_ context.Context, f queue.ChatFilter) ([]queue.ChatMessage, bool, error) {
@@ -246,7 +255,12 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 	objects = append(objects, object("team", "s"), &v1alpha1.SessionPool{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "p"},
 		Spec:       v1alpha1.SessionPoolSpec{MaxSessions: 2},
-	}, &v1alpha1.AgentsChat{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "room"}})
+	}, &v1alpha1.AgentsChat{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "room"}},
+		&v1alpha1.AgentAuth{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "login"},
+			Spec: v1alpha1.AgentAuthSpec{MonitorUsage: true,
+				APIKey: &v1alpha1.AuthSecret{SecretKeyRef: v1alpha1.SecretKeyRef{Name: "claude", Key: "key"}}},
+		})
 	e := &env{t: t, archive: &fakeArchive{}, wrapper: &fakeWrapper{}, queue: &fakeQueue{}}
 	e.kube = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(funcs).Build()
 	pool := queue.PoolRef{Namespace: "team", Name: "p"}
@@ -272,11 +286,13 @@ func newEnv(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *en
 		{Run: 1, Seq: 1, Data: json.RawMessage(`{"type":"user.message","text":"<hi>"}`)},
 		{Run: 1, Seq: 2, Data: json.RawMessage(`{"type":"agent.message","text":"hello"}`)},
 	}
+	e.queue.usage.Cost = map[string]float64{"team/login": 1.5}
+	e.queue.days = []queue.TokenDay{{Day: started, Agent: "team/agent", Model: "m", Input: 1, Output: 2}}
 	dir := t.TempDir()
 	check(t, os.WriteFile(filepath.Join(dir, "admin"), []byte(adminToken), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "mcp"), []byte(mcpToken), 0o600))
 	a := &api.Server{
-		Client: e.kube, Queue: e.queue, Archive: e.archive, Wrapper: e.wrapper,
+		Client: e.kube, Reader: e.kube, Queue: e.queue, Archive: e.archive, Wrapper: e.wrapper,
 		AdminTokenFile: filepath.Join(dir, "admin"), Namespaces: []string{"team"},
 	}
 	plain := httptest.NewServer(a.Handler())
@@ -393,6 +409,8 @@ func TestEveryToolHasItsAPICall(t *testing.T) {
 		{"chat_message_list", "GET", "/v1/chats/team/room/messages", "", map[string]any{"namespace": "team", "chat": "room"}, nil},
 		{"chat_message_get", "GET", "/v1/chats/team/room/messages/" + chatID.String(), "",
 			map[string]any{"namespace": "team", "chat": "room", "id": chatID}, nil},
+		{"usage_list", "GET", "/v1/usage", "", map[string]any{}, nil},
+		{"usage_token_list", "GET", "/v1/usage/tokens", "", map[string]any{}, nil},
 		{"message_send", "POST", "/v1/messages", `{"id":"m1","namespace":"team","pool":"p","text":"go"}`,
 			map[string]any{"id": "m1", "namespace": "team", "pool": "p", "text": "go"},
 			func(e *env) bool { return len(e.queue.items) == 4 && e.queue.items[3].Prompt == "go" }},

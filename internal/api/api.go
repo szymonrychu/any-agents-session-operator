@@ -168,6 +168,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/sessions/{ns}/{name}/stop", s.stop)
 	v1("GET /v1/triggers", s.listTriggers)
 	v1("GET /v1/triggers/{id}", s.getTrigger)
+	v1("GET /v1/usage", s.getUsage)
+	v1("GET /v1/usage/tokens", s.getTokens)
 	v1("GET /v1/chats", s.listChats)
 	v1("GET /v1/chats/{ns}/{chat}/messages", s.listChatMessages)
 	v1("GET /v1/chats/{ns}/{chat}/messages/{id}", s.getChatMessage)
