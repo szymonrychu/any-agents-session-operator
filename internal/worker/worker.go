@@ -37,6 +37,8 @@ type Queue interface {
 	Redeliver(ctx context.Context, messageID uuid.UUID, attempt int) error
 	Purge(ctx context.Context, keep time.Duration) error
 	Drop(ctx context.Context, itemID uuid.UUID, reason string) error
+	Warm(ctx context.Context, pools []queue.WarmPool) ([]queue.Item, error)
+	Unused(ctx context.Context, s queue.SessionRef, uid, reason string) (bool, error)
 	Sending(ctx context.Context, messageID uuid.UUID, run int32) error
 	Unconfirmed(ctx context.Context, messageID uuid.UUID) error
 	RecordRun(ctx context.Context, r queue.Run, hours int32) error
