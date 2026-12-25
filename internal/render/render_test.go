@@ -455,7 +455,8 @@ func TestGuardrails(t *testing.T) {
 		"envs[0].name": agent(func(a *v1alpha1.AgentSpec) {
 			a.Envs = []corev1.EnvVar{{Name: "HTTPS_PROXY", Value: "http://elsewhere"}}
 		}),
-		"stopMessage": agent(func(a *v1alpha1.AgentSpec) { a.StopMessage = "/compact" }),
+		"stopMessage":  agent(func(a *v1alpha1.AgentSpec) { a.StopMessage = "/compact" }),
+		"stopMessage:": agent(func(a *v1alpha1.AgentSpec) { a.StopMessage = "!git push" }),
 		"stopHooks[0].shell": agent(func(a *v1alpha1.AgentSpec) {
 			a.StartHooks = []v1alpha1.Hook{{Name: "a", Shell: strings.Repeat("a", 256<<10)}}
 			a.StopHooks = []v1alpha1.Hook{{Name: "b", Shell: strings.Repeat("b", 256<<10+1)}}

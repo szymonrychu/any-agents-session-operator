@@ -179,9 +179,15 @@ func TestRemovingAQueuedItemFinishesItsSession(t *testing.T) {
 	}
 }
 
-// A slash command leaves no marker in the transcript: one that may have reached a pod is not
+// A slash or shell command leaves no marker in the transcript: one that may have reached a pod is not
 // sent to the next one.
 func TestACommandOfUnknownFateIsNotRepeated(t *testing.T) {
+	for _, command := range []string{"/compact", "!echo x"} {
+		t.Run(command, func(t *testing.T) { commandNotRepeated(t, command) })
+	}
+}
+
+func commandNotRepeated(t *testing.T, command string) {
 	w := newWorld(t)
 	w.idle(0)
 	w.options = func(o *worker.Options) { o.ContinueBackoff = 100 * time.Millisecond }
@@ -193,18 +199,18 @@ func TestACommandOfUnknownFateIsNotRepeated(t *testing.T) {
 	first.mu.Lock()
 	first.loseNext = true
 	first.mu.Unlock()
-	w.send(name(one), "m1", "/compact")
+	w.send(name(one), "m1", command)
 	w.eventually("the state", func() bool {
 		messages, err := w.queue.Messages(context.Background(), queue.SessionRef{Namespace: w.ns, Name: name(one)})
 		must(t, err)
 		return len(messages) == 2 && messages[1].State == queue.MessageUnconfirmed
 	})
-	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "/compact"}) {
+	if got := w.done(name(one)); !slices.Equal(got, []string{"one", command}) {
 		t.Errorf("processed %v", got)
 	}
 	w.eventually("the continued run", func() bool { return w.session(name(one)).Run == 2 })
 	time.Sleep(500 * time.Millisecond)
-	if got := w.done(name(one)); !slices.Equal(got, []string{"one", "/compact"}) {
+	if got := w.done(name(one)); !slices.Equal(got, []string{"one", command}) {
 		t.Errorf("repeated: %v", got)
 	}
 }

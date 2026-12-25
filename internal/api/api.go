@@ -65,6 +65,7 @@ type Server struct {
 
 	Poll      time.Duration // session status and archive polling of streams (1s)
 	Heartbeat time.Duration // 15s
+	WriteWait time.Duration // a stream ends when a write is not taken in time (10s)
 	GapWait   time.Duration // wait for the archive to fill what a pod dropped (30s)
 	RunWait   time.Duration // wait for a run to be marked complete before it is given up (2m)
 

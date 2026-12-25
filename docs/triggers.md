@@ -199,6 +199,10 @@ networkPolicy:
   also in the middle of a path and in `json`; the filter sees the nulls.
 - A field asked of a text or a list, such as `.body.action.name` when `action` is a text, cannot be
   printed: the event is `failed`, `template`.
+- Begin a template with your own words. If it begins with text from the event, its sender can run
+  `/command` and `!command` in the session. Own words in front do not help against `@path`: Claude
+  Code adds that file to the conversation wherever the word stands. The operator does not check
+  templates.
 
 ### Reuse
 
@@ -319,8 +323,8 @@ the day they go back runs twice. With `30 2 * * *` in `Europe/Warsaw` there is n
 Webhooks and input from outside:
 
 - A path is not a login. Without `auth` anyone who knows the address starts Sessions.
-- Text from outside goes into the prompt as it is. Write the template with that in mind; if it
-  starts with the event's text, a `/command` in it runs.
+- Text from outside goes into the prompt as it is.
+  [Write the template](#login-filter-and-prompts) with that in mind.
 - With `reuse: true` all events of a Webhook share one conversation, unrelated pull requests too.
 - A sender that repeats a delivery starts it twice.
 - Agents that trigger each other over GitHub go on for ever, unless the filter leaves out their

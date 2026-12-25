@@ -68,6 +68,8 @@ func TestUsage(t *testing.T) {
 	h.want(http.StatusOK, adminToken, "GET", "/v1/usage/tokens?since=2026-01-01&until=2026-04-02", nil)
 	h.want(http.StatusOK, adminToken, "GET", "/v1/usage/tokens?since=2026-01-01&until=2026-01-01", nil)
 	h.want(http.StatusBadRequest, adminToken, "GET", "/v1/usage/tokens?since=2026-01-01&until=2026-04-03", nil)
+	// The default since is the 1st of this month, after this until.
+	h.want(http.StatusBadRequest, adminToken, "GET", "/v1/usage/tokens?until=2026-01-01", nil)
 	for _, path := range []string{"/v1/usage", "/v1/usage/tokens"} {
 		h.want(http.StatusForbidden, "pool-a", "GET", path, nil)
 	}

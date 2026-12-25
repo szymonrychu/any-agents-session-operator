@@ -53,7 +53,7 @@ A limit is reached when the figure is equal to it or above it. One reached limit
 
 ## The condition of the pool
 
-A pool with an enabled limit has the condition `WithinUsageLimit`.
+A pool with an enabled limit that can work has the condition `WithinUsageLimit`.
 
 | Status | Reason | Message, for example |
 |---|---|---|
@@ -142,9 +142,8 @@ Whose figure it is:
 What can go wrong:
 
 - An agent can forge the figures of its own login, as it can forge its tokens.
-- A false percentage lasts a week at most. False dollars hold the pool until the month ends or the
+- A false percentage lasts 8 days at most. False dollars hold the pool until the month ends or the
   limit is raised.
 
 Before it ends Claude, the wrapper waits until 1 s has passed since the last event, so that the
-last report gets out. With a grace period of only a few seconds this wait can leave no time for
-stop hooks. An `Agent` cannot set `terminationGracePeriodSeconds` below 30.
+last report gets out.

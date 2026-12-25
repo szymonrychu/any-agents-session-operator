@@ -543,12 +543,6 @@ func (d *dispatcher) deliver(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// command reports a text the transcript would hold no marker of.
-func command(text string) bool {
-	_, _, ok := session.SlashCommand(text)
-	return ok
-}
-
 // waiting looks after a Session that waits without a place in the queue: it queues the next
 // run when that is due, and wakes one whose wait was removed.
 func (d *dispatcher) waiting(ctx context.Context, s *v1alpha1.Session) error {
@@ -628,7 +622,7 @@ func (d *dispatcher) send(ctx context.Context, ref queue.SessionRef, uid types.U
 			}
 			// A command has no marker, so it is recorded before it goes: the same pod knows it
 			// by its id, another one must not get it.
-			marked := command(m.Text)
+			marked := session.Command(m.Text) // the transcript would hold no marker of it
 			if marked && m.SentRun != 0 && m.SentRun != run {
 				if err := d.Queue.Unconfirmed(ctx, m.ID); err != nil {
 					slog.Error("closing a command failed", "namespace", ref.Namespace, "session", ref.Name, "run", run, "err", err)

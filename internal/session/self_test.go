@@ -60,7 +60,7 @@ func (h *harness) completed(n int) {
 
 func TestSelfCommandRefusals(t *testing.T) {
 	h := selfHarness(t, []string{busyTurn})
-	for _, c := range [][2]string{{"compact", ""}, {"/exit", ""}, {"/compact", "/config"}} {
+	for _, c := range [][2]string{{"compact", ""}, {"/exit", ""}, {"/compact", "/config"}, {"/compact", "!ls"}} {
 		if err := h.sess.SelfCommand(c[0], c[1]); !errors.Is(err, ErrSlashCommand) {
 			t.Errorf("SelfCommand(%q, %q) = %v, want ErrSlashCommand", c[0], c[1], err)
 		}

@@ -188,7 +188,7 @@ of this month (UTC).
 `GET /v1/usage/tokens?since=&until=&agent=&model=` answers
 `{"tokens": [{"day", "agent", "model", "input", "output", "cacheRead", "cacheCreation"}]}`,
 oldest first. Days are UTC, written as `2026-12-24`; `since` and `until` are both included and
-default to the 1st of this month and today. More than 92 days, or a day that cannot be read, is
+default to the 1st of this month and today. More than 92 days, an `until` before `since`, or a day that cannot be read, is
 400 `bad_request`. `agent` is `<namespace>/<name>`.
 
 ## What a Session can reach
@@ -218,7 +218,7 @@ A stream also ends when its API copy stops, as in an upgrade: resume it the same
 
 An event `gap` means the events up to its id are lost to the stream. `run.complete` closes a
 run (its seq is 9223372036854775807); the events of the next run follow it. Comment lines are
-heartbeats. A client that stops reading is disconnected.
+heartbeats. A client that stops reading is disconnected: each write has 10 s to be taken.
 
 One API copy serves at most 32 streams at once, at most 16 of them with the tokens of one pool
 (an admin's streams count for the 32 only). Above that the answer is 503 `too_many_streams`.
@@ -393,7 +393,7 @@ One API copy serves at most 8 of the three reads at once; a further one gets 503
 | Delivery of a Webhook | Not deduped: a sender that repeats it starts it twice. |
 | Message that is `pending` | Sent until Claude has recorded it. It stays `pending` until then; a pod that may have it is asked, the message is not typed twice. One typed during a long tool call waits for its end, and later messages wait behind it; the `interrupt` lane does not. |
 | Message that is `delivered` | Claude recorded it; a resumed conversation has it. If its run dies before the transcript is saved, it is `pending` again and runs again. |
-| Slash command, as message or prompt | At most once. |
+| Slash or shell command, as message or prompt | At most once. |
 
 A message that an interrupt stopped before Claude recorded it is `delivered` with `reason`
 `interrupted` and is not sent again.
@@ -401,6 +401,10 @@ A message that an interrupt stopped before Claude recorded it is `delivered` wit
 A slash command is never repeated. Custom commands, skills, `/compact` and `/clear` are
 `delivered` once recorded; others (`/cost`, `/model`) leave no record and are `unconfirmed`
 (it may or may not have run; send it again with a new `id` if it should).
+
+A [shell command](wrapper.md#shell-commands) (`!`) is never repeated either. It is `delivered`
+once it is over. One that runs longer than 30 seconds is `unconfirmed`, though it runs on; until
+then other messages to its Session wait. Its output is in the history all the same.
 
 The transcript of a running Session is saved right after a message is delivered, every
 `--save-interval` (30s) while it grows, and at the end of each turn.

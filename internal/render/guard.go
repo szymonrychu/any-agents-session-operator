@@ -163,8 +163,8 @@ func checkHooks(spec v1alpha1.AgentSpec) error {
 	if len(spec.StopMessage) > maxStopMessage {
 		return fmt.Errorf("stopMessage: more than %d bytes", maxStopMessage)
 	}
-	if _, _, ok := session.SlashCommand(spec.StopMessage); ok {
-		return errors.New("stopMessage: must not be a slash command")
+	if session.Command(spec.StopMessage) {
+		return errors.New("stopMessage: must not be a slash or shell command")
 	}
 	return nil
 }
