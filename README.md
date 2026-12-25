@@ -229,10 +229,20 @@ The spec of the claim is passed on unchecked, `volumeName`, `selector` and `data
 So whoever may create a `Session` or a `SessionPool` can use the operator's right to create claims.
 They can copy any claim or snapshot of the namespace, or bind a free volume of the cluster.
 
+### Warm sessions
+
+A pool with `warmSessions` keeps empty Sessions ready, in the phase `Warm`: the pod runs, Claude
+does not. The next event takes one. See [docs/warm.md](docs/warm.md).
+
 ### Usage limits
 
 A pool with `maxUsageThreshold` starts no new Session once its login has used that much. The
 `AgentAuth` needs `monitorUsage: true`. See [docs/usage.md](docs/usage.md).
+
+## Upgrading from 0.13.0
+
+Nothing changes for a pool without [`warmSessions`](#warm-sessions). Running Sessions go on, and
+the Agents can keep their wrapper image. The migration adds two columns and changes one index.
 
 ## Upgrading from 0.12.0
 

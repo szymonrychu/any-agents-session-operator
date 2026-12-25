@@ -1,0 +1,29 @@
+# A pool that keeps one empty Session ready for the next event. See docs/warm.md. The Claude token
+# is in the Secret claude-login of the namespace.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentAuth
+metadata:
+  name: claude
+spec:
+  subscription:
+    secretKeyRef: {name: claude-login, key: token}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: Agent
+metadata:
+  name: warm
+spec:
+  authRef: claude
+  harness:
+    image: ghcr.io/szymonrychu/any-agents-session-wrapper:0.12.0
+  startHooks:
+    - {name: greet, shell: "date"}
+---
+apiVersion: any-agents.io/v1alpha1
+kind: SessionPool
+metadata:
+  name: warm
+spec:
+  agentRef: warm
+  maxSessions: 3
+  warmSessions: 1

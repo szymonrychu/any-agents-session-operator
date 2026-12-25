@@ -96,7 +96,7 @@ condition `Accepted` of the `AgentsChat`.
 
 A Session is a member by its `chatRefs` while it is [alive](triggers.md#alive-or-ended). One that
 waits for a slot of its pool has no object yet and counts by the `chatRefs` of the pool. A
-Session that was stopped or deleted by hand is out at once.
+Session that was stopped or deleted by hand is out at once. A [warm Session](warm.md) is no member.
 
 | State | The Session |
 |---|---|
