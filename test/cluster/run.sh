@@ -262,7 +262,11 @@ YAML
     k wait --for=condition=Accepted webhook/aaso-test --timeout=120s >&2 || return
   fi
 
-  kubectl -n "$OPERATOR_NAMESPACE" port-forward "svc/$api_service" :8080 >"$tmp/port-forward" 2>&1 &
+  # The last ready copy: history-load fills every stream place of the first (api_pod_ip).
+  local api_pod
+  api_pod=$(op get pod -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=api" -o json |
+    jq -er '[.items[] | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | last | .metadata.name // empty') || return
+  kubectl -n "$OPERATOR_NAMESPACE" port-forward "pod/$api_pod" :8080 >"$tmp/port-forward" 2>&1 &
   port_forward=$!
   local port='' end=$((SECONDS + 30))
   until port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$tmp/port-forward") && [[ -n $port ]]; do
