@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1078,6 +1079,7 @@ func (s *Session) endTurnLocked(t *turn, how outcome, final, reason string) {
 			s.emit(Event{Type: events.MessageDropped, MessageID: m.id, TurnID: m.turn.id, Reason: dropReason})
 		}
 	}
+	s.awaitQueuedLocked(t)
 	took := time.Since(t.started).Milliseconds()
 	end := Event{Type: events.TurnFailed, TurnID: t.id, Reason: reason, DurationMS: &took}
 	switch how {
@@ -1092,6 +1094,33 @@ func (s *Session) endTurnLocked(t *turn, how outcome, final, reason string) {
 		return
 	}
 	s.selfLocked()
+}
+
+// awaitQueuedLocked gives up the messages typed into t that claude still has not recorded a while
+// after its end, if the session is idle then: no later turn would show that they are gone, and
+// nobody sends them again before they are dropped. A later turn drops them when it ends.
+func (s *Session) awaitQueuedLocked(t *turn) {
+	unread := func(m *message) bool { return m.turn == t && !m.delivered && !m.dropped }
+	if !slices.ContainsFunc(slices.Collect(maps.Values(s.queued)), unread) {
+		return
+	}
+	time.AfterFunc(s.cfg.Timings.QueuedWait, func() {
+		s.flushTranscript()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.state != StateReady || s.cur != nil {
+			return
+		}
+		for id, m := range s.queued {
+			if unread(m) {
+				m.dropped = true
+				delete(s.queued, id)
+				s.retired[id] = true // it is not to run beside the one sent again
+				s.emit(Event{Type: events.MessageDropped, MessageID: id, TurnID: t.id, Reason: "not_delivered"})
+			}
+		}
+		s.selfLocked() // a command may have waited for these messages
+	})
 }
 
 // dropMessagesLocked gives up on every message not read yet and emits their events.

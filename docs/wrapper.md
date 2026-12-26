@@ -42,7 +42,7 @@ longer timeout than that. A text typed into a running turn is answered at once, 
 | `unknown` | never typed: send it |
 | `typed` | claude has it in memory only: a crash loses it |
 | `confirmed` | it is in the transcript: a resume of that transcript knows it |
-| `dropped` | claude gave it up: it exited, the turn failed or was interrupted first |
+| `dropped` | claude gave it up: it exited, the turn failed or was interrupted first, or never recorded it |
 
 A slash command is typed as several pastes of at most 400 runes and 2 line breaks, since Claude
 Code 2.1.357 runs none in a paste over 800 UTF-16 units or 2 line breaks, which it marks as pasted
@@ -57,7 +57,9 @@ turn is recorded at the next tool boundary, or when the turn ends, so it can sta
 as long as a tool or a reply takes. It may still become `confirmed` later, even from `dropped`.
 A repeated id is never typed again: it answers `disposition: duplicate` with the present state.
 `message.dropped` names a message to send again under a new id; a turn interrupted before
-claude recorded its text drops it without that event.
+claude recorded its text drops it without that event. A
+message typed into a turn that claude has not recorded 10s after the turn's end, with no other
+turn running, is given up with that event too.
 
 `disposition` is `started`, `delivered`, `duplicate` or `queued`. A slash command is confirmed
 only when typed to an idle claude that records it: custom commands, skills, `/compact` and
