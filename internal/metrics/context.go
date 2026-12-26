@@ -27,7 +27,7 @@ const (
 // Context is how full the agents of a run are.
 type Context struct {
 	Main      *AgentContext      `json:"main,omitempty"`
-	Subagents []*SubagentContext `json:"subagents"`
+	Subagents []*SubagentContext `json:"subagents,omitzero"`
 }
 
 // AgentContext is one agent. A context is what the request of a message sent: input, cache read

@@ -69,6 +69,7 @@ type fakeQueue struct {
 	fail     error // of Enqueue
 	usage    metrics.Usage
 	days     []queue.TokenDay
+	context  string // of every run, as JSON
 }
 
 func (q *fakeQueue) Living(context.Context, string) ([]queue.Living, error) { return q.living, nil }
@@ -98,7 +99,11 @@ func (q *fakeQueue) AddMessage(_ context.Context, to queue.SessionRef, id, text 
 }
 
 func (q *fakeQueue) RunContext(context.Context, string, int32) (*metrics.Context, error) {
-	return nil, nil
+	if q.context == "" {
+		return nil, nil
+	}
+	out := &metrics.Context{}
+	return out, json.Unmarshal([]byte(q.context), out)
 }
 
 func (q *fakeQueue) Usage(context.Context) (metrics.Usage, error) { return q.usage, nil }
@@ -562,6 +567,19 @@ func TestWarmSessionsAreListed(t *testing.T) {
 	got := e.object("queue_list", map[string]any{"namespace": "team", "pool": "p"})
 	if counts := got["counts"].(map[string]any); len(got["items"].([]any)) != 3 || counts["warm"] != 1.0 || counts["running"] != 1.0 {
 		t.Errorf("queue_list: %v", got)
+	}
+}
+
+func TestSessionListOmitsSubagents(t *testing.T) {
+	e := newEnv(t, interceptor.Funcs{})
+	for _, subagents := range []string{`[]`, `[{"id":"a"}]`} {
+		e.queue.context = `{"main":{"tokens":7},"subagents":` + subagents + `}`
+		for omit, want := range map[bool]bool{false: true, true: false} {
+			got := e.all("session_list", "sessions", map[string]any{"omitSubagents": omit})[0]["context"].(map[string]any)
+			if _, has := got["subagents"]; has != want || got["main"] == nil {
+				t.Errorf("omitSubagents %v of %s: %v", omit, subagents, got)
+			}
+		}
 	}
 }
 

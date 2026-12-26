@@ -13,7 +13,7 @@ In the cluster the address is `http://<fullname>-mcp-server.<release namespace>.
 
 | Tool | Arguments | API call |
 |---|---|---|
-| `session_list` | `namespace`, `pool`, `agent`, `phase`, `labels`, `after` | `GET /v1/sessions` |
+| `session_list` | `namespace`, `pool`, `agent`, `phase`, `labels`, `after`, `omitSubagents` | `GET /v1/sessions` |
 | `session_get` | `namespace`, `name` | `GET /v1/sessions/{ns}/{name}` |
 | `message_list` | `namespace`, `name`, `after` | `GET /v1/sessions/{ns}/{name}/messages` |
 | `history_list` | `namespace`, `agent`, `pool`, `labels`, `since`, `until`, `limit`, `after` | `GET /v1/history` |
@@ -42,6 +42,10 @@ Of these 24 tools the first sixteen only read and are marked read-only; the othe
 filters and fields mean what they mean in the API. `labels` is a list of `key=value`, all of
 which must match; an empty `pool` of `session_list` selects the Sessions without a pool, and
 `phase` `Warm` the empty ones that no event has taken yet.
+
+`omitSubagents: true` of `session_list` leaves the subagents out of each
+[context](api.md#context); that of the main agent stays. It has no equivalent in the API. Set it
+unless you need how full subagents are, as they can be most of the answer.
 
 `session_list` and `session_get` give the `uid` and the `key` of a living Session; an ended one is
 `not_found`. `history_get` with a `uid` and a `run` (runs count from 1) reads that run, which is
