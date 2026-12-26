@@ -100,6 +100,15 @@ YAML
     local h
     h=$(op get lease any-agents-webhook -o jsonpath='{.spec.holderIdentity}') && [[ $h == *_* && $h != "$1" && $h != aaso-test_* ]]
   }
+  ha_fresh() { # sets before: the holder of the webhook lease, renewed in the last 5 s
+    before=$(op get lease any-agents-webhook -o json | jq -er \
+      '.spec | select(now - (.renewTime | sub("[.][0-9]+"; "") | fromdateiso8601) < 5) | .holderIdentity')
+  }
+  ha_lost() { # pod that had to restart
+    op get lease any-agents-webhook -o yaml
+    op get pods -l "app.kubernetes.io/instance=$RELEASE" -o wide
+    op logs "$1" --tail=100
+  }
   ha_direct() { # url, or nothing to stop
     k exec "$HA_POD" -- sh -c "echo $1 >/tmp/direct" || fail 'the sender to one copy was not told'
   }
@@ -129,15 +138,22 @@ YAML
     done
     # The webhook leader loses its lease while events arrive at it: another takes the work over.
     wait_for 60 'holder of every lease' ha_leases_held
-    before=$(op get lease any-agents-webhook -o jsonpath='{.spec.holderIdentity}')
+    # The lease of a killed leader keeps its name until it runs out: wait for a live holder.
+    wait_for 60 'live holder of the webhook lease' ha_fresh
     holder=${before%%_*}
     ip=$(op get pod "$holder" -o jsonpath='{.status.podIP}')
     restarts=$(ha_restarts "$holder")
     ha_direct "http://$ip:${WEBHOOK##*:}/hooks/$hooks"
     sleep 16 # one takes 14 s: from now on some are always on their way
-    check 'the lease was not taken away' op patch lease any-agents-webhook --type=merge \
-      -p "{\"spec\":{\"holderIdentity\":\"aaso-test_x\",\"renewTime\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)\",\"leaseDurationSeconds\":20}}"
-    wait_for 90 "control: restart of $holder, which lost the lease" ha_restarted "$holder" "$restarts"
+    check "the lease was not taken away from $before" op patch lease any-agents-webhook --type=json \
+      -p "[{\"op\":\"test\",\"path\":\"/spec/holderIdentity\",\"value\":\"$before\"},
+        {\"op\":\"replace\",\"path\":\"/spec/holderIdentity\",\"value\":\"aaso-test_x\"},
+        {\"op\":\"replace\",\"path\":\"/spec/renewTime\",\"value\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)\"},
+        {\"op\":\"replace\",\"path\":\"/spec/leaseDurationSeconds\",\"value\":20}]"
+    (wait_for 90 "control: restart of $holder, which lost the lease" ha_restarted "$holder" "$restarts") || {
+      ha_lost "$holder" >&2
+      exit 1
+    }
     ha_direct ''
     ended=$(ha_ended "$holder" '.finishedAt | fromdateiso8601') || fail "no end of $holder"
     ha_under() { ha_records_get && ha_under_way "$ended" "$tmp/$case.records"; }
