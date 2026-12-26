@@ -44,6 +44,11 @@ type sessionArgs struct {
 
 func (a sessionArgs) target() string { return a.Namespace + "/" + a.Name }
 
+type sessionListArgs struct {
+	api.SessionFilter
+	OmitSubagents bool `json:"omitSubagents,omitempty" jsonschema:"true leaves out the context of subagents, so the answer is much smaller; set it unless you need how full subagents are"`
+}
+
 type messageListArgs struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
@@ -142,6 +147,21 @@ func each[T any](entries []T) iter.Seq2[T, error] {
 	}
 }
 
+// withoutSubagents drops the context of subagents before the pages are cut, so more fit on one.
+func withoutSubagents(entries iter.Seq2[api.SessionView, error]) iter.Seq2[api.SessionView, error] {
+	return func(yield func(api.SessionView, error) bool) {
+		for v, err := range entries {
+			// The list has its own copy of the context.
+			if v.Context != nil {
+				v.Context.Subagents = nil
+			}
+			if !yield(v, err) {
+				return
+			}
+		}
+	}
+}
+
 // from drops the entries up to the one named after, which must still be there.
 func from[T any](entries []T, after string, key func(T) string) ([]T, error) {
 	if after == "" {
@@ -163,8 +183,12 @@ const contextHelp = "context says how full the main agent and each subagent are,
 func (s *server) tools() {
 	a := s.api
 	add(s, "session_list", "List Sessions. The uid of one names its runs in history_get. "+contextHelp+" While there is a next, pass it as after.", false, nil,
-		func(ctx context.Context, f api.SessionFilter) (any, error) {
-			return list("sessions", a.Sessions(ctx, api.Trusted, f),
+		func(ctx context.Context, in sessionListArgs) (any, error) {
+			sessions := a.Sessions(ctx, api.Trusted, in.SessionFilter)
+			if in.OmitSubagents {
+				sessions = withoutSubagents(sessions)
+			}
+			return list("sessions", sessions,
 				func(v api.SessionView) string { return v.Namespace + "/" + v.Name }, "")
 		})
 	add(s, "session_get", "Get one Session. "+contextHelp, false, nil,
