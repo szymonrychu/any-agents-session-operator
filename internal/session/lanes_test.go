@@ -146,6 +146,30 @@ func TestMessageOfAnEarlierTurnIsDroppedWhenALaterTurnEnds(t *testing.T) {
 	}
 }
 
+// A message typed as the turn ends, which claude never takes: with no later turn to show that it
+// is gone, it is given up so that it can be sent again.
+func TestMessageClaudeNeverTookIsDroppedOnAnIdleSession(t *testing.T) {
+	h := newHarness(t, scenario("", `{"match": "quiet", "drop_queue": true, "steps": [{"sleep": 1}, {"text": "the end"}]}`),
+		func(c *Config) { c.Timings.QueuedWait = 300 * time.Millisecond })
+	h.start()
+	turnID := h.submit("a quiet one")
+	h.wait("turn started", ofType(events.TurnStarted))
+	d, err := h.sess.Deliver("too late for this turn", LaneRegular)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wait("completed", ofType(events.TurnCompleted))
+	dropped := h.wait("dropped", ofType(events.MessageDropped))
+	if dropped.MessageID != d.MessageID || dropped.Reason != "not_delivered" || dropped.TurnID != turnID {
+		t.Fatalf("dropped %+v", dropped)
+	}
+	again, err := h.sess.Deliver("too late for this turn", LaneRegular)
+	if err != nil || !again.NewTurn {
+		t.Fatalf("delivery = %+v err %v", again, err)
+	}
+	h.wait("second completed", func(e Event) bool { return e.Type == events.TurnCompleted && e.TurnID == again.TurnID })
+}
+
 func TestDeliverOnReadySessionStartsATurn(t *testing.T) {
 	h := newHarness(t, scenario(""))
 	h.start()

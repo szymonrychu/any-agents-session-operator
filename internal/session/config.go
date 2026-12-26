@@ -25,6 +25,9 @@ type Timings struct {
 	KillGrace       time.Duration // SIGTERM to SIGKILL when closing claude (5s)
 	// LocalCommandWait ends a slash command turn claude shows no sign of working on (10s).
 	LocalCommandWait time.Duration
+	// QueuedWait is how long after its turn claude may take to record a message typed into
+	// it, before an idle session gives the message up (10s).
+	QueuedWait time.Duration
 }
 
 func (t Timings) withDefaults() Timings {
@@ -46,6 +49,7 @@ func (t Timings) withDefaults() Timings {
 	set(&t.TranscriptPoll, 200*time.Millisecond)
 	set(&t.KillGrace, 5*time.Second)
 	set(&t.LocalCommandWait, 10*time.Second)
+	set(&t.QueuedWait, 10*time.Second)
 	return t
 }
 
