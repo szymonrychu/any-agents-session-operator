@@ -268,6 +268,8 @@ func TestPrometheusSeesExactTotals(t *testing.T) {
 		of("aaso_tokens_total", agent, "model=other", "type=output"):                  20,
 		of("aaso_tokens_total", agent, "model=claude-test-1", "type=input"):           2,
 		of("aaso_tokens_total", agent, "model=claude-test-1", "type=output"):          4,
+		of("aaso_context_peak_tokens_count", agent, "kind=main"):                      1,
+		of("aaso_context_peak_tokens_count", agent, "kind=subagent"):                  1,
 		of("aaso_usage_percent", "auth="+ns+"/auth", "window=weekly"):                 12,
 		of("aaso_usage_reset_timestamp_seconds", "auth="+ns+"/auth", "window=weekly"): float64(resets),
 	}
