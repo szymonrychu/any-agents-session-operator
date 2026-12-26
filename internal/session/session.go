@@ -1119,6 +1119,7 @@ func (s *Session) awaitQueuedLocked(t *turn) {
 				s.emit(Event{Type: events.MessageDropped, MessageID: id, TurnID: t.id, Reason: "not_delivered"})
 			}
 		}
+		s.selfLocked() // a command may have waited for these messages
 	})
 }
 

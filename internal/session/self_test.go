@@ -188,6 +188,19 @@ func TestAnUnreadMessageRunsBeforeTheCommand(t *testing.T) {
 	})
 }
 
+// The command waits for the unread message: giving that up has to start it.
+func TestGivingUpAnUnreadMessageRunsTheCommand(t *testing.T) {
+	h := selfHarness(t, []string{`{"match": "^work", "drop_queue": true, "steps": [{"sleep": 0.8}, {"text": "done"}]}`},
+		func(c *Config) { c.Timings.QueuedWait = 300 * time.Millisecond })
+	if _, err := h.sess.Deliver("lost", LaneRegular); err != nil {
+		t.Fatal(err)
+	}
+	h.self("/compact", "")
+	h.wait("dropped", ofType(events.MessageDropped))
+	h.completed(3)
+	h.assertPrompts("work", "lost", "/compact", nextText)
+}
+
 func TestAFailedCommandIsFollowedToo(t *testing.T) {
 	h := selfHarness(t, []string{busyTurn, `{"match": "^/compact", "steps": [{"api_error": "overloaded"}]}`})
 	h.self("/compact", "")
